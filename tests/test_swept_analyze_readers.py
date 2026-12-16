@@ -7,8 +7,8 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_sweep import STEP_IDENTITY_COORDINATES
-from feedbax.host.light_jobs import dataset_member
+from feedbax.contracts.project_sweep import STEP_LABELS
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -17,53 +17,47 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
 from tests.support.commands import command_on
 from tests.support.host import wait_until
-from tests.support.list_inputs import two_model_definition
-from tests.support.map_dims import MASSES, _compile, _plan
+from tests.support.map_dims import _compile, _plan
 from tests.support.saved_project import save_project
+from tests.support.swept_analyze_readers import _definition
 
 READERS = ("single", "list", "axis")
 
 
-def _definition(*, sweep: bool, reader: str = "single"):
-    """An Analyze ``resp`` aligning each Evaluate run of ``conditions``, read whole by the ``analyze`` card."""
-    definition = two_model_definition(MASSES)
+def _deep(definition):
+    """Give ``analyze`` an axis ``ddof``, and add ``deep``, an Analyze that selects every condition of its summaries."""
     documents, steps = definition["documents"], definition["steps"]
-    del steps["conditions_b"], steps["report"]
-    analysis = documents["velocity-analysis"]["payload"]
-    align = analysis["operations"].pop("align")
-    del analysis["views"]
-    documents["resp-analysis"] = {"label": "Resp", "schema": documents["velocity-analysis"]["schema"], "payload": {
-        "inputs": {"states": {"kind": "dataset"}},
-        "operations": {"align": deepcopy(align) | {"inputs": {"states": {"input": "states"}}}},
+    steps["analyze"].setdefault("sweep", {"axes": {}})["axes"]["ddof"] = {"label": "Ddof", "values": {
+        "one": {"patches": {"operations.summarize.params.ddof": {"value": 1}}},
+        "zero": {"patches": {"operations.summarize.params.ddof": {"value": 0}}},
     }}
-    steps["resp"] = {"label": "Resp", "kind": "analyze", "base": {"document": "resp-analysis"},
-                     "inputs": {"states": {"step": "conditions"}}}
-    if sweep:
-        steps["resp"]["sweep"] = {"axes": {"network": {"label": "Network", "input": "states"}}}
-    analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
-    binding = {"step": "resp", "element": "align", "product": "velocity"}
-    steps["analyze"]["inputs"]["states"] = binding if reader == "single" else [binding]
-    if reader == "axis":
-        steps["analyze"]["sweep"] = {"axes": {"each": {"input": "states"}}}
+    documents["deep-analysis"] = {"label": "Deep", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"summary": {"kind": "dataset"}},
+        "operations": {"every": {
+            "label": "Every condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "summary"}},
+            "params": {"dimension": "condition", "selection": {"kind": "position"}},
+        }},
+    }}
+    steps["deep"] = {"label": "Deep", "kind": "analyze", "base": {"document": "deep-analysis"},
+                     "inputs": {"summary": {"step": "analyze", "element": "summarize", "product": "summary"}}}
     return definition
 
 
-def _summaries(plan):
+def _summaries(plan, step="analyze", element="summarize"):
     return [
-        element for row in plan.rows if isinstance(row, PlannedAnalyzeRun) and row.key.step == "analyze"
-        for element in row.requests("summarize")
+        made for row in plan.rows if isinstance(row, PlannedAnalyzeRun) and row.key.step == step
+        for made in row.requests(element)
     ]
 
 
-def _entries(plan, labels):
-    """Each entry the reader's summaries stack, by what its step-identity labels name and its other labels' values."""
+def _entries(plan, labels, step="analyze", element="summarize"):
+    """Each entry the reader's summaries stack, by what its step labels name and its other labels' values."""
     return sorted(
         tuple(sorted(
-            (label, element.names[label][coordinate.value_id].key if label in STEP_IDENTITY_COORDINATES
-             else coordinate.value_id)
+            (label, made.names[label][coordinate.value_id].key if label in STEP_LABELS else coordinate.value_id)
             for label, coordinate in entry.coordinates.items() if label in labels
         ))
-        for element in _summaries(plan) for entry in element.entries
+        for made in _summaries(plan, step, element) for entry in made.entries
     )
 
 
@@ -76,6 +70,19 @@ def test_readers_of_a_swept_analyze_plan_the_entries_of_the_unswept_one(reader):
     assert len({dict(entry)["model"] for entry in expected}) == 2
 
     assert _entries(_plan(_definition(sweep=True, reader=reader)), labels) == expected
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_a_reader_of_a_stack_of_a_swept_analyze_plans_the_entries_of_the_unswept_one(reader):
+    """[issue:86e5470]: ``deep`` reads the summaries of ``analyze``, which stacks the elements of ``resp``. Caught:
+    ``deep`` is refused, or its entries differ from the unswept chain's, by an ``element`` of ``resp``."""
+    unswept = _plan(_deep(_definition(sweep=False)))
+    labels = {label for made in _summaries(unswept, "deep", "every") for entry in made.entries for label in entry.coordinates}
+    assert labels >= {"model", "mass", "ddof", "element"}
+    expected = _entries(unswept, labels | {"element"}, "deep", "every")
+
+    swept = _plan(_deep(_definition(sweep=True, reader=reader)))
+    assert _entries(swept, labels | {"element"}, "deep", "every") == expected
 
 
 @pytest.mark.parametrize("reader", READERS)

@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 from collections.abc import Mapping
+from datetime import timedelta
 from types import NoneType, UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin
 
@@ -23,7 +24,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.studio_place import StudioPlace
+from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioPlace
 
 _log = logging.getLogger(__name__)
 
@@ -600,9 +601,11 @@ class CheckpointMisfit(Refusal, code="checkpoint_misfit", text="{detail}"):
     detail: ServerText
 
 
-class SetFieldInvalid(Refusal, code="set_field_invalid", text="{detail}"):
-    """A Set used in trials that does not fit the row's Task, with the sentence of the fit."""
+class SetFieldInvalid(Refusal, code="set_field_invalid", text="{model}: {detail}"):
+    """A Set used in trials that does not fit the Model or Task of the row, with the sentence of the fit. ``model``
+    names the Model the row was checked against, so runs on different Models are refused apart."""
 
+    model: Name
     detail: ServerText
 
 
@@ -654,9 +657,10 @@ class InputNotKept(Refusal, code="input_not_kept", text="{step} does not keep {o
 
 class NotReproducible(
     Refusal, code="not_reproducible",
-    text="Running {operation} again with the same code and environment made a different {output}.",
+    text="Made again from the same inputs with the same code and environment, {output} differs.",
 ):
-    operation: Name
+    """A run's result made an output again differently from the result it superseded."""
+
     output: Name
 
 
@@ -708,8 +712,42 @@ class RevisionChanged(
     resource: Literal["project", "presentation"]
 
 
+class LongReason(BaseModel):
+    """Why a run starts only when named or confirmed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cause: Literal["train", "last_run", "other_run", "failed", "interrupted"]
+    """It is a Train, its last run or another run of its step was long, or its last attempt failed or was interrupted
+    after long."""
+    seconds: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """How long that run or attempt took; None for a Train."""
+
+    def text(self) -> str:
+        took = timedelta(seconds=self.seconds or 0)
+        match self.cause:
+            case "train":
+                return "a Train"
+            case "last_run":
+                return f"its last run took {took}"
+            case "other_run":
+                return f"another run of its step took {took}"
+            case "failed":
+                return f"its last attempt failed after {took}"
+            case "interrupted":
+                return f"its last attempt was interrupted after {took}"
+
+
 class RunsUnconfirmed(Refusal, code="runs_unconfirmed", text="Confirm the long runs {runs} to start them."):
     runs: tuple[ModelProductKey, ...]
+    reasons: tuple[LongReason, ...]
+    """Why each of ``runs`` is long, in their order."""
+
+    def line(self) -> str:
+        """The refusal, with each run and its reason on a line of its own."""
+        return "\n".join((f"{self.at.key()}: Confirm the long runs to start them.", *(
+            f"  {_printed('run', run)}: {reason.text()}" for run, reason in zip(self.runs, self.reasons, strict=True)
+        )))
 
 
 class TrialViewUnavailable(
@@ -837,6 +875,16 @@ class NoAttemptToResume(Refusal, code="no_attempt_to_resume", text="{run} has no
     run: ModelProductKey
 
 
+class NoFailedOpening(
+    Refusal, code="no_failed_opening", text="{run} has no failed machine opening to dismiss.", kind="conflict",
+):
+    run: ModelProductKey
+
+
+class RunHasResult(Refusal, code="run_has_result", text="{run} already has a result. A result is not resumed."):
+    run: ModelProductKey
+
+
 class CannotResume(Refusal, code="cannot_resume", text="{run}: {detail}"):
     run: ModelProductKey
     detail: ServerText
@@ -869,6 +917,15 @@ class StoreCheckRefused(Refusal, code="store_check_refused", text="{detail}"):
 
 class ObjectInTrash(Refusal, code="object_in_trash", text="Removed to the trash by {record}."):
     """A read of an object a removal moved to the Store's trash; ``feedbax store restore`` puts it back."""
+
+    record: Key
+
+
+class RetiredBeforeConversion(
+    Refusal, code="retired_before_conversion", text="Retired before the conversion; it cannot be restored.",
+):
+    """A restore of a retirement made before the Store's conversion of request ids, which would put back results under
+    ids and ref names this release does not read. ``record`` is the retirement's."""
 
     record: Key
 
@@ -915,13 +972,16 @@ class ProjectFolderGone(Refusal, code="not_found", text="The project folder was 
 
 
 class BackendFailed(Refusal, code="backend_failed", text="The project could not start.", kind="unavailable"):
-    pass
+    log: Name | None = absent()
+    """The file the backend wrote its output to, when one was started."""
 
 
 class BackendExited(Refusal, code="backend_exited", text="The project's backend stopped.", kind="unavailable"):
-    status: int | None = absent()
-    log: Name | None = absent()
-    """The file the backend wrote its output to, when it wrote one."""
+    """A backend that had answered exited."""
+
+    status: int
+    log: Name
+    """The file the backend wrote its output to."""
 
 
 class ServiceStopping(Refusal, code="stopping", text="The Studio service is stopping.", kind="unavailable"):
@@ -934,7 +994,7 @@ class StudioUnreachable(Refusal, code="studio_unreachable", text="Studio did not
 
 class TicketWaiting(
     Refusal, code="ticket_waiting", kind="unavailable",
-    text="Studio was still {state} the project's backend after {seconds} s without a word.",
+    text="Studio was still {state} its backend after {seconds} s without a word.",
 ):
     state: Name
     seconds: int
@@ -949,7 +1009,7 @@ class ProtocolDiffers(
 
 
 class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unavailable"):
-    """The project's backend gave no exit code for the command."""
+    """Studio's backend gave no exit code for the command."""
 
     detail: ServerText
 
@@ -979,9 +1039,22 @@ class ProducerChanged(
     producer: Key
 
 
+class MeanClockUnmatched(
+    Refusal, code="mean_clock_unmatched", text="Mean needs one recorded clock for trial {trial}; the runs the figure reads have none or several.",
+):
+    """A figure under Mean whose plotted trial matches no recorded trial clock, or more than one: its runs record
+    clocks that differ, or that it cannot tell apart."""
+
+    trial: Name
+
+
 class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
     producer: Key
     output: Name
+
+
+class CheckoutRemoved(Refusal, code="checkout_removed", text="The checkout {path} that queued this run is gone."):
+    path: Name
 
 
 class ProjectMissing(Refusal, code="project_missing", text="The project does not exist."):
@@ -1004,22 +1077,6 @@ class JobMissing(Refusal, code="job_missing", text="Studio has no record of it."
     job: Key
 
 
-class FolderBusy(Refusal, code="folder_busy", text="{detail}", kind="conflict"):
-    """The launcher is already changing folders."""
-
-    detail: ServerText
-
-
-class FolderRefused(Refusal, code="folder_refused", text="{detail}"):
-    """The launcher refused the folder."""
-
-    detail: ServerText
-
-
-class FolderNotListed(Refusal, code="folder_not_listed", text="That folder is not listed."):
-    pass
-
-
 class JobActivityStopped(
     Refusal, code="job_activity_stopped", text="Studio is not following runs now.", kind="unavailable",
 ):
@@ -1038,6 +1095,13 @@ class SessionRefused(Refusal, code="session_refused", text="{detail}", kind="con
     detail: ServerText
 
 
+class AdmissionLost(
+    Refusal, code="admission_lost", text="The machine failed twice to start the runs.",
+):
+    """A venue admission started again after it ended without a reply, which ended without one again; the venue keeps
+    its log."""
+
+
 class MachineQuoteUnapproved(
     Refusal, code="machine_quote_unapproved", text="Review and approve the machine quote first.", kind="conflict",
 ):
@@ -1047,10 +1111,6 @@ class MachineQuoteUnapproved(
 class MachineApprovalUnavailable(
     Refusal, code="machine_approval_unavailable", text="Machine approval is unavailable.", kind="unavailable",
 ):
-    pass
-
-
-class ReplayStartAfterBoundary(Refusal, code="replay_start_after_boundary", text="Replay start follows its boundary."):
     pass
 
 
@@ -1110,9 +1170,11 @@ class KeptOutput(StrictModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    run: str
-    """The run that makes it, as the submission's items name it."""
+    at: Place
+    """The row that makes it, and the Analyze node when a node makes it: where its Keep is."""
     output: str
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """An Evaluate output's label, as Plan gives it; a node's output is named by the node ``at`` names."""
     size: int = Field(ge=0)
 
 
@@ -1135,6 +1197,15 @@ class NoSpace(
     """The bytes of ``held`` held for runs that failed."""
     outputs: tuple[KeptOutput, ...] = Field(default=(), exclude_if=lambda value: not value)
     """When the Store's volume is short, what the submission keeps that only runs of other steps read."""
+
+    def line(self) -> str:
+        """The refusal, then each of ``outputs`` on a line of its own, as ``feedbax result stop-keeping`` takes it."""
+        return "\n".join((super().line(), *(
+            f"  {output.at.step}/{output.at.part.element} ({_byte_text(output.size)})"
+            if isinstance(output.at.part, StudioAnalysisPlace)
+            else f"  {output.at.step} --output {output.output} ({_byte_text(output.size)})"
+            for output in self.outputs
+        )))
 
 
 class BackendUnavailable(Refusal, code="backend_unavailable", text="The project backend is unavailable.", kind="unavailable"):
@@ -1192,6 +1263,13 @@ class AdmittedByEarlierRelease(
     Refusal, code="admitted_by_earlier_release", text="An earlier release admitted this run and cannot start it; run it again.",
 ):
     """A run still queued when the Host was upgraded, whose launch is of a form this release does not start."""
+
+
+class AdmittedElsewhere(
+    Refusal, code="admitted_elsewhere", text="Studio at another home admitted this run, so it does not run here; run it again.",
+):
+    """A run that might still run when its Host's record was copied or moved to another place, where it ends without
+    running and without signalling the worker that ran it at its own."""
 
 
 # The Host's refusals: what its calls answer with, and what its client raises when the Host does not answer.
@@ -1348,7 +1426,10 @@ class MessageTooLarge(Refusal, code="message_too_large", text="This is too large
 
 
 class HostDidNotStart(Refusal, code="host_did_not_start", text="Studio's run service did not start.", kind="unavailable"):
-    """Its cause is in the log beside the Host's database."""
+    """Its cause is in the Host's log."""
+
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
 
 
 class HostDisconnected(
@@ -1356,12 +1437,18 @@ class HostDisconnected(
 ):
     """No answer came: the Host was absent, or the connection ended. The transport's error is the exception's cause."""
 
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
+
 
 class HostUnanswered(
     Refusal, code="host_unanswered",
     text="Studio's run service stopped answering; what it was asked may have been done.", kind="unavailable",
 ):
     """The call may have reached the Host, and its answer did not arrive."""
+
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
 
 
 class HostClientClosed(
@@ -1376,13 +1463,6 @@ class OutcomeUnknown(
     kind="unavailable",
 ):
     pass
-
-
-class HostDidNotStop(
-    Refusal, code="host_did_not_stop", text="Studio's run service did not stop within {seconds} seconds.",
-    kind="unavailable",
-):
-    seconds: int | float
 
 
 class HostSourceDiffers(

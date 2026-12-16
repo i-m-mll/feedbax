@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-import ctypes
 import itertools
 import json
 import os
@@ -31,6 +30,7 @@ from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.io import append
 from feedbax.host.protocol import JsonObject
+from feedbax.process_usage import process_usage
 
 GRANT_FILE = "memory-grant.json"
 WAITING = "waiting_for_memory"
@@ -181,10 +181,7 @@ def default_limit() -> int:
 def resident_bytes() -> int:
     """The process's resident memory now."""
     if sys.platform == "darwin":
-        info = _RusageInfo()
-        if _libc().proc_pid_rusage(os.getpid(), 0, ctypes.byref(info)):
-            raise OSError(ctypes.get_errno(), "Could not read the process's resident memory")
-        return info.resident_size
+        return process_usage().resident_size
     with open("/proc/self/statm", "rb") as statm:
         return int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
@@ -207,28 +204,3 @@ def _held() -> tuple[int, int | None]:
         if "bytes_limit" in stats:
             return int(stats["bytes_in_use"]), int(stats["bytes_limit"])
     return resident_bytes(), None
-
-
-class _RusageInfo(ctypes.Structure):
-    """`rusage_info_v0` of `<sys/resource.h>`."""
-
-    _fields_ = [
-        ("uuid", ctypes.c_uint8 * 16),
-        ("user_time", ctypes.c_uint64),
-        ("system_time", ctypes.c_uint64),
-        ("pkg_idle_wkups", ctypes.c_uint64),
-        ("interrupt_wkups", ctypes.c_uint64),
-        ("pageins", ctypes.c_uint64),
-        ("wired_size", ctypes.c_uint64),
-        ("resident_size", ctypes.c_uint64),
-        ("phys_footprint", ctypes.c_uint64),
-        ("proc_start_abstime", ctypes.c_uint64),
-        ("proc_exit_abstime", ctypes.c_uint64),
-    ]
-
-
-def _libc():
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(_RusageInfo)]
-    libc.proc_pid_rusage.restype = ctypes.c_int
-    return libc

@@ -111,7 +111,7 @@ function RunLog({ job }: { job: StudioActivityJob }) {
 
 function RunInspector({ job }: { job: StudioActivityJob }) {
   const jobs = useStudioJobs().data?.jobs ?? emptyJobs;
-  const history = useStudioRunEvents(job.project_id, useMemo(() => attemptChain(job, jobs), [job, jobs]));
+  const history = useStudioRunEvents(useMemo(() => attemptChain(job, jobs), [job, jobs]));
   const events = history.events;
   const metricHistories = useTrainMetricHistories(job.project_id,
     job.kind === 'train' && job.status === 'succeeded' ? [job.job_id] : []);

@@ -121,9 +121,19 @@ class EvidenceSegment:
 
     attempt: str
     provenance: AttemptProvenance
-    objects: tuple[ContentObjectRef, ...]
+    record: tuple[ContentObjectRef, ...]
+    """The stored evidence, and its source list when it has one."""
     trace: Mapping[str, Any]
     """The fields of its CodeTrace."""
+
+    def __getstate__(self) -> dict[str, Any]:
+        """The fields, which a pickle holds without `code`, made from them again."""
+        return {name: value for name, value in self.__dict__.items() if name != "code"}
+
+    @property
+    def objects(self) -> tuple[ContentObjectRef, ...]:
+        """The evidence, its source list and the sources that names."""
+        return (*self.record, *(source.content for source in self.trace["sources"]))
 
     @property
     def prefixes(self) -> tuple[ContentObjectRef, ...]:
@@ -162,7 +172,7 @@ def _record_segment(
     sources = (sources_of or partial(read_sources, store))(roster)
     return EvidenceSegment(
         record.attempt, record.provenance,
-        (ref, *((roster,) if roster is not None else ()), *(source.content for source in sources)),
+        (ref, *((roster,) if roster is not None else ())),
         dict(record.trace) | {"sources": sources},
     )
 

@@ -62,6 +62,8 @@ def test_every_work_stamp_is_data(monkeypatch):
     from dataclasses import is_dataclass
     from types import MappingProxyType
 
+    from feedbax._frozen_json import FrozenArray, FrozenObject
+    from feedbax.contracts.base import SharedModel
     from feedbax.planner import project_plan
     from feedbax.planner.compile_counts import _PLAIN
 
@@ -79,6 +81,13 @@ def test_every_work_stamp_is_data(monkeypatch):
         def reducer_override(self, value: object):
             if isinstance(value, MappingProxyType):
                 return dict, (dict(value),)
+            # These pickle as a call of the function that finds the one value of their content.
+            if isinstance(value, SharedModel):
+                return type(value), (value.__dict__, value.model_fields_set)
+            if isinstance(value, FrozenObject):
+                return dict, (dict(value),)
+            if isinstance(value, FrozenArray):
+                return list, (list(value),)
             return NotImplemented
 
     work = project_plan._work

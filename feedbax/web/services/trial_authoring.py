@@ -76,12 +76,12 @@ from feedbax.contracts.task_document import (TaskSource,
 )
 from feedbax.contracts.task_structure import RenameMember as RenameTaskMember
 from feedbax.contracts.model_document import ModelDocument
-from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload
+from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.time_units import TimeValue, length_steps
 from feedbax.contracts.objective_document import (
     ObjectiveDocument, StoredObjectiveDocument, StoredObjectiveTerm,
 )
-from feedbax.contracts.graph import GraphSpec
+from feedbax.compiler.evaluated_model import EvaluatedGraph
 from feedbax.contracts.training import TrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.trial_bindings import selected_signal_id
 from feedbax.contracts.window import StoredWindowPosition, window_offset_sites
@@ -93,10 +93,11 @@ from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.web.services.authored_scope import edited_authored_rows, preview_plan
 from feedbax.web.services.evaluate_sources import (
-    _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
+    authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.execution.trial_record import SetChoices
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
@@ -332,14 +333,16 @@ def _unpaired_objective_sites(documents, signals, *, variables=None) -> dict[tup
         *variables,
         *signals,
     )
-    weight_names = (*names, *(
+    t, *progress = (
         ScopedValue(id=name, name=name, type=ValueType(base=ValueBase.REAL), level=Level.STEP)
         for name in ("t", "T", "u")
-    ))
+    )
+    measure_names = (*names, t)
+    weight_names = (*measure_names, *progress)
     sites: dict[tuple[str | int, ...], Site] = {}
     for term in documents.objective.terms:
         path = ("objective", "terms", term.id)
-        sites[(*path, "measure")] = Site(expected=term.measure_type, names=names, finest=Level.STEP)
+        sites[(*path, "measure")] = Site(expected=term.measure_type, names=measure_names, finest=Level.STEP)
         sites[(*path, "weight")] = Site(expected=ValueType(base=ValueBase.REAL), names=weight_names, finest=Level.STEP)
         sites.update({(*path, "window", *at): site for at, site in window_offset_sites(term.window, names).items()})
     return sites
@@ -415,7 +418,7 @@ def _authored_trial_problem(problem: Problem) -> Problem:
 
 def _task_choices(
     folders: ProjectFolderService, project: Project, documents: TrialDocuments | _InitialTrialDocuments,
-    bundle: ApplicationRegistryBundle, graph: GraphSpec | None, objective_use: ObjectiveUse,
+    bundle: ApplicationRegistryBundle, graph: EvaluatedGraph | None, objective_use: ObjectiveUse,
 ) -> tuple[list[StudioTaskChoice], list[Problem]]:
     """Project the available Tasks and share equal problems across their pairings."""
     choices = []
@@ -901,9 +904,9 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
         edits = tuple(authored_variation(params.variation))
         source_graph = projection.pair.lowered.graph
         graph_edits = tuple(patch for _, patch in edits if patch.path.split(".", 1)[0] != "task")
-        graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).graph if (
+        graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).evaluated if (
             graph_edits
-        ) else source_graph
+        ) else EvaluatedGraph(graph=source_graph)
         run = next((row for row in plan.runs if row.key == key), None)
         if run is not None:
             effective = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
@@ -911,14 +914,14 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                 settings = RolloutParameters.model_validate(effective.spec.params)
                 subject_ref = effective.inputs["subject"][0].reference
                 if upstream and isinstance(subject_ref, BestRank):
-                    candidate = next(candidate for candidate in subject_ref.candidates
-                                     if (candidate.variant, candidate.row) == (upstream.variant, upstream.row))
-                    settings = settings.for_best_candidate(candidate.key)
+                    subject = run.inputs["subject"]
+                    candidate = subject_ref.candidates[subject.candidates.index(upstream)]
+                    settings = settings.for_best_candidate(candidate.request_id)
                 if settings.variation and settings.variation != params.variation:
                     lowered = resolve_evaluation_variant(
                         source_graph, documents.task_source, settings.variation, components=bundle.components,
                     )
-                    graph = lowered.graph
+                    graph = lowered.evaluated
                     if any(patch.path.split(".", 1)[0] == "task"
                            for _, patch in authored_variation(settings.variation)):
                         task = _with_authored_task_details(lowered.task, authored_task)
@@ -1110,16 +1113,7 @@ def _authored_evaluate_documents(plan, key, definition, bundle, regions: StoredR
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
-            producer = plan.row(upstream)
-            assert producer is not None
-            producer_model = producer.document_ids.get(EVALUATION_MODEL)
-            model_name = definition.document_ids.get("payload.trial_documents.model")
-            project = plan.variant_projects[key.variant]
-            changed = _document_changes(project, producer_model, model_name, regions, content)
-            if isinstance(changed, ProjectDiagnostic):
-                raise ProjectFolderInvalid(changed.detail)
-            _, differences = changed
-            model = _read_changed_model(authored_model_payload(model, bundle.components), differences, bundle.components)
+            model = StoredModelDocument.model_validate(content).lower(bundle.components)
         differences = MODEL_DIFFERENCE_BATCHES.validate_python(definition.payload.get(MODEL_ATTACHMENTS, {}))
         if differences:
             writes = tuple(item for batch in differences.values() for item in batch)
@@ -1330,7 +1324,7 @@ def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definit
 
 def read_run_trial_sample(
     folders: ProjectFolderService, project: str, revision: str, key: RunKey, bundle: ApplicationRegistryBundle,
-) -> tuple[TrialDocuments | _InitialTrialDocuments, GraphSpec | None]:
+) -> tuple[TrialDocuments | _InitialTrialDocuments, EvaluatedGraph | None]:
     """Read the selected run's model and trial inputs, including its effective Set and Evaluate changes."""
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     definition = _definition(plan, key)

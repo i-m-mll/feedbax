@@ -24,7 +24,13 @@ from tests.support.inline_host import inline_host_at
 from tests.support.saved_project import save_project
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
-from tests.support.train_dataset_inputs import ARMS, CALIBRATIONS, _ARMS, run_budgets, budget_project, compile_budget
+from feedbax.examples import load_shipped_projects
+from feedbax.planner.project_plan import compile_project
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
+from tests.support.application_registry import application_registries
+from tests.support.train_dataset_inputs import (
+    ARMS, CALIBRATIONS, _ARMS, budget_project, compile_budget, run_budgets, swept_budget_project,
+)
 
 
 def _calibration_of(plan, run):
@@ -176,7 +182,7 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
         targets = tuple(run.key for run in review.plan.runs if run.key.step == "responses")
         before = {job["id"] for job in host.jobs(project=review.project_id)}
         submission = admit_run_selection(
-            read, targets, folders, jobs, token=token("responses-behind-calibration"), named=targets,
+            read, targets, folders, jobs, token=token("responses-behind-calibration"), long_run=LONG_RUN_THRESHOLD, named=targets,
         )
         assert {item.disposition for item in submission.items} <= {"admitted", "reused", "attached"}
         started = wait_until(lambda: (
@@ -251,3 +257,28 @@ def test_a_train_reading_an_output_not_kept_cannot_run_at_that_input(budget_bund
         for run in plan.rows if run.key.step == "campaign"
     }
     assert problems == {"a-low": ["/inputs/budget"], "a-high": []}
+
+
+@pytest.mark.parametrize("project", [budget_project, swept_budget_project], ids=["list of steps", "one swept step"])
+def test_a_new_calibration_leaves_the_request_of_every_train_run_that_does_not_read_it(budget_bundle, project):
+    """A row's request depends on the members it reads, not on how many members its input's producer has."""
+    def requests(arms):
+        plan = compile_budget(budget_bundle, project(arms=arms))
+        assert not [problem for problem in plan.diagnostics if problem.step == "campaign"], plan.diagnostics
+        return {run.coordinates["arm"].value_id: run.request_id for run in plan.runs if run.key.step == "campaign"}
+
+    before = requests(_ARMS)
+    after = requests(_ARMS | {"b-side": "side"})
+    assert after.keys() == before.keys() | {"b-side"}
+    assert {arm: after[arm] for arm in before} == before
+
+
+def test_a_train_without_inputs_keeps_its_request():
+    """Stored results of a Train that reads no input are found under the ids they were made with. These are the ids
+    of the shipped Trains before Trains were identified over the members each row reads."""
+    plan = compile_project(load_shipped_projects()["point-mass-reaching"], application_registries())
+    assert {run.key.step: run.request_id for run in plan.runs if run.kind == "train"} == {
+        "delayed-reaches": "train:7bbb9d000251cf16d5ba48dd5ff11f9f9852d351c8f24df4e363b65b993f4f52",
+        "simple-reaches": "train:b3fb10211ecb0418a0c13c2dd13f959278b60b54bef2018e7afe615c4466b809",
+        "stabilization": "train:955f96e0749b26e9f17093d979cddf50f379f956a6adcb50fb95490a6dd46e5f",
+    }

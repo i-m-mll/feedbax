@@ -1,16 +1,15 @@
 """Exercise native project tickets through the private and browser transports."""
 
 from base64 import b64encode
-from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
-from io import StringIO
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.cli import main
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.contracts.studio_project import StudioProjectRename
@@ -20,6 +19,7 @@ from feedbax.desktop.preferences import register_preferences
 from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command
 from tests.support.hang import HANG_SECONDS
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
 from tests.support.project_files import changing
@@ -118,12 +118,10 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     assert exchange(renewed_ticket["ticket"]).status_code == 422
 
 
-def _cli_request_id(root: Path) -> str:
-    out, err = StringIO(), StringIO()
-    with chdir(root), redirect_stdout(out), redirect_stderr(err):
-        code = main(["plan"])
-    assert code == 0, err.getvalue()
-    address, request_id = out.getvalue().split()
+def _cli_request_id(app, root: Path) -> str:
+    code, out, err = command(app.state, "plan", cwd=root)
+    assert code == 0, err
+    address, request_id = out.split()
     assert address == "train"
     return request_id
 
@@ -155,79 +153,78 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         row, = whole_train_runs(SimpleNamespace(app=app), project_id, revision)["rows"]
         return row["request_id"]
 
-    with browser:
-        monkeypatch.setattr(
-            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts({}, host_answered=False),
-        )
-        local = app.state.project_folders.new("local").snapshot
-        created = ticket_result(control.post(ticket_url, json={"project_id": local.project_id}))
-        exchange(created)
-        created_id = created["project"]["id"]
-        created_path = Path(created["folder"]["path"])
-        assert list(projects.iterdir()) == [created_path]
-        assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
-        assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
-        assert browser.get("/api/projects/external-unknown/open").status_code == 422
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
+    monkeypatch.setattr(
+        app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts({}, host_answered=False),
+    )
+    local = app.state.project_folders.new("local").snapshot
+    created = ticket_result(control.post(ticket_url, json={"project_id": local.project_id}))
+    exchange(created)
+    created_id = created["project"]["id"]
+    created_path = Path(created["folder"]["path"])
+    assert list(projects.iterdir()) == [created_path]
+    assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
+    assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
+    assert browser.get("/api/projects/external-unknown/open").status_code == 422
+    assert browser.get(f"/api/projects/{repo}/open").status_code == 404
 
-        selected = select(repo)
-        project_id = selected["project"]["id"]
-        assert selected["project"]["title"] == "same_title"
-        assert project_id != created_id
-        exchange(selected)
-        url = f"/api/projects/{project_id}"
-        opened = browser.get(f"{url}/open")
-        assert opened.status_code == 200, opened.text
-        revision = opened.json()["snapshot"]["revision"]
-        original_request = studio_request_id(project_id, revision)
-        assert original_request == _cli_request_id(repo)
-        settled = app.state.project_folders.read_plan(project_id, revision=revision)
-        assert settled.store_path == repo.resolve() / "local-results"
-        assert not settled.store_path.exists()
+    selected = select(repo)
+    project_id = selected["project"]["id"]
+    assert selected["project"]["title"] == "same_title"
+    assert project_id != created_id
+    exchange(selected)
+    url = f"/api/projects/{project_id}"
+    opened = browser.get(f"{url}/open")
+    assert opened.status_code == 200, opened.text
+    revision = opened.json()["snapshot"]["revision"]
+    original_request = studio_request_id(project_id, revision)
+    assert original_request == _cli_request_id(app, repo)
+    settled = app.state.project_folders.read_plan(project_id, revision=revision)
+    assert settled.store_path == repo.resolve() / "local-results"
+    assert not settled.store_path.exists()
 
-        patch = {
-            "revision": revision,
-            "address": {"kind": "step", "id": "train"},
-            "patches": [{"op": "replace", "path": "/base/inline/training_config/batch_size", "value": 6}],
-        }
-        saved = browser.patch(url, json=patch, headers=origin)
-        assert saved.status_code == 200, saved.text
-        new_revision = saved.json()["revision"]
-        assert new_revision != revision
-        assert browser.patch(url, json=patch, headers=origin).status_code == 409
-        changed_files = subprocess.run(
-            ["git", "diff", "--name-only"], cwd=repo, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
-        )
-        assert changed_files.stdout.splitlines() == ["steps/train.json"]
-        assert read_text_project_snapshot(repo).revision == new_revision
-        new_request = studio_request_id(project_id, new_revision)
-        assert new_request != original_request
-        assert new_request == _cli_request_id(repo)
+    patch = {
+        "revision": revision,
+        "address": {"kind": "step", "id": "train"},
+        "patches": [{"op": "replace", "path": "/base/inline/training_config/batch_size", "value": 6}],
+    }
+    saved = browser.patch(url, json=patch, headers=origin)
+    assert saved.status_code == 200, saved.text
+    new_revision = saved.json()["revision"]
+    assert new_revision != revision
+    assert browser.patch(url, json=patch, headers=origin).status_code == 409
+    changed_files = subprocess.run(
+        ["git", "diff", "--name-only"], cwd=repo, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
+    )
+    assert changed_files.stdout.splitlines() == ["steps/train.json"]
+    assert read_text_project_snapshot(repo).revision == new_revision
+    new_request = studio_request_id(project_id, new_revision)
+    assert new_request != original_request
+    assert new_request == _cli_request_id(app, repo)
 
-        assert select(repo)["project"] == selected["project"]
-        alternate_case = repo.with_name(repo.name.swapcase())
-        if alternate_case.exists():
-            assert select(alternate_case)["project"] == selected["project"]
-        renewed = ticket_result(control.post(ticket_url, json={"project_id": project_id}))
-        exchange(renewed)
-        assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
+    assert select(repo)["project"] == selected["project"]
+    alternate_case = repo.with_name(repo.name.swapcase())
+    if alternate_case.exists():
+        assert select(alternate_case)["project"] == selected["project"]
+    renewed = ticket_result(control.post(ticket_url, json={"project_id": project_id}))
+    exchange(renewed)
+    assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
 
-        other = tmp_path / "other" / repo.name
-        write_train(other)
-        assert select(other)["project"] != selected["project"]
-        assert list(projects.iterdir()) == [created_path]
+    other = tmp_path / "other" / repo.name
+    write_train(other)
+    assert select(other)["project"] != selected["project"]
+    assert list(projects.iterdir()) == [created_path]
 
-        moved = repo.rename(tmp_path / "moved")
-        assert select(moved)["project"] != selected["project"]
-        repo.symlink_to(moved, target_is_directory=True)
-        refused = control.post(ticket_url, json={"project_folder": str(repo)})
-        assert ticket_result(refused, state="refused")["fault"] == "project_invalid"
-        assert browser.get(f"{url}/open").status_code in (404, 422)
-        repo.unlink()
-        write_train(repo)
-        assert select(repo)["project"] != selected["project"]
-        assert browser.get(f"{url}/open").status_code == 422
-        assert read_text_project_snapshot(moved).revision == new_revision
+    moved = repo.rename(tmp_path / "moved")
+    assert select(moved)["project"] != selected["project"]
+    repo.symlink_to(moved, target_is_directory=True)
+    refused = control.post(ticket_url, json={"project_folder": str(repo)})
+    assert ticket_result(refused, state="refused")["fault"] == "project_invalid"
+    assert browser.get(f"{url}/open").status_code in (404, 422)
+    repo.unlink()
+    write_train(repo)
+    assert select(repo)["project"] != selected["project"]
+    assert browser.get(f"{url}/open").status_code == 422
+    assert read_text_project_snapshot(moved).revision == new_revision
 
 
 def test_external_pin_authority(tmp_path, served):
@@ -237,7 +234,7 @@ def test_external_pin_authority(tmp_path, served):
     write_train(repo, pinned_base=Path("pinned-train.json"))
     project_id = folders.open_native_folder(repo)[0].snapshot.project_id
     run, = folders.read_plan(project_id, revision=None).plan.runs
-    assert run.request_id == _cli_request_id(repo)
+    assert run.request_id == _cli_request_id(app, repo)
 
     with changing(repo / "pinned-train.json"):
         (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
@@ -258,7 +255,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
     origin = {"Origin": transport.endpoint.origin}
     assert browser.post("/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": ticket}).status_code == 204
     moved = tmp_path / "moved"
-    lookup = folders._folder
+    lookup = folders.locations.named
 
     def replace_after_lookup(project_id):
         grant = lookup(project_id)
@@ -266,7 +263,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
         write_train(repo)
         return grant
 
-    monkeypatch.setattr(folders, "_folder", replace_after_lookup)
+    monkeypatch.setattr(folders.locations, "named", replace_after_lookup)
     response = browser.post(
         f"/api/projects/{before.project_id}/rename",
         json={"revision": before.revision, "name": "changed"},
@@ -484,7 +481,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert folder["project"] == issued["project"] and folder["folder"] == issued["folder"]
     url = f"/api/projects/{project_id}"
     snapshot = browser.get(f"{url}/open").json()["snapshot"]
-    request_id = _cli_request_id(repo)
+    request_id = _cli_request_id(app, repo)
     original_plan = app.state.project_folders.read_plan(project_id, revision=snapshot["revision"]).plan
     assert [run.request_id for run in original_plan.runs] == [request_id]
     raw = declaration.read_bytes()
@@ -500,7 +497,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
     refused_declaration = control.post("/_desktop/ticket", json=path_ticket)
     assert ticket_result(refused_declaration, state="refused")["fault"] == "project_invalid"
-    assert _cli_request_id(repo) == request_id
+    assert _cli_request_id(app, repo) == request_id
 
     other = repo / "other.feedbax"
     with changing(other):
@@ -516,7 +513,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     reopened = browser.get(f"{url}/open").json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
-    assert _cli_request_id(repo) == request_id
+    assert _cli_request_id(app, repo) == request_id
     assert app.state.project_folders.read_plan(project_id, revision=None).plan == original_plan
     reopened_ticket = ticket_result(control.post("/_desktop/ticket", json={"project_file": str(other)}))
     assert reopened_ticket["project"] == {
@@ -601,3 +598,13 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
     repo.rename(projects / "moved")
     write_train(repo)
     assert represented() is None
+
+
+@pytest.mark.real_process("A pytest process runs this file alone and must end on its own.")
+def test_the_file_exits_when_run_alone():
+    """Caught: a service an in-process test left open holding the interpreter at exit after the summary, which a
+    run under xdist does not show."""
+    subprocess.run(
+        [sys.executable, "-m", "pytest", __file__, "-n", "0", "-q", "-p", "no:cacheprovider"],
+        cwd=Path(__file__).parents[1], check=True, capture_output=True, timeout=HANG_SECONDS,
+    )

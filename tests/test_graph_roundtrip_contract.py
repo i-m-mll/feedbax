@@ -14,11 +14,8 @@ from feedbax.component_registry import ComponentRegistry, required_interior_doma
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, ParamSchema
 from feedbax.compiler.prototypes import output_prototypes_for_node
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.runtime.state import CartesianState
-from feedbax.builtins.models.networks import PopulationStructure
-from feedbax.models.controllers import recurrent_controller
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
@@ -304,64 +301,25 @@ _SHARDS = 12
 
 
 @pytest.mark.parametrize("shard", range(_SHARDS))
-def test_registered_buildable_component_params_round_trip(shard: int) -> None:
-    """Every declared leaf parameter is exercised non-default and must survive.
+def test_registered_buildable_component_prototypes_match_their_calls(shard: int) -> None:
+    """Every declared leaf parameter is built non-default, and the node's output prototypes match its call.
 
     The registered types are split over shards so that the registry is read when a shard runs, not at collection.
     """
     for component_type in _registry_cases()[shard::_SHARDS]:
-        _component_params_round_trip(component_type, installed_component_registry())
+        _component_prototype_contracts(component_type, installed_component_registry())
 
 
-def _component_params_round_trip(component_type: str, registry: ComponentRegistry) -> None:
-    restore_registry = installed_component_registry()
+def _component_prototype_contracts(component_type: str, registry: ComponentRegistry) -> None:
     meta = registry.get(component_type)
     assert meta is not None
     baseline_params = _contextualize_params(component_type, None, deepcopy(meta.default_params))
-    baseline_spec, baseline_prototypes = _single_node_spec(
-        registry, component_type, baseline_params
-    )
-    baseline = _built_node_contract(registry, component_type, baseline_spec, baseline_prototypes)
-
-    probes: list[ParamSchema | None] = list(meta.param_schema)
-    if not probes:
-        probes.insert(0, None)
-
-    for schema in probes:
-        param_name = schema.name if schema is not None else None
-        witness = f"{component_type}.{param_name}"
-        if schema is None:
-            params = baseline_params
-            serialized, prototypes = baseline, baseline_prototypes
-        else:
-            params = deepcopy(baseline_params)
-            params[schema.name] = _non_default_value(component_type, schema)
-            params = _contextualize_params(component_type, schema.name, params)
-            spec, prototypes = _single_node_spec(registry, component_type, params)
-            serialized = _built_node_contract(registry, component_type, spec, prototypes)
-        emitted = serialized.nodes["node"]
-        assert emitted.type == component_type, witness
-        authored_ports = _ports(registry, component_type, params)
-        assert (emitted.input_ports, emitted.output_ports) == authored_ports, witness
-
-        if param_name is not None and (
-            (component_type, param_name) == ("feedbax.DelayedReaches", "move_epochs")
-            or component_type == "feedbax.RandomSample"
-            or (
-                component_type in _SHAPED_SIGNAL_TYPES
-                and param_name in {"input_shape", "input_dtype"}
-            )
-            or component_type in _INTERVENTION_PAYLOAD_FIELDS
-        ):
-            assert emitted.params[param_name] == params[param_name], witness
-        if param_name is not None and param_name != "schema_version":
-            assert emitted.params != baseline.nodes["node"].params, (
-                f"{witness} did not affect the canonical GraphSpec"
-            )
-
-        second = spec_to_graph(serialized, restore_registry, prototypes)
-        restored_params = graph_to_spec(second, restore_registry).nodes["node"].params
-        assert restored_params == emitted.params, witness
+    _built_node_contract(registry, component_type, *_single_node_spec(registry, component_type, baseline_params))
+    for schema in meta.param_schema:
+        params = deepcopy(baseline_params)
+        params[schema.name] = _non_default_value(component_type, schema)
+        params = _contextualize_params(component_type, schema.name, params)
+        _built_node_contract(registry, component_type, *_single_node_spec(registry, component_type, params))
 
 
 def _built_node_contract(
@@ -369,8 +327,8 @@ def _built_node_contract(
     component_type: str,
     spec: GraphSpec,
     prototypes: dict[tuple[str, str], Any],
-) -> GraphSpec:
-    """Build the node, hold its output prototypes to one real call, and return its canonical spec.
+) -> None:
+    """Build the node and hold its output prototypes to one real call.
 
     The declared output prototypes, with every input known, have the structure, shapes and dtypes the
     built component returns for those inputs. With no input or one input known they are either deferred
@@ -395,7 +353,6 @@ def _built_node_contract(
                 assert _signature(proto)[:2] == _signature(declared[port])[:2], (
                     f"{witness}: {port} from {sorted(known)} alone"
                 )
-    return graph_to_spec(graph, registry)
 
 
 def _signature(tree: Any) -> tuple[Any, list[tuple[int, ...]], list[Any]]:
@@ -427,36 +384,6 @@ def test_channel_rejects_noncanonical_noise_spellings(params: dict[str, Any]) ->
         spec_to_graph(spec, registry)
 
 
-def test_programmatic_recurrent_controller_graph_round_trips() -> None:
-    population = PopulationStructure.from_indices(
-        input_only_indices=[0],
-        readout_only_indices=[1],
-        recurrent_only_indices=[2],
-        input_readout_indices=[3],
-    )
-    network = recurrent_controller(
-        input_size=5,
-        hidden_size=4,
-        out_size=2,
-        encoding_size=3,
-        hidden_nonlinearity=jax.nn.relu,
-        out_nonlinearity=jax.nn.sigmoid,
-        hidden_noise_std=0.2,
-        population_structure=population,
-        dtype=jnp.float16,
-        key=jax.random.PRNGKey(0),
-        components=application_registries().components,
-    )
-    spec = graph_to_spec(network, application_registries().components)
-    roundtrip = graph_to_spec(spec_to_graph(spec, installed_component_registry()), application_registries().components)
-
-    assert roundtrip == spec
-    assert roundtrip.nodes["cell"].params["dtype"] == "float16"
-    assert roundtrip.nodes["readout"].params["initialization"] == "zero_bias"
-    assert roundtrip.nodes["hidden_noise"].params["input_dtype"] == "float16"
-
-
-
 def test_compiled_graph_input_shapes_are_rebuilt_from_input_prototypes() -> None:
     spec = GraphSpec(
         nodes={"drive": ComponentSpec(type="feedbax.Input", input_ports=["input"], output_ports=["output"])},
@@ -468,6 +395,4 @@ def test_compiled_graph_input_shapes_are_rebuilt_from_input_prototypes() -> None
     prototypes = {("drive", "input"): jax.ShapeDtypeStruct((2, 3), jnp.float32)}
     registry = installed_component_registry()
     graph = spec_to_graph(spec, registry, prototypes)
-    encoded = graph_to_spec(graph, registry)
-    restored = spec_to_graph(encoded, registry, prototypes)
-    assert graph.input_shapes == restored.input_shapes == {"command": (2, 3)}
+    assert graph.input_shapes == {"command": (2, 3)}

@@ -13,8 +13,9 @@ from feedbax.contracts.effective_success import (
     Committed,
     Success,
     releasable as is_releasable,
+    custody_chain,
     custody_pair,
-    kept_form,
+    newest_form,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -24,7 +25,7 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.request_identity import DecodedRequest, retained_request_inputs
 from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, ProductRef, by_member
-from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+from feedbax.contracts.store_closure import PublicationRoot, ReceiptRoot, StoreClosureRef
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects, verify_evaluation_success_evidence
@@ -32,6 +33,7 @@ from feedbax.persistence.checkpoint_publication import checkpoint_model_objects,
 from feedbax.persistence.metric_exclusion import exclusion_objects
 from feedbax.persistence.receipt_content import ClosureVisitors, continuation_objects, success_content_objects, tree_objects
 from feedbax.persistence.evidence import receipt_evidence_objects
+from feedbax.persistence.train_job import attempt_parts, publication_parts, publications
 
 
 @dataclass(frozen=True)
@@ -41,13 +43,15 @@ class SuccessClosure:
 
 
 def result_objects(
-    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success,
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success, products: Products,
     evidence: Iterable[ContentObjectRef],
 ) -> tuple[ContentObjectRef, ...]:
+    """What the result at ``ref`` owns: the receipt, its request, documents, evidence and continuation, and
+    ``products``, its products in their newest form."""
     objects = [ref, receipt.request.object, *receipt.request.documents, *evidence]
     if receipt.evaluation_manifest is not None:
         objects.append(receipt.evaluation_manifest)
-    for group in receipt.products.values():
+    for group in products.values():
         for product in group:
             objects.extend(success_content_objects(store, product))
     if receipt.continuation is not None:
@@ -62,6 +66,8 @@ class SelectionRoots:
     receipts: tuple[ReceiptRoot, ...]
     objects: tuple[ContentObjectRef, ...]
     trees: tuple[ContentTreeRef, ...]
+    publications: tuple[ContentObjectRef, ...]
+    """The newest publication of each Train chain the selection holds."""
 
 
 def selection_roots(selection: StoreClosureRef) -> SelectionRoots:
@@ -70,7 +76,18 @@ def selection_roots(selection: StoreClosureRef) -> SelectionRoots:
         tuple(root for root in roots if isinstance(root, ReceiptRoot)),
         tuple(root for root in roots if isinstance(root, ContentObjectRef)),
         tuple(root for root in roots if isinstance(root, ContentTreeRef)),
+        tuple(root.publication for root in roots if isinstance(root, PublicationRoot)),
     )
+
+
+@dataclass(frozen=True)
+class Lineage:
+    """What a Train publication chain holds: each publication and attempt header with the objects it names, each
+    checkpoint's trees, and the producer receipts the attempts' inputs bound."""
+
+    objects: tuple[ContentObjectRef, ...]
+    trees: tuple[ContentTreeRef, ...]
+    receipts: tuple[ContentObjectRef, ...]
 
 
 type _Pending = tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]
@@ -119,6 +136,7 @@ class ReceiptClosure:
         self._ancestries: dict[str, _Ancestry] = {}
         self._documents: dict[str, bytes] = {}
         self._chains: dict[str, tuple[ContentObjectRef, ...]] = {}
+        self._lineages: dict[str, Lineage] = {}
 
     def read(self, ref: ContentObjectRef) -> bytes:
         """The bytes of a receipt, request or document, read once per closure."""
@@ -164,45 +182,42 @@ class ReceiptClosure:
             raise ValueError(f"Receipt differs from the committed attempt {attempt!r}")
         return ref, receipt
 
-    def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-        """The earlier custody receipts of the attempt whose newest committed receipt is at ``ref``, newest first: each
-        superseded by the one before it as the same result in another product form (`custody_pair`)."""
-        index = self.custody
-        receipt = self.receipt_at(ref)
-        if index is None or index.attempt_ref(receipt.attempt) != ref:
-            return ()
-        found: list[ContentObjectRef] = []
-        while (previous := receipt.supersedes) is not None:
-            if previous.sha256 not in self._documents and not self.store.holds(previous):
-                break  # The past result of another attempt, which the Store need not hold.
-            try:
-                earlier = read_success_object(previous, self.read)
-            except (ValidationError, StrictJsonError, OSError):
-                break  # A receipt in a format no custody receipt supersedes.
-            if index.attempt_ref(earlier.attempt) == previous or not custody_pair(receipt, previous, earlier):
-                break
-            self._receipts.setdefault(previous.sha256, (previous, earlier))
-            found.append(previous)
-            receipt = earlier
-        return tuple(found)
-
     def custody_receipts(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
-        """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them."""
+        """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them: its
+        newest committed receipt and each it supersedes as the same result in another product form (`custody_pair`)."""
         custody = self.custody
         if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return ()
         chain = self._chains.get(newest.sha256)
         if chain is None:
-            chain = self._chains[newest.sha256] = (newest, *self.earlier_receipts(newest))
+            chain = self._chains[newest.sha256] = self._custody_chain(newest)
         return chain if ref in chain else ()
+
+    def _custody_chain(self, newest: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+        def read(older: ContentObjectRef) -> Success | None:
+            if older.sha256 not in self._documents and not self.store.holds(older):
+                return None
+            try:
+                return read_success_object(older, self.read)
+            except (ValidationError, StrictJsonError, OSError):
+                return None  # A receipt in a format no custody receipt supersedes.
+
+        found = []
+        newer: Success | None = None
+        for ref, receipt in custody_chain(newest, self.receipt_at(newest), read):
+            if newer is not None and not custody_pair(newer, ref, receipt):
+                break
+            self._receipts.setdefault(ref.sha256, (ref, receipt))
+            found.append(ref)
+            newer = receipt
+        return tuple(found)
 
     def held_products(self, receipt: Success) -> Products:
         """``receipt``'s products in the form its attempt's newest receipt states: what the Store holds of them."""
         custody = self.custody
         if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return receipt.products
-        products = self.receipt_at(newest).products
-        return products if kept_form(products) == kept_form(receipt.products) else receipt.products
+        return newest_form(self.receipt_at(newest), receipt)
 
     def _request_at(self, ref: ContentObjectRef, receipt: Success) -> DecodedRequest:
         if ref.sha256 not in self._requests:
@@ -212,7 +227,9 @@ class ReceiptClosure:
     def owned_objects(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
         """Resolve evidence owned by the result, independent of previously read inputs."""
         receipt = self.receipt_at(ref)
-        return result_objects(self.store, ref, receipt, receipt_evidence_objects(self.store, receipt))
+        return result_objects(
+            self.store, ref, receipt, self.held_products(receipt), receipt_evidence_objects(self.store, receipt),
+        )
 
     def walk(
         self, closure: StoreClosureRef, *, carried: dict[str, tuple[ContentObjectRef, ...]] | None = None,
@@ -247,10 +264,12 @@ class ReceiptClosure:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
 
         named = selection_roots(closure)
+        lineages = [self.lineage(tip) for tip in named.publications]
         pending.extend((root, None) for root in named.receipts)
-        for ref in named.objects:
+        pending.extend((ReceiptRoot(receipt=ref), None) for lineage in lineages for ref in lineage.receipts)
+        for ref in (*named.objects, *(ref for lineage in lineages for ref in lineage.objects)):
             add(ref)
-        for tree in named.trees:
+        for tree in (*named.trees, *(tree for lineage in lineages for tree in lineage.trees)):
             for ref in tree_objects(self.store, tree, visitors=visitors):
                 add(ref)
 
@@ -327,6 +346,29 @@ class ReceiptClosure:
                     add(ref)
 
         return tuple(objects[digest] for digest in sorted(objects))
+
+    def lineage(self, tip: ContentObjectRef) -> Lineage:
+        """What the publication chain from ``tip`` holds, read once per closure."""
+        if (found := self._lineages.get(tip.sha256)) is not None:
+            return found
+        jobs = list(publications(self.store, tip))
+        objects: list[ContentObjectRef] = []
+        trees: list[ContentTreeRef] = []
+        receipts: dict[str, ContentObjectRef] = {}
+        headers: set[str] = set()
+        for job, before in zip(jobs, (*jobs[1:], None), strict=True):
+            parts = publication_parts(
+                self.store, job.ref, job.publication, before.recovery.metrics_prefix if before is not None else None,
+            )
+            objects.extend(parts.objects)
+            trees.extend(parts.trees)
+            if job.publication.attempt.sha256 not in headers:
+                headers.add(job.publication.attempt.sha256)
+                own, bound = attempt_parts(job.publication.attempt, job.header)
+                objects.extend(own)
+                receipts.update((ref.sha256, ref) for ref in bound)
+        found = self._lineages[tip.sha256] = Lineage(tuple(objects), tuple(trees), tuple(receipts.values()))
+        return found
 
     def _own(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         """The objects a receipt needs whichever of its products is selected, once its inputs' evidence is

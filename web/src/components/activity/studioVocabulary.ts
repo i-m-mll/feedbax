@@ -239,14 +239,17 @@ export interface StudioValidityRows {
  * are told apart by their required fields.
  */
 export function studioValidityReason(reason: ValidityReason): StudioValidityRows {
-  if ('role' in reason) {
+  if ('member' in reason) {
     return {
       title: studioValidity('input'),
       changes: [`${reason.role} ${reason.member} ${studioValidity(!reason.after ? 'removed' : reason.before ? 'changed' : 'added')}`,
         ...(reason.detail ? [reason.detail] : [])],
     };
   }
-  return { title: studioValidity('file'), changes: [`${reason.path.path} ${studioValidity(reason.status ?? 'changed')}`] };
+  if ('path' in reason) {
+    return { title: studioValidity('file'), changes: [`${reason.path.path} ${studioValidity(reason.status ?? 'changed')}`] };
+  }
+  return { title: studioValidity('output'), changes: [studioValidity('earlierForm')] };
 }
 
 function codeChange(difference: CodeDifference) {

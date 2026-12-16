@@ -1,5 +1,6 @@
 """Check browser seeds with Studio's native file creation and registered writer."""
 
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
 from importlib import import_module
@@ -35,8 +36,7 @@ from feedbax.contracts.studio_project import (
 from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.planner.project_plan import ProjectPlan, compile_project
-from feedbax.project_folder import ProjectFolderLocation, SettledProjectPlan
+from feedbax.project_folder import BaseReaders, CompileSessions, SavedPlanMemo, SettledProjectPlan, compile_saved_project
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import plan_structure
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed
@@ -110,9 +110,9 @@ def _map_drawer() -> subprocess.Popen[str]:
     )
 
 
-def _check_map(text: TextProject, plan: ProjectPlan) -> None:
+def _check_map(text: TextProject, settled: SettledProjectPlan) -> None:
     """The map drawn from the files, before the plan is read, is the one the plan draws, so nothing moves as it arrives."""
-    project = text.project
+    project, plan = text.project, settled.plan
     if plan.diagnostics or not project.steps:
         return
     documents = project.documents
@@ -120,7 +120,7 @@ def _check_map(text: TextProject, plan: ProjectPlan) -> None:
         name: compose_document(documents.get, name).payload
         for name, document in documents.items() if isinstance(document, BasedDocument)
     }
-    structure = plan_structure(SettledProjectPlan.from_text(ProjectFolderLocation(text.root, 0), text, plan))
+    structure = plan_structure(settled)
     drawer = _map_drawer()
     assert drawer.stdin is not None and drawer.stdout is not None
     print(json.dumps({
@@ -136,8 +136,13 @@ def _check_map(text: TextProject, plan: ProjectPlan) -> None:
 
 
 def _check_planned_requests(text: TextProject, *, require_runnable: bool = False) -> None:
-    plan = compile_project(text.project, application_registries())
-    _check_map(text, plan)
+    with closing(CompileSessions()) as sessions:
+        settled = compile_saved_project(
+            text, application_registries(), project_id="fixture", store=text.store_path, readers=BaseReaders(),
+            memo=SavedPlanMemo(started=sessions), publish_models=False,
+        )
+    plan = settled.plan
+    _check_map(text, settled)
     if require_runnable:
         assert plan.requests and not plan.diagnostics, plan.diagnostics
     # A seed can intentionally leave an unfinished step. Every request that Plan does

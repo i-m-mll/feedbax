@@ -21,27 +21,26 @@ from feedbax.host import HostClient, jax_cache
 from feedbax.host.client import default_root
 from feedbax.host.io import private_directory
 from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService
+from feedbax.kept_store_reads import KeptStoreReads
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
-from feedbax.validity.admission import QUICK_RECEIPT_DURATION
+from feedbax.validity.admission import LONG_RUN_THRESHOLD, QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,
     execution,
-    folders,
     help,
     jobs,
     projects,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
+from feedbax.process_state import ProjectUses
 from feedbax.web import start_phases
 from feedbax.web.boundary import RefusalBoundary, request_failed_contract
 from feedbax.web.families import family_refused
-from feedbax.web.launcher import StudioLauncher
-from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -49,7 +48,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.result_keeping import ResultKeeping
 from feedbax.web.services.store_collection import StoreCollection
 from feedbax.web.services.side_runs import SideRuns
-from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner, StudioRemoteRuns
 
 service_log = logging.getLogger("uvicorn.error")
 
@@ -90,21 +89,19 @@ class _Answering:
 
 def create_app(
     *,
-    desktop_release: Path | None = None,
     projects_dir: Path | None = None,
     targets: TargetRegistry | None = None,
     remote_runs: RemoteRunsOwner | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-    launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
     recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
 ) -> FastAPI:
-    """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
-    ``rules`` is the origin of the rules process the Interface asks for structure draws. ``recorded_folders`` reads the
-    folders the backend's record lists, each opened when a request names its project. Without ``host``, Studio uses
-    the Host of the home the process names, and a Host it starts there ends with this process."""
+    """Serve Studio; ``rules`` is the origin of the rules process the Interface asks for structure draws.
+    ``recorded_folders`` reads the folders the backend's record lists, each opened when a request names its project.
+    Without ``host``, Studio uses the Host of the home the process names, and a Host it starts there ends with this
+    process."""
     project_root = projects_dir if projects_dir is not None else studio_data_root() / "projects"
 
     @asynccontextmanager
@@ -113,7 +110,8 @@ def create_app(
         app.state.bootstrap_state = await compose_application()
         start_phases.mark("registry")
         app.state.journal = backend_journal()
-        app.state.project_folders = ProjectFolderService(
+        cache = Path(named) if (named := os.environ.get(CACHE_VARIABLE)) else None
+        app.state.project_folders = folders = ProjectFolderService(
             project_root, app.state.bootstrap_state.bundle,
             load_examples=load_shipped_examples,
             packages=PackageAvailability.of(
@@ -121,13 +119,15 @@ def create_app(
                 running_environment(),
             ),
             recorded_folders=recorded_folders,
-            compile_cache=Path(cache) / "compiled" if (cache := os.environ.get(CACHE_VARIABLE)) else None,
+            compile_cache=cache / "compiled" if cache is not None else None,
             journal=app.state.journal,
         )
         app.state.job_service = JobService(
             host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
             targets=targets,
             automatic_run=automatic_run, quick_duration=quick_duration,
+            kept_reads=KeptStoreReads(cache / "store-reads", folders.compiles.code_key, folders.compiles.writer)
+            if cache is not None and folders.compiles is not None else None,
         )
         app.state.job_activity = JobActivity(app.state.job_service, app.state.journal)
         remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
@@ -135,22 +135,22 @@ def create_app(
         app.state.project_plan = ProjectPlanService(
             app.state.project_folders, app.state.job_service, remote, app.state.job_activity,
         )
-        app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
-        app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
+        app.state.side_runs = SideRuns(
+            app.state.project_folders, app.state.job_service, app.state.long_run_threshold,
+        )
+        app.state.result_keeping = ResultKeeping(
+            app.state.project_folders, app.state.project_plan, app.state.job_service, app.state.long_run_threshold,
+        )
         app.state.store_collection = StoreCollection(app.state.project_folders, app.state.job_service)
-        if desktop_release is not None:
-            app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
-        maintenance = () if remote is None else (
+        # The process that owns the remote runs advances them; a backend that reaches them through the Service asks.
+        owner = remote_runs if isinstance(remote_runs, StudioRemoteRuns) else None
+        maintenance = () if owner is None else (
             asyncio.create_task(_maintain_remote_runs(
-                remote.advance_openings, "Could not advance approved machines.",
-                remote.refresh_seconds,
+                owner.advance_openings, "Could not advance approved machines.", owner.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.observe, app.state.job_service),
-                "Could not refresh the machine activity.", remote.refresh_seconds,
-            )),
-            asyncio.create_task(_maintain_remote_runs(
-                remote.refresh, "Could not read the machines' state.", remote.refresh_seconds,
+                partial(owner.observe, app.state.job_service),
+                "Could not refresh the machine activity.", owner.refresh_seconds,
             )),
         )
         start_phases.mark("lifespan")
@@ -163,7 +163,9 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await task
             if remote is not None:
-                await asyncio.to_thread(remote.stop_collection)
+                remote.stop_following()
+            if owner is not None:
+                await asyncio.to_thread(owner.stop_collection)
             # A check may be waiting on the Host: closing the client ends the wait, and the check ends without a word.
             app.state.project_plan.stop()
             app.state.job_service.host.close()
@@ -180,8 +182,10 @@ def create_app(
     )
     app.add_middleware(_Answering)
     app.add_middleware(RefusalBoundary, refuse=family_refused)
-    app.state.launcher = launcher
     app.state.rules = rules
+    app.state.project_uses = ProjectUses()
+    # Read at each submission. An app that serves a home's settings file reads it there (`register_preferences`).
+    app.state.long_run_threshold = lambda: LONG_RUN_THRESHOLD
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
     @app.get("/api/health")
@@ -193,8 +197,6 @@ def create_app(
         service_log.error("Studio error %s %s", report.ref, report.model_dump_json(exclude_defaults=True))
 
     app.include_router(jobs.router)
-    if launcher is not None:
-        app.include_router(folders.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
     app.include_router(help.router)
@@ -204,9 +206,7 @@ def create_app(
 
 def create_studio_app(
     *,
-    desktop_release: Path | None = None,
     remote_runs: RemoteRunsOwner | None = None,
-    launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
     recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
@@ -214,6 +214,5 @@ def create_studio_app(
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
     return create_app(
-        desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
-        rules=rules, host=host, recorded_folders=recorded_folders,
+        remote_runs=remote_runs, rules=rules, host=host, recorded_folders=recorded_folders,
     )

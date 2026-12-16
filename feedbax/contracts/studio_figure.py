@@ -30,14 +30,8 @@ class FigurePanelMeta(StrictModel):
     """The time axis's inferred title without its unit, which the Interface completes with the unit it shows."""
 
 
-class FigureRun(StrictModel):
-    job_id: str
-    request_id: str
-
-
 class FigureLayoutMeta(StrictModel):
     panels: dict[str, FigurePanelMeta]
-    runs: dict[str, tuple[FigureRun, ...]]
 
 
 class PlotlyTrace(StrictModel):

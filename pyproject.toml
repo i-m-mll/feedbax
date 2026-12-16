@@ -97,7 +97,6 @@ feedbax = "feedbax.builtins"
 
 [project.urls]
 repository = "https://github.com/i-m-mll/feedbax"
-documentation = "https://docs.lprt.ca/feedbax"
 
 [tool.uv]
 config-settings = { editable-mode = "compat" }
@@ -153,8 +152,9 @@ addopts = "--strict-markers -n auto -m 'not optional_mjx and not distribution an
 markers = [
     "distribution(sentence): a test of the wheel Feedbax builds or of a dependency it installs, run by `make test-release`; the sentence says what must really happen",
     "real_process(sentence): a test that starts a real Host, job worker, Studio server or other fresh process, or reads the real clock; the sentence says what must really happen",
-    "timed(sentence): a test that compares a measured time with a budget, run last and one at a time, in place of `real_process`; the sentence says what must really happen",
+    "timed(sentence): a test that compares a measured cost with a budget, run last and one at a time, in place of `real_process`; the sentence says what must really happen",
     "optional_mjx: MJX simulation and integration tests run only when explicitly selected",
+    "workers: a module of many slow tests, which a run that names only its file still gives workers",
 ]
 
 [tool.ruff]

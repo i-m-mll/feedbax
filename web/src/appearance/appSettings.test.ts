@@ -3,13 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readSettings, writeSetting } from './appSettings';
 
 afterEach(() => {
-  localStorage.clear();
   delete window.__FEEDBAX_SETTINGS__;
-  delete document.documentElement.dataset.shellHost;
   vi.unstubAllGlobals();
 });
 
-/** The packaged app's settings file, served at one path whatever port the service listens on. */
+/** The home's settings file, served at one path whatever port the backend listens on. */
 function settingsFile() {
   let body = 'null';
   vi.stubGlobal('fetch', vi.fn(async (_path: string, init?: RequestInit) => {
@@ -24,15 +22,11 @@ function settingsFile() {
   });
 }
 
-/**
- * Catches the packaged app keeping settings in browser storage, which is keyed by origin and so empty again after the
- * service restarts on another port.
- */
-it('reads a setting back in the packaged app after a reload on another port', async () => {
-  document.documentElement.dataset.shellHost = 'native';
+/** Catches a window keeping settings in browser storage, which other origins and the home's backend cannot read. */
+it("keeps a setting in the home's file, where a window at another port reads it", async () => {
   settingsFile();
   await writeSetting(window, 'density', 'compact');
-  localStorage.clear();
+  expect(localStorage.length).toBe(0);
   delete window.__FEEDBAX_SETTINGS__;
   expect(readSettings(window).density).toBe('compact');
 });

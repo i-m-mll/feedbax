@@ -3,9 +3,10 @@
 Both releases are fixture `accept`, staged from HEAD with build numbers 1 and 2, the second from the first.
 `FEEDBAX_ACCEPTANCE_FIRST_RELEASE` names a staged release to install first instead, such as a build of the commit
 before a change to the installer, so that the test also retires a launcher from before the change. Builds are kept
-in `~/.cache/feedbax-acceptance` by build number and reused while HEAD is the commit they were built at. Releases are
-signed with deploy's Apple Development identity: an ad-hoc release's designated requirement is its code hash, so the
-installer refuses one ad-hoc release over another. Run with `-s` to see the measured times.
+in `~/.cache/feedbax-acceptance` by build number and reused while HEAD is the commit they were built at; nothing else
+is kept beside them. Releases are signed with deploy's Apple Development identity: an ad-hoc release's designated
+requirement is its code hash, so the installer refuses one ad-hoc release over another. Run with `-s` to see the
+measured times.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import subprocess
 import sys
@@ -34,6 +36,7 @@ seal = importlib.import_module("seal")
 
 FIXTURE = "accept"
 CACHE = Path.home() / ".cache" / "feedbax-acceptance"
+BUILDS = (1, 2)
 HOLD_SECONDS = 25.0
 """How long the new `serve` is held stopped; beyond the 20 s health wait that failed aab74387."""
 POLL_SECONDS = 0.05
@@ -78,6 +81,10 @@ def _build(build_number: int, base: Release | None = None) -> Release:
 
 @pytest.fixture(scope="module")
 def releases() -> tuple[Release, Release]:
+    folder = CACHE / "releases"
+    for entry in folder.iterdir() if folder.is_dir() else ():
+        if entry.name not in {str(build) for build in BUILDS}:
+            seal.discard(entry)
     given = os.environ.get("FEEDBAX_ACCEPTANCE_FIRST_RELEASE")
     first = Release(Path(given)) if given else _build(1)
     second = _build(2, first)
@@ -102,7 +109,7 @@ def _service(*args: str) -> dict:
 def _remove_fixture() -> None:
     subprocess.run(
         [sys.executable, ROOT / "desktop" / "fixture.py", "remove", FIXTURE], cwd=ROOT / "desktop",
-        capture_output=True, timeout=install.UNINSTALL_LIMIT,
+        capture_output=True,
     )
     assert not APP.parent.exists(), f"fixture {FIXTURE} was not removed"
 
@@ -116,13 +123,14 @@ class Installed:
 
 
 def _install(release: Release, installer: Release) -> Installed:
-    """Install `release` with `installer`'s installer, run from its staged bundle."""
+    """Install `release` with `installer`'s installer, run from its staged bundle, for as long as it says it is
+    alive."""
     started = time.monotonic()
-    result = subprocess.run(
-        [installer.launcher, "install", "--release", release.directory, "--jobs", "defer"],
-        capture_output=True, text=True, timeout=install.INSTALL_LIMIT + install.COMMAND_GUARD,
-    )
-    return Installed(result.returncode, result.stdout, result.stderr, time.monotonic() - started)
+    try:
+        result = install.follow([installer.launcher, "install", "--release", release.directory, "--jobs", "defer"])
+    except subprocess.CalledProcessError as failed:
+        return Installed(failed.returncode, "", failed.stderr, time.monotonic() - started)
+    return Installed(0, json.dumps(result), "", time.monotonic() - started)
 
 
 @contextmanager
@@ -227,6 +235,14 @@ def _start_idle_host(app: Path) -> int:
     return next(iter(hosts))
 
 
+@pytest.mark.distribution("The launch agent of a built app asks launchd not to throttle the service and what it starts.")
+def test_the_built_app_runs_as_ordinary_processes(releases):
+    _, built = releases
+    contents = built.directory / seal.STAGED_BUNDLE / "Contents"
+    agent = json.loads((contents / seal.MANIFEST).read_bytes())["resources"]["launch_agent"]
+    assert plistlib.loads((contents / agent).read_bytes())["ProcessType"] == "Interactive"
+
+
 @pytest.mark.distribution(
     "Two real fixture releases install one over the other: past an idle detached Host of the first, past a new "
     "service held stopped for longer than the old 20 s health wait, and back to a ready first release with no "
@@ -243,7 +259,9 @@ def test_installing_a_fixture_release_over_another(releases):
         _ready_as(second)
         _no_journal()
         assert not install._await_exit({host}, 0), f"the first release's Host {host} is still running"
-        assert not install._bundle_hosts(APP)
+        # The install's wait for the home backend starts the new release's own Host, which ends by its idle rule.
+        remaining = install._bundle_hosts(APP)
+        assert host not in remaining and len(remaining) <= 1, remaining
         _report("idle Host", seconds=round(installed.seconds, 1), release=second.name)
 
     with _first_installed(first, second):

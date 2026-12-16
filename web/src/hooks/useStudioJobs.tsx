@@ -16,12 +16,10 @@ import {
   fetchStudioJobs,
   fetchStudioRunEvents,
   fetchTrainMetricHistory,
-  fetchVenueHistory,
   resumeStudioJob,
   stopStudioJobs,
   warmStudioWorkers,
 } from '@/api/jobs';
-import { isRefusedAs } from '@/api/request';
 import type {
   StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
@@ -54,6 +52,8 @@ const StudioJobsContext = createContext<{
   projectId: string | null;
   refresh: () => void;
   acknowledge: (jobId: string) => Promise<void>;
+  /** Marks the machines shown until the returned function is called; the window reads and follows them meanwhile. */
+  showMachines: () => () => void;
 } | null>(null);
 
 function useStudioJobsContext() {
@@ -64,8 +64,13 @@ function useStudioJobsContext() {
 
 export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ projectId: string | null }>) {
   const cache = useQueryClient();
-  const parentRefresh = useContext(StudioJobsContext)?.refresh;
+  const parent = useContext(StudioJobsContext);
+  const parentRefresh = parent?.refresh;
+  const parentShowMachines = parent?.showMachines;
   const ownsSnapshot = parentRefresh === undefined;
+  /** How many shown parts of the window read the machines. */
+  const machinesShown = useRef(0);
+  const machinesChanged = useRef<(() => void) | null>(null);
   const [announcements, setAnnouncements] = useState<{ id: number; text: string }[]>([]);
   const announcementId = useRef(0);
   const retry = useRef<(() => void) | null>(null);
@@ -138,9 +143,9 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       try {
         const snapshot = ownsSnapshot ? await cache.fetchQuery({
           queryKey: jobsKey,
-          queryFn: () => fetchStudioJobs(boundary.signal),
+          queryFn: () => fetchStudioJobs(boundary.signal, machinesShown.current > 0),
           staleTime: 0,
-        }) : await fetchStudioJobs(boundary.signal);
+        }) : await fetchStudioJobs(boundary.signal, machinesShown.current > 0);
         if (current !== generation) return;
         through = snapshot.cursor;
         port?.postMessage({ type: 'read', cursor: snapshot.cursor } satisfies StudioJobCommand);
@@ -197,6 +202,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
               serviceResponded();
               if (streamLost) warm();
               streamLost = false;
+              // A shown run on a machine may have moved between its read and this stream, which carries its events.
+              if (machinesShown.current > 0) void cache.invalidateQueries({ queryKey: ['studio-run-events'] });
             }
             if (data.state === 'connected' && !snapshotReady && buffered === null) void hydrate();
             break;
@@ -248,6 +255,10 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       }
     }
     retry.current = retryConnection;
+    machinesChanged.current = () => {
+      port?.postMessage({ type: 'machines', shown: machinesShown.current > 0 } satisfies StudioJobCommand);
+      void hydrate();
+    };
     open();
     window.addEventListener('pagehide', close);
     window.addEventListener('pageshow', open);
@@ -257,19 +268,31 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       window.removeEventListener('pageshow', open);
       window.removeEventListener('studio-native-reconnected', retryConnection);
       retry.current = null;
+      machinesChanged.current = null;
       close();
     };
   }, [cache, ownsSnapshot, parentRefresh, projectId]);
 
   const refresh = useCallback(() => retry.current?.(), []);
+  const showMachines = useCallback(() => {
+    if (parentShowMachines) return parentShowMachines();
+    if (machinesShown.current++ === 0) machinesChanged.current?.();
+    let shown = true;
+    return () => {
+      if (!shown) return;
+      shown = false;
+      if (--machinesShown.current === 0) machinesChanged.current?.();
+    };
+  }, [parentShowMachines]);
   const context = useMemo(() => ({
     projectId,
     refresh,
+    showMachines,
     acknowledge: async (jobId: string) => {
       const result = await acknowledgeStudioJob(jobId);
       activePort.current?.postMessage({ type: 'seen', jobId: result.job_id } satisfies StudioJobCommand);
     },
-  }), [projectId, refresh]);
+  }), [projectId, refresh, showMachines]);
 
   return <StudioJobsContext.Provider value={context}>
     {children}
@@ -277,6 +300,12 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       {announcements.map(({ id, text }) => <div key={id}>{text}</div>)}
     </div>}
   </StudioJobsContext.Provider>;
+}
+
+/** Reads and follows the machines while `shown`, as a part of the window that shows them. */
+export function useMachinesShown(shown = true) {
+  const { showMachines } = useStudioJobsContext();
+  useEffect(() => shown ? showMachines() : undefined, [shown, showMachines]);
 }
 
 export function useStudioJobs() {
@@ -304,39 +333,20 @@ function runEvents(results: UseQueryResult<StudioJobEvent[]>[]) {
   };
 }
 
-/**
- * The events of the runs `jobIds`, each read when it is first shown and then followed on the stream. A run on a
- * machine is also read from that machine's Host stream.
- */
-export function useStudioRunEvents(projectId: string, jobIds: readonly string[]) {
-  const snapshot = useStudioJobs().data;
-  const venueOf = (jobId: string) => {
-    const target = snapshot?.jobs.find((job) => job.job_id === jobId)?.target;
-    return target?.kind === 'session'
-      ? snapshot?.venue_cursors?.find((venue) => venue.session_id === target.session_id)
-      : undefined;
-  };
+/** The events of the runs `jobIds`, each read when it is first shown and then followed on the stream. */
+export function useStudioRunEvents(jobIds: readonly string[]) {
   return useQueries({
     queries: jobIds.map((jobId) => ({
       queryKey: runKey(jobId),
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const venue = venueOf(jobId);
-        arriving.set(jobId, arriving.get(jobId) ?? []);
+        const during = [...arriving.get(jobId) ?? []];
+        arriving.set(jobId, during);
         try {
-          const [local, remote] = await Promise.all([
-            fetchStudioRunEvents(jobId, signal).then(({ events }) => events, (error: unknown) => {
-              // A run that only a machine holds is not in this Mac's Host.
-              if (venue && isRefusedAs(error, 'job_missing')) return [];
-              throw error;
-            }),
-            venue
-              ? fetchVenueHistory(projectId, 0, venue.cursor, venue, signal)
-                .then((events) => events.filter((event) => event.job_id === jobId))
-              : [],
-          ]);
-          return withEvents([...local, ...remote], arriving.get(jobId) ?? []);
+          const { events } = await fetchStudioRunEvents(jobId, signal);
+          return withEvents(events, during);
         } finally {
-          arriving.delete(jobId);
+          // A later read of the run has its own.
+          if (arriving.get(jobId) === during) arriving.delete(jobId);
         }
       },
       staleTime: Infinity,

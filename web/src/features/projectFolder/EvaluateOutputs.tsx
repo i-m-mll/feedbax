@@ -15,7 +15,7 @@ export function outputName(output: Pick<StudioPlannedOutput, 'label'>) {
   return output.label ?? studioName('runTotals');
 }
 
-/** The outputs of Evaluate step `step` at `revision`, read while the step is shown; none until they are first read. */
+/** The outputs of Evaluate step `step` at `revision`, read while the step is shown; undefined until they are first read. */
 export function usePlannedOutputs(project: string, revision: string | undefined, variant: string | null, step: string | undefined) {
   const read = useQuery({
     queryKey: ['planned-outputs', project, revision, variant, step],
@@ -24,7 +24,7 @@ export function usePlannedOutputs(project: string, revision: string | undefined,
     // An edit's new revision keeps the step's outputs on screen until they are read again.
     placeholderData: (previous, query) => query?.queryKey[3] === variant && query.queryKey[4] === step ? previous : undefined,
   });
-  return read.data?.outputs ?? [];
+  return read.data?.outputs;
 }
 
 /** The commands on one output of an Evaluate step: Keep Result or Stop Keeping Result, then Remove Kept Result. */
@@ -50,7 +50,7 @@ export function OutputList({ outputs, readers, commands }: {
       const listed = [keep, ...removeKept ? [removeKept] : []];
       const read = readers(output.name);
       return <CommandContextMenu key={output.name} commands={() => listed} trigger={
-        <li data-output={output.name} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 py-0.5">
+        <li data-output={output.name} data-field={`keep:${output.name}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 py-0.5">
           <span className="flex" {...commandTip(keep)}>
             <Checkbox aria-label={studioAccessibleName('keep', outputName(output))} checked={output.kept}
               disabled={!keep.enabled} onCheckedChange={() => keep.run()} />

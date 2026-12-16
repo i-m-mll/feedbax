@@ -6,12 +6,13 @@ from collections.abc import Iterator
 from enum import IntEnum, StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, model_validator
 
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.model_address import ModelAddress
 
 
-class ValueRecord(BaseModel):
+class ValueRecord(SharedModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
@@ -263,7 +264,10 @@ def scope_problems(site: Site, path: NodePath = ()) -> tuple[Problem, ...]:
     return tuple(problems)
 
 
-RESERVED_NAMES = frozenset({"time", "t", "T", "u", "i"})
+CONSTANTS = frozenset({"pi"})
+"""The functions of no argument that are written as a bare name. No document declares one of these names, and a name
+spelled like one, such as a Model output's, is written quoted."""
+RESERVED_NAMES = frozenset({"time", "t", "T", "u", "i"}) | CONSTANTS
 
 
 def children(node: Expression) -> tuple[tuple[NodePath, Expression], ...]:

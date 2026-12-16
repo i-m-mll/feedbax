@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import (
     FigureBindingKind, FigureDocument, figure_binding_errors, figure_binding_refusal, figure_field_label,
-    figure_member_label, layer_bindings, matches_coordinate_value, planned_figure_binding,
+    figure_member_label, layer_bindings, planned_figure_binding,
 )
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
@@ -36,15 +36,16 @@ def _selection_values(field: FieldDescriptor, names: Mapping[str, str]) -> Studi
                 )
             case _:
                 values = tuple(names)
-    listed = []
+    listed = {}
     for value in values:
         if value is not None and not isinstance(value, (str, int, float, bool)):
             continue
-        if (label := figure_member_label(field, value, names)) is not None and not any(
-            matches_coordinate_value(choice.value, value) for choice in listed
-        ):
-            listed.append(StudioChoice(value=value, label=label))
-    return StudioListedValues(kind="listed", values=listed) if listed else None
+        # Values are one choice where `matches_coordinate_value` says they match.
+        if (at := (isinstance(value, bool), value)) not in listed and (
+            label := figure_member_label(field, value, names)
+        ) is not None:
+            listed[at] = StudioChoice(value=value, label=label)
+    return StudioListedValues(kind="listed", values=list(listed.values())) if listed else None
 
 
 def figure_port(port: DatasetPort) -> StudioFigurePort:

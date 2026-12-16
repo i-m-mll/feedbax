@@ -34,6 +34,9 @@ UNITS = MappingProxyType(
     }
 )
 
+UNIT_SPELLINGS = MappingProxyType({name: name for name in UNITS if name} | {"deg": "°"})
+"""Each text that a number's unit can be typed as, and the unit it is stored and shown as."""
+
 
 def canonical_unit(dimensions: Dimensions) -> str | None:
     """The registered spelling for a value already expressed in canonical magnitudes."""

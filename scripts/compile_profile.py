@@ -1,13 +1,20 @@
 """Profile a project's first plan compile: its time, its compiler functions' times, and its repeated work.
 
-    uv run python scripts/compile_profile.py PROJECT_FOLDER
+    uv run python scripts/compile_profile.py [PROJECT_FOLDER]
 
 Each measurement opens a copy of the folder without its saved results in a new process, with this checkout's
 Feedbax on the project's own interpreter (its uv project's `.venv`, else this one), and reads the plan once:
 
-- the first `read_plan`, wall and CPU, with garbage collection as Feedbax sets it and with collection off;
+- the first `read_plan`, wall, CPU and instructions retired, the time inside garbage collections, and the process's peak
+  memory, with garbage collection as Feedbax sets it and with collection off;
 - inclusive direct times of `TIMED`;
 - calls and distinct inputs of each of `COUNTED`, and deep copies, from `feedbax.planner.compile_counts`.
+
+Without a folder, it compiles the project `many_models(*FIXTURE)` of `tests/support/compile_projects.py`, after a small
+project that loads what any compile loads, and also reports what one more row of each kind in `ADDED` costs.
+
+Instructions retired hardly change with the machine's load, so compare those on a busy machine. macOS alone reports
+them to a process.
 
 With `--step NAME`, the read compiles only that step and the steps it reads, and reports each step's own thread CPU
 time; the timers and counts then cover that step alone, not the steps it reads.
@@ -19,14 +26,21 @@ cProfile inflates this workload 2.7 times and unevenly.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
+from math import prod
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.planner.project_plan import ProjectPlan
 
 _CHECKOUT = Path(__file__).resolve().parents[1]
 _PLAN = "feedbax.planner.project_plan"
@@ -105,25 +119,43 @@ COUNTED = (
 )
 """Derivations whose calls and distinct inputs are counted."""
 
+FIXTURE = (5, 6, 1, 20)
+"""The steps, entries, seeds and masses of the project profiled without a folder."""
+SMALL_FIXTURE = (2, 4, 1, 8)
+ADDED = {
+    "A rollout seed": (2, 4, 2, 8), "One Model number": (2, 4, 1, 16), "A Set entry across runs": (2, 8, 1, 8),
+}
+"""Each kind of row, with `SMALL_FIXTURE` and as many more rows of that kind. A row is an Evaluate row and its Analyze
+row."""
+
 _MODES = ("collected", "uncollected", "timed", "counted")
+
+
+type Source = Path | tuple[int, ...]
+"""A project folder, or the sizes of a `many_models` project."""
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("project", type=Path, help="A project folder; its saved results are not copied.")
+    parser.add_argument("project", type=Path, nargs="?", help="A project folder; its saved results are not copied.")
     parser.add_argument("--step", help="Compile only this step and the steps it reads, and profile it alone.")
     parser.add_argument("--measure", choices=_MODES, help=argparse.SUPPRESS)
+    parser.add_argument("--fixture", type=int, nargs=4, help=argparse.SUPPRESS)
     arguments = parser.parse_args()
-    project = arguments.project.resolve()
+    source: Source = arguments.project.resolve() if arguments.project is not None else tuple(arguments.fixture or FIXTURE)
     if arguments.measure is not None:
-        print(json.dumps(_measure(arguments.measure, project, arguments.step)))
+        print(json.dumps(_measure(arguments.measure, source, arguments.step)))
         return 0
-    interpreter = _interpreter(project)
-    print(f"Feedbax {_CHECKOUT}, Python {interpreter}, project {project}")
-    with ThreadPoolExecutor(2) as pool:
-        counted = pool.submit(_child, interpreter, "counted", project, arguments.step)
-        timed = {mode: _child(interpreter, mode, project, arguments.step) for mode in ("collected", "uncollected", "timed")}
+    interpreter = _interpreter(source) if isinstance(source, Path) else Path(sys.executable)
+    print(f"Feedbax {_CHECKOUT}, Python {interpreter}, project {source if isinstance(source, Path) else f'many_models{source}'}")
+    added = {} if isinstance(source, Path) or arguments.step else {"": SMALL_FIXTURE} | ADDED
+    with ThreadPoolExecutor(1) as beside:
+        counted = beside.submit(_child, interpreter, "counted", source, arguments.step)
+        sizes = {name: beside.submit(_child, interpreter, "collected", size, None) for name, size in added.items()}
+        timed = {mode: _child(interpreter, mode, source, arguments.step) for mode in ("collected", "uncollected", "timed")}
         _report(timed, counted.result())
+        if added:
+            _report_added({name: size.result() for name, size in sizes.items()})
     return 0
 
 
@@ -136,11 +168,15 @@ def _interpreter(project: Path) -> Path:
     return Path(sys.executable)
 
 
-def _child(interpreter: Path, mode: str, project: Path, step: str | None) -> dict:
+def _child(interpreter: Path, mode: str, source: Source, step: str | None) -> dict:
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     environment["PYTHONPATH"] = os.pathsep.join((str(_CHECKOUT), *filter(None, [environment.get("PYTHONPATH")])))
     done = subprocess.run(
-        [str(interpreter), __file__, "--measure", mode, str(project), *(("--step", step) if step else ())],
+        [
+            str(interpreter), __file__, "--measure", mode,
+            *([str(source)] if isinstance(source, Path) else ["--fixture", *map(str, source)]),
+            *(("--step", step) if step else ()),
+        ],
         env=environment, capture_output=True, text=True, timeout=600, check=False,
     )
     if done.returncode:
@@ -148,24 +184,80 @@ def _child(interpreter: Path, mode: str, project: Path, step: str | None) -> dic
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def _measure(mode: str, project: Path, step: str | None) -> dict:
+@contextmanager
+def _collections() -> Iterator[list[float]]:
+    """The seconds each garbage collection in the block took."""
+    import gc
+    from time import perf_counter
+
+    seconds: list[float] = []
+    started = 0.0
+
+    def seen(phase: str, _: dict) -> None:
+        nonlocal started
+        if phase == "start":
+            started = perf_counter()
+        else:
+            seconds.append(perf_counter() - started)
+
+    gc.callbacks.append(seen)
+    try:
+        yield seconds
+    finally:
+        gc.callbacks.remove(seen)
+
+
+def _peak_memory() -> int:
+    """The most memory this process has held, in bytes."""
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+@contextmanager
+def _reader(source: Source) -> Iterator[Callable[[], ProjectPlan]]:
+    """What compiles ``source`` whole for the first time in this process."""
+    from feedbax.application.composition import load_application
+
+    registries = load_application().bundle
+    if not isinstance(source, Path):
+        from feedbax._recent import forget_every_recent
+        from feedbax.planner.project_plan import compile_project
+        from tests.support.compile_projects import many_models, swept_evaluate
+
+        compile_project(swept_evaluate(1, 1, 1), registries)
+        project = many_models(*source)
+        forget_every_recent()
+
+        def read() -> ProjectPlan:
+            plan = compile_project(project, registries)
+            assert not plan.diagnostics, plan.diagnostics
+            return plan
+
+        yield read
+        return
+    from feedbax.web.services.project_folder import ProjectFolderService
+
+    (declaration,) = source.glob("*.feedbax")
+    store = json.loads(declaration.read_text())["store"]
+    with tempfile.TemporaryDirectory(prefix="compile-profile-") as scratch:
+        root = Path(scratch)
+        shutil.copytree(source, root / source.name, ignore=lambda folder, _: {store} if Path(folder) == source else set())
+        folders = ProjectFolderService(root / "home", registries)
+        project_id = folders.open_native_folder(root / source.name)[0].snapshot.project_id
+        yield lambda: folders.read_plan(project_id, revision=None).plan
+
+
+def _measure(mode: str, source: Source, step: str | None) -> dict:
     from contextlib import nullcontext
     import gc
     from time import perf_counter, process_time, thread_time
 
-    from feedbax.application.composition import load_application
     from feedbax.planner.compile_counts import UNDIGESTED, Derivation, counting, distinct_arguments
     from feedbax.planner.project_plan import _Compiler
-    from feedbax.web.services.project_folder import ProjectFolderService
+    from feedbax.process_usage import instructions_retired
 
-    (declaration,) = project.glob("*.feedbax")
-    store = json.loads(declaration.read_text())["store"]
-    with tempfile.TemporaryDirectory(prefix="compile-profile-") as scratch:
-        root = Path(scratch)
-        shutil.copytree(project, root / project.name, ignore=lambda folder, _: {store} if Path(folder) == project else set())
-        bundle = load_application().bundle
-        folders = ProjectFolderService(root / "home", bundle)
-        project_id = folders.open_native_folder(root / project.name)[0].snapshot.project_id
+    with _reader(source) as read:
         derivations = {
             "timed": TIMED, "counted": tuple(Derivation(name, distinct_arguments) for name in COUNTED),
         }.get(mode)
@@ -195,13 +287,18 @@ def _measure(mode: str, project: Path, step: str | None) -> dict:
             gc.disable()
         # The hook watches every deep copy once entered, so the first-read times are taken without it.
         whole = counting(*derivations) if derivations is not None and step is None else nullcontext(None)
-        with whole as counts:
-            wall, cpu = perf_counter(), process_time()
-            plan = folders.read_plan(project_id, revision=None).plan
+        with whole as counts, _collections() as collections:
+            wall, cpu, retired = perf_counter(), process_time(), instructions_retired()
+            plan = read()
             wall, cpu = perf_counter() - wall, process_time() - cpu
+            instructions = None if retired is None else instructions_retired() - retired
         if counted:
             (counts,) = counted
-    measured = {"wall": wall, "cpu": cpu, "rows": len(plan.rows), "requests": len(plan.requests), "steps": steps}
+    measured = {
+        "wall": wall, "cpu": cpu, "instructions": instructions, "collecting": sum(collections),
+        "longest_collection": max(collections, default=0.0), "peak": _peak_memory(),
+        "rows": len(plan.rows), "requests": len(plan.requests), "steps": steps,
+    }
     if counts is None:
         return measured
     return measured | {
@@ -219,9 +316,17 @@ def _measure(mode: str, project: Path, step: str | None) -> dict:
 def _report(timed: dict[str, dict], counted: dict) -> None:
     collected, uncollected = timed["collected"], timed["uncollected"]
     print(f"\n{collected['rows']} rows, {collected['requests']} requests")
-    print(f"First read_plan   {collected['wall']:6.2f} s wall  {collected['cpu']:6.2f} s CPU   (collection as Feedbax sets it)")
-    print(f"                  {uncollected['wall']:6.2f} s wall  {uncollected['cpu']:6.2f} s CPU   (collection off)")
-    print(f"                  {timed['timed']['wall']:6.2f} s wall                    (with the timers below)")
+    for measured, name, note in (
+        (collected, "First read_plan", "collection as Feedbax sets it"), (uncollected, "", "collection off"),
+    ):
+        retired = measured["instructions"]
+        giga = f"{retired / 1e9:8.2f} G instructions" if retired is not None else ""
+        print(f"{name:17s} {measured['wall']:6.2f} s wall  {measured['cpu']:6.2f} s CPU  {giga}   ({note})")
+        print(
+            f"{'':17s} {measured['collecting']:6.2f} s collecting, {measured['longest_collection']:.2f} s the longest; "
+            f"peak memory {measured['peak'] / 1e6:.0f} MB"
+        )
+    print(f"{'':17s} {timed['timed']['wall']:6.2f} s wall   (with the timers below)")
     if collected["steps"]:
         print(f"\n{'Own thread CPU per step':55s} {'collected':>9s} {'off':>8s}")
         for name, seconds in sorted(collected["steps"].items(), key=lambda item: -item[1]):
@@ -235,6 +340,16 @@ def _report(timed: dict[str, dict], counted: dict) -> None:
         print(f"{name:55s} {count['calls']:9d} {count['distinct']:9d}{undigested}")
     print(f"{'copy.deepcopy (outermost)':55s} {counted['deepcopies']:9d}")
     print(f"{'model_copy(deep=True) (outermost)':55s} {counted['deep_model_copies']:9d}")
+
+
+def _report_added(sizes: dict[str, dict]) -> None:
+    """What one row of each kind in `ADDED` costs: the larger project less `SMALL_FIXTURE`, over the rows added."""
+    small = sizes.pop("")
+    print(f"\n{'One more Evaluate row and its Analyze row':55s} {'G instr':>9s} {'ms CPU':>8s}")
+    for name, large in sizes.items():
+        rows = prod(ADDED[name]) - prod(SMALL_FIXTURE)
+        giga = "" if small["instructions"] is None else f"{(large['instructions'] - small['instructions']) / rows / 1e9:.3f}"
+        print(f"{name:55s} {giga:>9s} {(large['cpu'] - small['cpu']) / rows * 1000:8.1f}")
 
 
 if __name__ == "__main__":

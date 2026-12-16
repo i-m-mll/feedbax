@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
@@ -15,18 +16,22 @@ from fastapi.testclient import TestClient
 import psutil
 import pytest
 
+from feedbax._private_json import write_private_json
 from feedbax.desktop import backends
-from feedbax.desktop.backends import BackendRecord, Backends
-from feedbax.desktop.control import Endpoint, call
+from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
+from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
 from feedbax.desktop.connection import open_window
-from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
+from feedbax.desktop.last_use import LastUses, UsedProject
+from feedbax.desktop.preferences import plan_after_update
+from feedbax.desktop.release import FIXTURE_BUNDLE_PREFIX, AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.serve import working
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
 from feedbax.host.python import same_python_argv
-from feedbax.process_state import Use
+from feedbax.process_state import ProjectUses, Use
 from feedbax.project_environment import UvProject, environment_root
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation, ProjectLocations
+from tests.support.desktop_idle_remote import Controller
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -61,7 +66,9 @@ class _Clients:
     def end_unused(self) -> dict:
         reply = self.control.post(_END_UNUSED, json={})
         assert reply.status_code == 200, reply.text
-        return reply.json()
+        answer = reply.json()
+        assert answer.pop("projects") == []
+        return answer
 
     def exchange(self, ticket: str) -> None:
         assert self.browser.post(
@@ -188,7 +195,7 @@ class _Stubbed:
 
         def control(path, action, *, body, timeout):
             assert action == "end-unused"
-            return end_unused(self, path)
+            return {"projects": []} | end_unused(self, path)
 
         monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
             environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
@@ -200,9 +207,9 @@ class _Stubbed:
         self.runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
 
     def ticket(self, service: Backends, location: ProjectFolderLocation) -> dict:
-        ready = service.ticket(location, location.path.name + ".feedbax", preparing=lambda: None, starting=lambda: None)
-        assert ready is not None
-        return ready
+        return service.ticket(
+            ProjectWindow(location, location.path.name + ".feedbax"), preparing=lambda: None, starting=lambda: None,
+        )
 
 
 class _WatchedGate:
@@ -267,6 +274,107 @@ def test_a_ticket_asked_while_its_backend_is_ending_gets_a_ready_backend(tmp_pat
         stubbed.stack.close()
 
 
+class _Release:
+    """An installed release, as much of one as the Service reads before it starts a backend."""
+
+    def __init__(self, contents: Path) -> None:
+        self.contents = contents
+
+    def resource(self, name: str) -> Path:
+        return self.contents / name
+
+
+def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_ends_unused(
+    tmp_path, studio_root, monkeypatch,
+):
+    """Caught: the home backend of an installed Studio starts with the Service though no remote session is live, or
+    not when one is; a project backend keeps it running; a call of the remote runs finds it ended instead of starting
+    it, or it ends while a call is forwarded to it and not yet accepted."""
+    stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: {"ended": True})
+    home = Path("the home backend")
+    forwarded, released = Event(), Event()
+
+    def forward(control, method, target, body, accepted):
+        forwarded.set()
+        assert released.wait(HANG_SECONDS)
+        accepted()
+        return 200, b'{"sessions": []}'
+
+    monkeypatch.setattr(backends, "forward", forward)
+    runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, _Release(tmp_path / "Contents"))
+    service = Backends(stubbed.paths, runtime, idle_seconds=0.01)
+    checks: list[bool] = []
+    kept_for = service._kept_for
+    monkeypatch.setattr(service, "_kept_for", lambda root: checks.append(True) or kept_for(root))
+    try:
+        service.keep_remote_runs()
+        assert stubbed.started == []
+        location = _project(tmp_path / "sources", "used")
+        stubbed.ticket(service, location)
+        assert stubbed.started == [location.path.parent]
+        record = BackendRecord.read(next(stubbed.paths.control.glob("b*.json")))
+        assert record.remote_runs == stubbed.paths.service_socket
+
+        call = Thread(target=service.remote_runs, args=("GET", "/_desktop/remote-runs/live-sessions", b""))
+        call.start()
+        assert forwarded.wait(HANG_SECONDS)
+        assert stubbed.started[-1] == home
+        seen = len(checks)
+        wait_until(lambda: len(checks) >= seen + 3 or not service.running())  # the end loop runs, unaccepted
+        assert service._supervisor.kept(None) is not None
+        released.set()
+        call.join(HANG_SECONDS)
+        wait_until(lambda: not service.running())
+
+        Controller(stubbed.paths.runpod_controller).record("open")
+        service.keep_remote_runs()
+        assert stubbed.started[-1] == home and service._supervisor.kept(None) is not None
+    finally:
+        released.set()
+        service.close()
+        stubbed.stack.close()
+
+
+def test_a_stream_is_delivered_by_a_home_backend_past_its_idle_period_whose_end_loop_runs_before_it_accepts(
+    tmp_path, studio_root, monkeypatch,
+):
+    """Caught: the end loop ends the home backend between the gate's release and the backend's accept of a request, so
+    that the stream is refused as unavailable; or the Service still holds the backend once the backend has accepted."""
+    asked: list[Path] = []
+    stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: asked.append(control) or {"ended": True})
+    runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, _Release(tmp_path / "Contents"))
+    service = Backends(stubbed.paths, runtime, idle_seconds=0.01)
+    checks: list[bool] = []
+    kept_for = service._kept_for
+    monkeypatch.setattr(service, "_kept_for", lambda root: checks.append(True) or kept_for(root))
+    before_accept: list[tuple[int, int, bool]] = []
+
+    class Connection:
+        def __init__(self, control, *, timeout, connected):
+            connected(SimpleNamespace(shutdown=lambda how: None))
+
+        def request(self, method, target):
+            seen = len(checks)
+            wait_until(lambda: len(checks) >= seen + 3 or not service.running())  # the end loop runs, unaccepted
+            before_accept.append((len(asked), len(service._supervisor.active()), service._supervisor.kept(None) is not None))
+
+        def getresponse(self):
+            return SimpleNamespace(readline=lambda: b'{"version": 1}\n')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(backends, "_LocalConnection", Connection)
+    try:
+        with service.remote_runs_stream("/states") as readline:
+            assert readline() == b'{"version": 1}\n'
+            assert before_accept == [(0, 1, True)], "the end loop did not ask the backend, which was not ended"
+            wait_until(lambda: not service.running())  # accepted, the Service no longer holds it: the backend ends alone
+    finally:
+        service.close()
+        stubbed.stack.close()
+
+
 def test_a_service_start_removes_the_temporary_files_of_an_earlier_services_backends(tmp_path, studio_root, monkeypatch):
     """Caught: a Service that ended without closing its backends (killed, or the machine stopped) leaves their
     temporary folders under ``<cache>/tmp`` for good."""
@@ -283,15 +391,14 @@ def test_a_service_start_removes_the_temporary_files_of_an_earlier_services_back
 
 
 class _Host:
-    """The home's Host, holding ``finished`` finished jobs of the backend's project, counting what it is asked."""
+    """The home's Host with no live job, counting what it is asked."""
 
-    def __init__(self, project: str, finished: int) -> None:
+    def __init__(self) -> None:
         self.asked = 0
-        self.jobs = [{"project": project, "state": "succeeded"} for _ in range(finished)]
 
-    def jobs_snapshot(self, **_) -> dict:
+    def live_projects(self) -> list[str]:
         self.asked += 1
-        return {"jobs": self.jobs}
+        return []
 
 
 @pytest.mark.real_process(
@@ -300,9 +407,8 @@ class _Host:
 )
 @pytest.mark.parametrize("periods", [3, 12])
 @pytest.mark.parametrize("others", [0, 4])
-@pytest.mark.parametrize("finished", [0, 50])
 def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_question(
-    tmp_path, studio_root, monkeypatch, periods, others, finished,
+    tmp_path, studio_root, monkeypatch, periods, others,
 ):
     """Caught: the Service asks a used backend more than once a period, asks the backends that scripted windows hold,
     or a backend asks the Host about jobs while a window uses it."""
@@ -330,8 +436,8 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         began = time.monotonic()
         ready = stubbed.ticket(service, used)
         (control,) = (path for path, transport in stubbed.transports.items() if transport.endpoint.origin == ready["origin"])
-        host = hosts[control] = _Host(used.project_id, finished)
-        stubbed.transports[control].register_end_unused(lambda: working(host, None, (used,)))
+        host = hosts[control] = _Host()
+        stubbed.transports[control].register_end_unused(lambda: working(host, None, (used,), ProjectUses()))
         registered.add(stubbed.transports[control])
         clients = stubbed.clients[control]
         clients.exchange(ready["ticket"])
@@ -348,13 +454,66 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         stubbed.stack.close()
 
 
-def _short_period_service(root: Path, period: float, log: Path) -> subprocess.Popen:
-    """The Service of the home at ``root``, its backends' idle period ``period``, running until it is stopped."""
+_HOME_BACKEND = """
+import sys
+from pathlib import Path
+from feedbax.desktop import release as installed, remote_control, remote_runs, serve
+from feedbax.web.services.remote_runs import StudioRemoteRuns
+
+installed.Release.load = classmethod(lambda cls, contents: cls(Path(contents), {document!r}, "fixture"))
+serve.installed_runtime = lambda release: None
+remote_control.STREAM_REPEAT_SECONDS = 1
+remote_runs.load_remote_runs = lambda paths, release: StudioRemoteRuns(
+    (), (), attest=lambda *_: None, controllers=(paths.runpod_controller,),
+)
+serve.main()
+"""
+
+_INSTALLED_SERVICE = """
+import shutil, sys
+from pathlib import Path
+import feedbax.revision
+from feedbax.desktop import backends, release as installed
+from feedbax.host import HostClient
+from feedbax.host.python import python_argv
+
+feedbax.revision.assert_feedbax_revision_exact = lambda locked: locked
+HostClient.retire_runtime = lambda *_: {{"status": "released"}}  # the Host knows no such release
+fixture = installed.Release(Path({contents!r}), {document!r}, "fixture")
+installed.ServiceRuntime.checkout = classmethod(
+    lambda cls, frontend: cls(Path(sys.executable), Path(shutil.which("uv")), None, fixture.contents, fixture)
+)
+
+
+def backend_argv(interpreter, *arguments):
+    start = arguments.index("-m")
+    return python_argv(interpreter, *arguments[:start], "-c", {backend!r}, *arguments[start + 2:])
+
+
+backends.python_argv = backend_argv
+"""
+
+
+def _short_period_service(root: Path, period: float, log: Path, *, installed: bool = False) -> subprocess.Popen:
+    """The Service of the home at ``root``, its backends' idle period ``period``, running until it is stopped. With
+    ``installed``, it runs as an installed release's Service does and starts its home backend as one, with a release
+    manifest and an owner of remote runs made for the home, and a stream that repeats each second so that the backend
+    sees a closed stream at once."""
+    document = {
+        "bundle_id": FIXTURE_BUNDLE_PREFIX + "idle", "fixture_root": str(root), "source_commit": "0" * 40,
+        "resources": {"feedbax_project": "."},
+    }
+    contents = Path(__file__).resolve().parents[1]
     code = (
         "import runpy\n"
         "from feedbax.desktop.backends import Backends\n"
         f"Backends.__init__.__kwdefaults__['idle_seconds'] = {period!r}\n"
-        "runpy.run_module('feedbax.desktop', run_name='__main__', alter_sys=True)\n"
+        + (
+            _INSTALLED_SERVICE.format(
+                contents=str(contents), document=document, backend=_HOME_BACKEND.format(document=document),
+            ) if installed else ""
+        )
+        + "runpy.run_module('feedbax.desktop', run_name='__main__', alter_sys=True)\n"
     )
     with log.open("ab") as output:
         return subprocess.Popen(
@@ -427,4 +586,171 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)
+            HostClient(paths.host, interpreter=None).shutdown()
+
+
+def _home_records(paths: AppPaths) -> list[Path]:
+    return [saved for saved in paths.control.glob("b*.json") if BackendRecord.read(saved).release is not None]
+
+
+def _home_backend(paths: AppPaths, service: int) -> psutil.Process | None:
+    """The Service's home backend, the one whose record names a release."""
+    records = _home_records(paths)
+    if not records:
+        return None
+    (record,) = records
+    (process,) = (child for child in psutil.Process(service).children() if str(record) in child.cmdline())
+    return process
+
+
+@pytest.mark.real_process(
+    "A real Service's home backend process exists from the start of a held stream of the remote runs' states until"
+    " the idle period after the stream is released, and not before or after."
+)
+def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_is_released(tmp_path):
+    """Caught: the home backend ends under a held `/states` stream, so that the window's remote runs stop mid-stream;
+    or it stays after the stream is released, or the Service ends with it."""
+    period = 1.0
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
+        root = Path(workspace).resolve()
+        paths = addressed_home(root).paths
+        service = _short_period_service(root, period, tmp_path / "service.log", installed=True)
+        try:
+            pid = wait_until(lambda: _health(paths))["pid"]
+            assert _home_backend(paths, pid) is None, "nothing has asked for the home backend"
+            stream = _LocalConnection(paths.service_socket, timeout=HANG_SECONDS)
+            try:
+                stream.request("GET", REMOTE_RUNS_ROUTE + "/states")
+                response = stream.getresponse()
+                assert response.status == 200 and json.loads(response.readline())["version"] >= 0
+                home = _home_backend(paths, pid)
+                assert home is not None
+                held = _processes(home)
+                time.sleep(4 * period)  # real clock: the stream is held for four idle periods
+                assert all(process.is_running() for process in held)
+            finally:
+                stream.close()
+            wait_until(lambda: not any(process.is_running() for process in held))
+            wait_until(lambda: not _home_records(paths))
+            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
+        finally:
+            service.terminate()
+            service.wait(HANG_SECONDS)
+            HostClient(paths.host, interpreter=None).shutdown()
+
+
+def test_a_backend_that_only_the_read_after_an_update_used_ends_at_once_and_one_a_window_asked_for_does_not():
+    """Caught: each project read after an update holds its backend for the idle period, or a window that arrives during
+    the read loses its backend when the read ends."""
+    app = _app()
+    app.state.project_folders = SimpleNamespace(locations=ProjectLocations(Path("/absent")))
+    transport = DesktopTransport(app, Endpoint.create(41236), use=Use(10, clock=lambda: 0.0))
+    transport.register_ticket_route(lambda: False)
+    transport.register_end_unused(lambda: False)
+    with ExitStack() as stack:
+        backend = _Clients(transport, stack)
+
+        def ticket() -> str:
+            reply = backend.control.post("/_desktop/ticket", json={"activity": True})
+            return json.loads(reply.text.splitlines()[-1])["ticket"]
+
+        own, window = ticket(), ticket()
+        transport.spend_ticket(own)
+        backend.exchange(window)
+        assert backend.end_unused() == {"ended": False, "idle_in": 10}
+        transport.asked = 0
+        backend.control.post("/_desktop/ticket", json={"project_file": "/absent/none.feedbax"})
+        transport.spend_ticket(ticket())
+        with transport.use.held():
+            assert backend.end_unused() == {"ended": False, "idle_in": 10}
+        assert backend.end_unused() == {"ended": True}
+
+
+def test_an_update_reads_the_projects_used_within_the_settings_period_whatever_services_ran_since(tmp_path):
+    """Caught: a use is lost with the Service that recorded it, whether it stopped or crashed; a project is read on a
+    restart, once older than Plan After Update, or at zero; the latest used is not first; or old uses stay for good."""
+    settings, path = tmp_path / "studio.json", tmp_path / "last-use.json"
+    day, now = 24 * 3600, time.time()
+
+    def use(name: str, days: float) -> UsedProject:
+        return UsedProject(path=tmp_path / name, inode=1, used=now - days * day)
+
+    def service(source: str) -> tuple[LastUses, list[str]]:
+        uses = LastUses(path, lambda: plan_after_update(settings))
+        return uses, [project.path.name for project in uses.started(source)]
+
+    first, again = service("a")
+    assert again == []
+    first.used([use("monday", 6), use("last month", 30), use("yesterday", 1)])
+    second, again = service("a")  # the first ended without a word
+    assert again == []
+    second.used([use("today", 0), use("monday", 6.5)])
+    assert service("b")[1] == ["today", "yesterday", "monday"]
+    assert service("b")[1] == []
+    write_private_json(settings, {"app": {"planAfterUpdate": 2}})
+    assert service("c")[1] == ["today", "yesterday"]
+    assert "monday" not in path.read_text()
+    write_private_json(settings, {"app": {"planAfterUpdate": 0}})
+    uses, again = service("d")
+    uses.used([use("today", 0)])
+    assert again == [] and service("e")[1] == []
+
+
+@pytest.mark.real_process(
+    "Real Services record their projects' uses, one of them killed, and the Service that starts on other code starts a"
+    " real backend for each project and ends it before the next."
+)
+def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a_time(tmp_path):
+    """Caught: an update reads no project again, or not the latest used first; it holds a backend for each; a project
+    whose folder is gone stops the others; or the read counts as a use."""
+    from feedbax.bin.project_commands import invoke
+
+    earlier, latest = environment_project(tmp_path / "earlier"), environment_project(tmp_path / "latest")
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
+        root = Path(workspace).resolve()
+        paths = addressed_home(root).paths
+
+        def lines(text: str) -> list[str]:
+            return [line for line in (tmp_path / "service.log").read_text().splitlines() if text in line]
+
+        def reads() -> list[str]:
+            found = [
+                (line, log.parent.name.rpartition("-")[0]) for log in (paths.logs / "backends").glob("*/*.log")
+                for line in log.read_text().splitlines() if "again after an update in" in line
+            ]
+            return [name for _, name in sorted(found)]
+
+        def recorded() -> dict:
+            return json.loads(paths.last_use.read_text())
+
+        @contextmanager
+        def service(*, killed: bool = False) -> Iterator[int]:
+            process = _short_period_service(root, 2 * HANG_SECONDS, tmp_path / "service.log", installed=True)
+            try:
+                yield wait_until(lambda: _health(paths))["pid"]
+            finally:
+                process.kill() if killed else process.terminate()
+                process.wait(HANG_SECONDS)
+
+        try:
+            for project in (earlier, latest):
+                with service(killed=project is earlier):
+                    assert invoke("status", [str(project), "--home", str(root)]) == 0
+            left = recorded()
+            assert [Path(each["path"]) for each in left["projects"]] == [latest, earlier]
+            gone = {"path": str(tmp_path / "gone"), "inode": 1, "used": time.time()}
+            write_private_json(paths.last_use, left | {"source": "other", "projects": [gone, *left["projects"]]})
+            for record in paths.control.glob("b*.json"):
+                record.unlink()  # the killed Service's, of a backend that ended with it
+            ended = len(lines("Ending the backend"))
+            with service():
+                def settled() -> bool:
+                    assert len(list(paths.control.glob("b*.json"))) <= 1
+                    return len(lines("Ending the backend")) == ended + 2
+
+                wait_until(settled)
+            assert reads() == ["latest", "earlier"]
+            assert len(lines("Could not read")) == 1 and str(tmp_path / "gone") in lines("Could not read")[0]
+            assert recorded() == left | {"projects": [gone, *left["projects"]]}, "a read is no use"
+        finally:
             HostClient(paths.host, interpreter=None).shutdown()

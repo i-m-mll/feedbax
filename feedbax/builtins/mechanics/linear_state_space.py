@@ -14,7 +14,6 @@ from jax.scipy.linalg import expm
 from jaxtyping import Array, PRNGKeyArray, PyTree
 import numpy as np
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue, TrialParameter
 from feedbax.runtime.graph import Component
@@ -172,13 +171,6 @@ _PLANT_STATE = StateValue(
 )
 
 
-def _drop_label(params):
-    return {name: value for name, value in params.items() if name != "label"}
-
-def _materialize_dt(params):
-    return {"dt": 0.01, **params}
-
-
 class LinearStateSpacePlant(Component):
     """Shared step and state projections for discrete transitions."""
 
@@ -317,7 +309,7 @@ class LinearStateSpace(LinearStateSpacePlant):
     Feedback reads the pre-step state and outputs expose the advanced state.
     """
 
-    component_history = History(first_revision=3)
+    component_revision = 3
     config_bindings = (
         *LinearStateSpacePlant.config_bindings,
         ConfigBinding(path="continuous_A", name="A"),
@@ -373,7 +365,7 @@ class StructuralLinearStateSpace(LinearStateSpacePlant):
     trial initial state.
     """
 
-    component_history = History(Change(2, migrate=_drop_label), Change(3, migrate=_materialize_dt))
+    component_revision = 3
     model_facts = ModelFacts(
         states=(_PLANT_STATE,),
         configuration_slots=("structural_params_index",),

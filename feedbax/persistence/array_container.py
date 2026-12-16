@@ -10,6 +10,7 @@ from io import BytesIO
 from functools import cache, cached_property, partial
 import json
 import math
+import mmap
 from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO, cast
@@ -139,23 +140,58 @@ def encode_array_container(
     except ValueError as exc:
         raise ArrayContainerError(f"cannot encode array container: {exc}") from exc
     ordered = sorted(arrays.items(), key=lambda item: (_dtype_rank()[item[1].dtype.name], item[0]))
-    header: dict[str, object] = {"__metadata__": {_DESCRIPTOR_KEY: descriptor.decode("utf-8")}}
+    tensors: dict[str, object] = {}
     position = 0
     for name, array in ordered:
-        header[name] = {
+        tensors[name] = {
             "dtype": _DTYPE_CODES[array.dtype.name], "shape": list(array.shape),
             "data_offsets": [position, position + array.nbytes],
         }
         position += array.nbytes
-    raw = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    raw += b" " * (-len(raw) % 8)
     return EncodedArrayContainer(
         chunks=(
-            memoryview(len(raw).to_bytes(8, "little") + raw),
+            memoryview(_header_bytes(descriptor, tensors)),
             *(memoryview(array.reshape(-1).view(np.uint8)) for _, array in ordered),
         ),
         descriptor=descriptor,
     )
+
+
+def _header_bytes(descriptor: bytes, tensors: Mapping[str, object]) -> bytes:
+    """The safetensors length and header that embed ``descriptor`` and lay out ``tensors`` in order."""
+    header = {"__metadata__": {_DESCRIPTOR_KEY: descriptor.decode("utf-8")}, **tensors}
+    raw = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw += b" " * (-len(raw) % 8)
+    return len(raw).to_bytes(8, "little") + raw
+
+
+@contextmanager
+def restated_container(
+    path: Path, expected_descriptor_sha256: str, metadata: JsonValue,
+) -> Iterator[tuple[tuple[memoryview, ...], str]]:
+    """The chunks of the container at ``path`` with its descriptor's metadata replaced by ``metadata`` and every
+    tensor's bytes and layout unchanged, and the new descriptor's digest. The tensor chunk maps the file, so it is
+    used within the context."""
+    with path.open("rb") as stream:
+        size = int.from_bytes(stream.read(8), "little")
+        if not 0 < size <= _MAX_HEADER_BYTES:
+            raise ArrayContainerError("invalid safetensors header length")
+        raw_header = stream.read(size)
+        _parse_header(raw_header, expected_descriptor_sha256)
+        header = strict_json_loads(raw_header)
+        assert isinstance(header, dict)
+        payload = strict_json_loads(header.pop("__metadata__")[_DESCRIPTOR_KEY])
+        assert isinstance(payload, dict)
+        try:
+            descriptor = canonical_json_v2_bytes(payload | {"metadata": metadata})
+        except ValueError as exc:
+            raise ArrayContainerError(f"cannot encode array container: {exc}") from exc
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+            tensors = memoryview(mapped)[8 + size:]
+            try:
+                yield (memoryview(_header_bytes(descriptor, header)), tensors), sha256(descriptor).hexdigest()
+            finally:
+                tensors.release()
 
 
 @cache

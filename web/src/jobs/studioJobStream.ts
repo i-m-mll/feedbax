@@ -33,8 +33,8 @@ const channelName = 'feedbax-studio-jobs';
 /** How long a new holder collects the other windows' subscriptions before it opens the stream. */
 const gatherMs = 50;
 
-type Topic = { kind: 'jobs'; projectId: string | null } | { kind: 'folder'; folderId: string };
-type Topics = { projects: string[]; folders: string[] };
+type Topic = { kind: 'jobs'; projectId: string | null; machines: boolean } | { kind: 'folder'; folderId: string };
+type Topics = { projects: string[]; folders: string[]; machines: boolean };
 
 type Broadcast =
   | { type: 'topics'; window: string; topics: Topics }
@@ -57,7 +57,7 @@ type Broadcast =
 class JobStreamHub {
   private readonly id = crypto.randomUUID();
   private readonly channel = new BroadcastChannel(channelName);
-  private readonly ports = new Map<StudioJobPort, Topic>();
+  readonly ports = new Map<StudioJobPort, Topic>();
   private connection: StudioJobConnection = 'connecting';
   /** Where the stream opens next: the last frame it sent, or an earlier read; none until a window reads. */
   private cursor: StudioCursor | null = null;
@@ -88,8 +88,16 @@ class JobStreamHub {
       postMessage(command) {
         switch (command.type) {
           case 'subscribe':
-            hub.subscribe(port, { kind: 'jobs', projectId: command.projectId });
+            hub.subscribe(port, { kind: 'jobs', projectId: command.projectId, machines: false });
             break;
+          case 'machines': {
+            const topic = hub.ports.get(port);
+            if (topic?.kind === 'jobs' && topic.machines !== command.shown) {
+              hub.ports.set(port, { ...topic, machines: command.shown });
+              hub.topicsChanged();
+            }
+            break;
+          }
           case 'subscribe-folder':
             hub.subscribe(port, { kind: 'folder', folderId: command.folderId });
             break;
@@ -133,14 +141,18 @@ class JobStreamHub {
   private topics(): Topics {
     const projects = new Set<string>();
     const folders = new Set<string>();
+    let machines = false;
     for (const topic of this.ports.values()) {
       if (topic.kind === 'folder') folders.add(topic.folderId);
-      else if (topic.projectId !== null) projects.add(topic.projectId);
+      else {
+        if (topic.projectId !== null) projects.add(topic.projectId);
+        machines ||= topic.machines;
+      }
     }
-    return { projects: [...projects], folders: [...folders] };
+    return { projects: [...projects], folders: [...folders], machines };
   }
 
-  private topicsChanged() {
+  topicsChanged() {
     if (this.holding) this.reconcile();
     else this.channel.postMessage({ type: 'topics', window: this.id, topics: this.topics() } satisfies Broadcast);
   }
@@ -305,11 +317,13 @@ class JobStreamHub {
     }
     const projects = new Set<string>();
     const folders = new Set<string>();
+    let machines = false;
     for (const topics of [this.topics(), ...this.remote.values()]) {
       for (const project of topics.projects) projects.add(project);
       for (const folder of topics.folders) folders.add(folder);
+      machines ||= topics.machines;
     }
-    const selected = JSON.stringify([[...projects].sort(), [...folders].sort()]);
+    const selected = JSON.stringify([[...projects].sort(), [...folders].sort(), machines]);
     if (this.source && selected === this.opened && !force) return false;
     this.opened = selected;
     clearTimeout(this.gatherTimer);
@@ -319,6 +333,7 @@ class JobStreamHub {
     this.source = null;
 
     const query = new URLSearchParams({ machine: 'true', after: streamAfter(this.cursor) });
+    if (machines) query.set('machines', 'true');
     for (const project of projects) query.append('project', project);
     for (const folder of folders) query.append('folder', folder);
     const stream = new EventSource(`/api/events?${query}`);

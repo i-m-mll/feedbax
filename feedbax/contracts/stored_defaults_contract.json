@@ -882,14 +882,6 @@
   "feedbax.contracts.portable.AdaptiveMaxPool1dConfig": {},
   "feedbax.contracts.portable.AdaptiveMaxPool2dConfig": {},
   "feedbax.contracts.portable.AdaptiveMaxPool3dConfig": {},
-  "feedbax.contracts.portable.AnalyticalMusculoskeletalPlantConfig": {
-    "dt": 0.01,
-    "n_steps": 1,
-    "solver_type": "euler",
-    "tau_act": 0.01,
-    "tau_deact": 0.04,
-    "clip_states": true
-  },
   "feedbax.contracts.portable.AnchorConfig": {
     "frame": "",
     "world_frame": "world.frame"

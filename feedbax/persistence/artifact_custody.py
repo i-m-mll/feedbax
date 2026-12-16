@@ -22,6 +22,7 @@ from typing import Any, Iterator
 
 from pydantic import JsonValue
 
+from feedbax import phases
 from feedbax._secure_fs import (
     SecurePathRigor,
     canonicalize_trusted_system_aliases,
@@ -120,7 +121,8 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
         return
     descriptor = _open_store_lock(root, create=create)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with phases.waiting_for_store():
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
         held[lock_key] = 1
         _store_lock_state.held = held
         try:
@@ -145,7 +147,8 @@ def _shared_store_lock(root: Path) -> Iterator[None]:
         yield
         return
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        with phases.waiting_for_store():
+            fcntl.flock(descriptor, fcntl.LOCK_SH)
         yield
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
@@ -192,6 +195,12 @@ def _validate_explicit_root(root: object) -> Path:
 
 
 def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
+    """What a witness of a write sees: the file's identity and its times and permission bits.
+
+    A moved time or mode means the bytes may have been written since the witness looked. The verified-object
+    record, the damage record and checks of a writer's own source file use it; a reader holding an object uses
+    `_held_file`.
+    """
     return (
         file_stat.st_dev,
         file_stat.st_ino,
@@ -200,6 +209,23 @@ def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
         file_stat.st_size,
         file_stat.st_mtime_ns,
         file_stat.st_ctime_ns,
+    )
+
+
+def _held_file(file_stat: os.stat_result) -> tuple[int, ...]:
+    """What a reader holding an object may rely on from open to close: the path names the same regular file
+    (device, inode) with one link and the same size, and its bytes are those of its digest.
+
+    Not its times or permission bits. A publication of an object already in the Store sets its modification
+    time to now, so the grace period protects it until a root names it, and removes write permission from an
+    object found writable; both move the change time, and neither changes the bytes.
+    """
+    return (
+        file_stat.st_dev,
+        file_stat.st_ino,
+        stat.S_IFMT(file_stat.st_mode),
+        file_stat.st_nlink,
+        file_stat.st_size,
     )
 
 
@@ -510,7 +536,7 @@ def _stage_blob(
             )
             after = os.fstat(final_descriptor)
             path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-            if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
+            if _held_file(before) != _held_file(after) or _held_file(path_stat) != _held_file(after):
                 raise ArtifactBlobIntegrityError(
                     f"canonical blob identity changed during publication: {destination}"
                 )
@@ -526,7 +552,7 @@ def _stage_blob(
                     raise error
                 on_corrupt(error)
                 incumbent = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-                if _file_state(incumbent) != _file_state(after):
+                if _held_file(incumbent) != _held_file(after):
                     raise ArtifactBlobIntegrityError(f"corrupt occupant changed before replacement: {destination}")
                 os.replace(
                     temporary_name, destination.name,
@@ -534,7 +560,7 @@ def _stage_blob(
                 )
                 installed = True
                 after = os.fstat(temporary_descriptor)
-                if _file_state(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _file_state(after):
+                if _held_file(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _held_file(after):
                     raise ArtifactBlobIntegrityError(f"verified replacement changed during publication: {destination}")
             _recheck_directory_chain(records)
             if installed:
@@ -741,7 +767,7 @@ def _open_blob_for_read(
             )
         yield file_descriptor
         file_stat_after = os.fstat(file_descriptor)
-        if _file_state(file_stat_before) != _file_state(file_stat_after):
+        if _held_file(file_stat_before) != _held_file(file_stat_after):
             raise ArtifactBlobIntegrityError(
                 f"canonical artifact identity changed during read: {target}"
             )
@@ -750,7 +776,7 @@ def _open_blob_for_read(
             dir_fd=parent_descriptor,
             follow_symlinks=False,
         )
-        if _file_state(path_stat_before) != _file_state(path_stat_after):
+        if _held_file(path_stat_before) != _held_file(path_stat_after):
             raise ArtifactBlobIntegrityError(
                 f"canonical artifact path changed during read: {target}"
             )
@@ -865,13 +891,26 @@ def decode_content_tree_descriptor(raw: bytes, tree_ref: ContentTreeRef) -> Cont
     return tree
 
 
+def store_key(stored_id: str, root: Path | str) -> str:
+    """The key a Store is known by outside itself: the id its ``store.json`` states joined to the real path of its
+    folder. A copy of the folder carries the id but not the path, so it is another Store; a link to the folder
+    resolves to the same path, so it is the same Store."""
+    return str(uuid.uuid5(uuid.UUID(stored_id), os.path.realpath(root)))
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class ImmutableArtifactBlobProvider:
-    """Explicit local provider for suffixless immutable artifact blobs."""
+    """Explicit local provider for suffixless immutable artifact blobs.
+
+    A Store opened ``recorded`` was reached through a record that names its path (a Host job, a recorded root), not
+    asked for by its own project or by a job admitted for it. Such an open changes nothing in it: it is not converted,
+    not given an id, and its reads record no damage. One below the code's format is refused (`StoreFormatError`).
+    """
 
     root: Path
+    recorded: bool
 
-    def __init__(self, root: Path | str) -> None:
+    def __init__(self, root: Path | str, *, recorded: bool = False) -> None:
         root_path = _validate_explicit_root(root)
         try:
             if stat.S_ISLNK(root_path.lstat().st_mode):
@@ -887,6 +926,7 @@ class ImmutableArtifactBlobProvider:
             require_link_no_follow=True,
         )
         object.__setattr__(self, "root", _canonicalize_trusted_system_aliases(root_path))
+        object.__setattr__(self, "recorded", recorded)
         if self.root not in _opened:
             from feedbax.persistence.store_format import open_store
 
@@ -925,19 +965,35 @@ class ImmutableArtifactBlobProvider:
             with inspect_without_recording():
                 return section()
         except (ArtifactBlobCustodyError, OSError):
+            if self.recorded:
+                with self._shared_lock(), inspect_without_recording():
+                    return section()
             with self._exclusive_lock(create=create):
                 return section()
 
     @property
     def store_id(self) -> str:
-        """Return the persistent ID, initializing it on first use."""
-        if (store_id := self.read_section(self.read_store_id)) is not None:
-            return store_id
-        with self._exclusive_lock():
-            return self._ensure_store_id_locked()
+        """Return the key the Store is known by outside itself (`store_key`), initializing its identity on first use."""
+        return store_key(self.ensure_stored_id(), self.root)
 
     def read_store_id(self) -> str | None:
-        """Read the persistent identity of an existing Store without creating it."""
+        """Read the key of an existing Store (`store_key`) without creating its identity."""
+        stored = self.read_stored_id()
+        return None if stored is None else store_key(stored, self.root)
+
+    def ensure_stored_id(self) -> str:
+        """Return the id ``store.json`` states, initializing it on first use."""
+        if (stored := self.read_section(self.read_stored_id)) is not None:
+            return stored
+        if self.recorded:
+            from feedbax.persistence.store_format import StoreFormatError
+
+            raise StoreFormatError(f"The Store at {self.root} has no identity, and a recorded path does not give one.")
+        with self._exclusive_lock():
+            return self._ensure_stored_id_locked()
+
+    def read_stored_id(self) -> str | None:
+        """Read the id ``store.json`` states, which a copy of the folder carries, without creating it."""
         path = self.root / "store.json"
         record = _read_store_document(path)
         if record is None:
@@ -954,8 +1010,8 @@ class ImmutableArtifactBlobProvider:
                 pass
         raise ArtifactBlobIntegrityError(f"invalid store identity: {path}")
 
-    def _ensure_store_id_locked(self) -> str:
-        if (store_id := self.read_store_id()) is not None:
+    def _ensure_stored_id_locked(self) -> str:
+        if (store_id := self.read_stored_id()) is not None:
             return store_id
         from feedbax.persistence.store_format import STORE_FORMAT
 
@@ -1009,7 +1065,7 @@ class ImmutableArtifactBlobProvider:
                 return True
             if replacement is not None:
                 self._require_named_objects(replacement)
-            self._ensure_store_id_locked()
+            self._ensure_stored_id_locked()
             self.journal(f"refs/{name}")
             if new is None:
                 path.unlink()
@@ -1021,13 +1077,17 @@ class ImmutableArtifactBlobProvider:
         return True
 
     def _require_named_objects(self, value: dict[str, JsonValue]) -> None:
-        from feedbax.contracts.store_closure import STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef
+        from feedbax.contracts.store_closure import (
+            STORE_CLOSURE_REF_SCHEMA, PublicationRoot, ReceiptRoot, StoreClosureRef,
+        )
 
         if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
             return
         for root in StoreClosureRef.model_validate(value).roots:
             if isinstance(root, ReceiptRoot):
                 ref = root.receipt
+            elif isinstance(root, PublicationRoot):
+                ref = root.publication
             elif isinstance(root, ContentTreeRef):
                 ref = root.descriptor
             else:

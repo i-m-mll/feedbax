@@ -6,12 +6,23 @@ nothing above it. Since no layer imports upward, the layers cannot form an impor
 
 ``UPWARD`` lists each import that does not yet satisfy the order, with its reason. It may only shrink:
 an import that now satisfies the order must be removed from it.
+
+The Studio Service routes tickets and reads the Activity, so the modules it runs (``SERVICE``) load none of
+``NOT_IN_SERVICE``, which bring the registries, the planner and JAX: no import the Service can execute reaches one.
+
+A ``feedbax`` command is a client of a backend, so what its process runs loads none of ``NOT_IN_CLIENT``: the modules
+that discover the project's packages, load the registries, plan, or prepare an environment.
 """
 
 from __future__ import annotations
 
 import ast
+from collections.abc import Collection, Iterable
 from pathlib import Path
+
+import pytest
+
+from feedbax.__main__ import _STANDALONE_COMMANDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +31,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         # The root facade's exports are lazy, so it imports nothing at load.
         "feedbax", "feedbax._atomic", "feedbax._real_path", "feedbax._recent", "feedbax._distribution_provenance", "feedbax._frozen_json",
         "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs",
-        "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.feeds", "feedbax.file_feed", "feedbax.home", "feedbax.phases", "feedbax.plugins", "feedbax.process_state", "feedbax.registry_errors", "feedbax.revision",
+        "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.feeds", "feedbax.file_feed", "feedbax.home", "feedbax.keeping", "feedbax.phases", "feedbax.plugins", "feedbax.process_state", "feedbax.process_usage", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.cache", "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",
@@ -28,6 +39,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax.host.progress", "feedbax.progress", "feedbax.host.memory",
     ),
     ("feedbax.contracts",),
+    ("feedbax.kept_values",),
     ("feedbax.mapped_call",),
     ("feedbax.examples",),
     ("feedbax.runtime.timing",),
@@ -47,8 +59,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.compiler",),
     ("feedbax.builtins.models",),
     ("feedbax.builtins.templates",),
-    ("feedbax.mechanics.templates",),
-    ("feedbax.models",),
     ("feedbax.tasks", "feedbax.trial_dataset_coordinates"),
     ("feedbax.objectives",),
     ("feedbax.execution",),
@@ -60,18 +70,18 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.builtins",),
     ("feedbax.application", "feedbax.help"),
     ("feedbax.planner",),
-    ("feedbax.persistence", "feedbax.result_accounts"),
+    ("feedbax.persistence", "feedbax.kept_store_reads", "feedbax.result_accounts"),
     ("feedbax.validity",),
     ("feedbax.host",),
     ("feedbax.studio",),
     (
-        "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_members", "feedbax.project_model_assets",
-        "feedbax.project_model_selection",
+        "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_location", "feedbax.project_members",
+        "feedbax.project_model_assets", "feedbax.project_model_selection",
     ),
-    ("feedbax.jobs", "feedbax.host_evidence"),
+    ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_requests", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
-    ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),
+    ("feedbax.bin", "feedbax.desktop"),
     ("feedbax.__main__", "feedbax.cli"),
 )
 
@@ -79,18 +89,11 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/builtins/mechanics/direct_force_components.py", "feedbax.builtins.templates.mechanics_templates"): (
         "PointMass's default template is the point-mass template graph, which is built from PointMass"
     ),
-    ("feedbax/compiler/serialization.py", "feedbax.models.feedback"): (
-        "serialization recognizes the canonical feedback graph to expose its state view, which models defines"
-    ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.acausal_compiler"): (
         "the registry checks an acausal template graph by compiling it"
     ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.normalization"): (
         "a component definition is stamped with versions by the compiler's normalization"
-    ),
-    ("feedbax/contracts/component.py", "feedbax.application.composition"): (
-        "the v3 component-definition migration runs inside validation, which has no registry to pass, so it reads "
-        "the loaded application's component registry"
     ),
     ("feedbax/contracts/model_input.py", "feedbax.tasks.registry"): (
         "reading a stored Python task input resolves its selection through the task registry it is given"
@@ -107,16 +110,47 @@ UPWARD: dict[tuple[str, str], str] = {
 }
 
 
+SERVICE: tuple[str, ...] = (
+    "feedbax.desktop.__main__", "feedbax.desktop.activity", "feedbax.desktop.backends", "feedbax.desktop.connection",
+    "feedbax.desktop.control", "feedbax.desktop.release", "feedbax.desktop.service", "feedbax.desktop.transport",
+)
+NOT_IN_SERVICE: tuple[str, ...] = ("feedbax.application", "feedbax.planner", "feedbax.jobs", "feedbax.project_folder")
+
+
+
+NOT_IN_CLIENT: tuple[str, ...] = (
+    "feedbax.application", "feedbax.plugins.bootstrap", "feedbax.planner", "feedbax.project_environment",
+)
+"""``feedbax.plugins.declarations`` is the metadata the contracts validate keys with, and loads no package."""
+
+BACKEND_DEFINITIONS: dict[str, frozenset[str]] = {
+    "feedbax.bin.project_commands": frozenset({"CommandBackend", "answered", "loaded_application", "run_project_command"}),
+}
+"""What a module on a client's path defines for the backend alone, which the command route calls; a client imports
+the module and never runs these."""
+
 def _module(path: Path) -> str:
     parts = path.relative_to(ROOT).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _imports(path: Path) -> list[str]:
+def _imports(path: Path, *, typing: bool = True, without: Collection[str] = ()) -> list[str]:
+    """The modules ``path`` imports, at any scope but in the definitions ``without`` names; without ``typing``, not
+    those only a type checker imports."""
     module = _module(path)
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    defined = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef | ast.FunctionDef)}
+    skipped = {id(inner) for name in without for inner in ast.walk(defined[name])}
+    skipped |= set() if typing else {
+        id(inner) for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING")
+        for statement in node.body for inner in ast.walk(statement)
+    }
     found = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    for node in ast.walk(tree):
+        if id(node) in skipped:
+            continue
         if isinstance(node, ast.Import):
             found.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -172,3 +206,61 @@ def test_no_module_imports_a_higher_layer() -> None:
         f"{path} imports {target} ({upward[(path, target)]})" for path, target in sorted(set(upward) - set(UPWARD))
     )
     assert sorted(set(UPWARD) - set(upward)) == [], "these imports now satisfy the order; remove them from UPWARD"
+
+
+def _path(module: str) -> Path:
+    base = ROOT / Path(*module.split("."))
+    return base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
+
+
+def _within(module: str, prefixes: tuple[str, ...]) -> bool:
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in prefixes)
+
+
+def _loading(roots: Iterable[str], forbidden: tuple[str, ...], *, excepted: Collection[tuple[str, str]] = ()) -> list[str]:
+    """How each module of ``forbidden`` that running ``roots`` can load is reached: by every import of each module
+    loaded, with the packages it runs, but those of ``excepted`` and of `BACKEND_DEFINITIONS`."""
+    reached: dict[str, str | None] = dict.fromkeys(roots)
+    pending = list(reached)
+    while pending:
+        module = pending.pop()
+        source = _path(module).relative_to(ROOT).as_posix()
+        for target in _imports(_path(module), typing=False, without=BACKEND_DEFINITIONS.get(module, ())):
+            if (source, target) in excepted:
+                continue
+            parts = target.split(".")
+            for loaded in (".".join(parts[:end]) for end in range(2, len(parts) + 1)):
+                if loaded in MODULES and loaded not in reached:
+                    reached[loaded] = module
+                    pending.append(loaded)
+
+    def chain(module: str) -> str:
+        links = [module]
+        while (parent := reached[links[-1]]) is not None:
+            links.append(parent)
+        return " <- ".join(links)
+
+    return [chain(module) for module in sorted(reached) if _within(module, forbidden)]
+
+
+def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
+    assert _loading(SERVICE, NOT_IN_SERVICE, excepted=UPWARD) == []
+
+
+@pytest.mark.parametrize("command", ["project", *_STANDALONE_COMMANDS])
+def test_a_command_loads_no_project_package_registry_or_planner(command: str) -> None:
+    """Caught: a command that plans, loads a project's packages or prepares an environment in the caller's process.
+
+    Every command of ``PROJECT_COMMANDS`` is the one client, reached from the console's entry."""
+    roots = [_STANDALONE_COMMANDS[command][0]] if command in _STANDALONE_COMMANDS else ["feedbax.cli", "feedbax.__main__"]
+    assert _loading(roots, NOT_IN_CLIENT) == []
+
+
+def test_only_the_service_prepares_an_environment() -> None:
+    """Caught: a command or a backend that syncs an environment another backend is running in."""
+    assert [
+        _module(path) for path in _sources() if any(
+            isinstance(node, ast.Call) and ast.unparse(node.func).rpartition(".")[2] == "project_environment"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        )
+    ] == ["feedbax.desktop.backends"]

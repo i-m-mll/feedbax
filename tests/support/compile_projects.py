@@ -208,16 +208,31 @@ def listed_subjects(rows: int) -> Project:
     }})
 
 
-def swept_evaluate(entries: int, seeds: int, masses: int) -> Project:
-    """A Train, an Evaluate of its Model with its own Task and Objective over every condition, and an Analyze of every
-    Evaluate run.
-
-    The Evaluate's runs are a Set of `entries` entries across runs, each adding its own pulse to the Model's drive,
-    crossed with `seeds` rollout seeds and `masses` values of the plant's mass. The Task has a validation family of 16
-    trials. A seed changes no Model, Task or trial: work on those that grows with `seeds` is repeated.
-    """
+def _scaled_wire(name: str, label: str, wire: str, entries: int, first: int) -> dict:
+    """A Set whose entry `name-i` scales `wire` by `first + i` during a window of the trial."""
     from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 
+    window = {"spans": [{
+        "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
+        "end": {"offset": "2 st"},
+    }]}
+    return {"label": f"{label}s", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {
+        f"{name}-{index}": {"label": f"{label} {index}", "differences": {f"/interior/wires/{wire}/attachments": {"value": {
+            name: {
+                "kind": "intervention", "operation": "scale", "window": window,
+                "operands": {"factor": {"kind": "value", "value": index + first}},
+            },
+        }}}}
+        for index in range(entries)
+    }}}
+
+
+def _pulsed_evaluate(entries: int, seeds: int, masses: list[float]) -> tuple[dict, dict, dict]:
+    """The documents, a Train, and an Evaluate of its Model with its own Task and Objective over every condition.
+
+    The Evaluate's runs are a Set of `entries` entries across runs, each adding its own pulse to the Model's drive,
+    crossed with `seeds` rollout seeds and the plant's `masses`. The Task has a validation family of 16 trials.
+    """
     documents, train, _ = parts()
     trial = train["base"]["inline"]["trial_documents"]
     task, objective = trial["task"]["document"], trial["objective"]["document"]
@@ -225,27 +240,64 @@ def swept_evaluate(entries: int, seeds: int, masses: int) -> Project:
         "label": "Reach", "over": {"draw": "0..15"},
         "variables": {"start": "polar(0.1 m, draw * 20°)", "target": "polar(0.3 m, draw * 20°)"},
     }
-    window = {"spans": [{
-        "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
-        "end": {"offset": "2 st"},
-    }]}
-    documents["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {
-        f"pulse-{index}": {"label": f"Pulse {index}", "differences": {"/interior/wires/drive/attachments": {"value": {
-            "pulse": {
-                "kind": "intervention", "operation": "scale", "window": window,
-                "operands": {"factor": {"kind": "value", "value": index + 2}},
-            },
-        }}}}
-        for index in range(entries)
-    }}}
+    documents["bank"] = _scaled_wire("pulse", "Pulse", "drive", entries, 2)
     evaluate = evaluate_step("Evaluate", 0, {"step": "train", "checkpoint": "last"})
     evaluate["base"]["inline"]["trial_documents"] = {"task": {"document": task}}
     evaluate["inputs"]["objective"] = {"kind": "objective", "source": {"document": objective}}
     evaluate["sweep"] = {"axes": {
         "pulse": {"set": "bank"},
         "seed": {"path": "params.seed", "values": list(range(seeds))},
-        "mass": {"path": "{component.plant.fields.mass}", "values": [1 + index / 4 for index in range(masses)]},
+        "mass": {"path": "{component.plant.fields.mass}", "values": masses},
     }}
+    return documents, train, evaluate
+
+
+def swept_evaluate(entries: int, seeds: int, masses: int) -> Project:
+    """`_pulsed_evaluate`'s Train and Evaluate, and an Analyze of every Evaluate run.
+
+    A seed changes no Model, Task or trial: work on those that grows with `seeds` is repeated.
+    """
+    documents, train, evaluate = _pulsed_evaluate(entries, seeds, [1 + index / 4 for index in range(masses)])
     return Project.model_validate({"documents": documents, "steps": {
         "train": train, "evaluate": evaluate, "velocity": _analyze("velocity-analysis", "evaluate"),
     }})
+
+
+def many_models(steps: int, entries: int, seeds: int, masses: int) -> Project:
+    """A project shaped like rlrmp3, which `scripts/compile_profile.py` profiles: many runs of few documents, nearly
+    every one of its own Model.
+
+    One Train, and `steps` Evaluates of its Model, each of `entries * seeds * masses` runs as in `_pulsed_evaluate`, with
+    an Analyze step of one row per Evaluate run. Each Evaluate also puts a Set of 4 entries in its trials. No two
+    Evaluates share a mass, so the project has `steps * entries * masses` Models.
+    """
+    def mass(step: int, index: int) -> float:
+        return 1 + (step * masses + index) / 64
+
+    documents, train, _ = _pulsed_evaluate(entries, seeds, [])
+    model = documents[train["base"]["inline"]["trial_documents"]["model"]["document"]]["payload"]
+    documents["shots"] = _scaled_wire(
+        "shot", "Shot", next(wire for wire in model["interior"]["wires"] if wire != "drive"), 4, 20,
+    )
+    authored = {"train": train}
+    for step in range(steps):
+        _, _, evaluate = _pulsed_evaluate(entries, seeds, [mass(step, index) for index in range(masses)])
+        evaluate["label"] = f"Evaluate {step}"
+        evaluate["set_fields"] = {"shots": {"axis": {"set": "shots"}, "sampling": {"kind": "listed"}}}
+        authored[f"evaluate-{step}"] = evaluate
+        authored[f"velocity-{step}"] = _analyze("velocity-analysis", f"evaluate-{step}") | {
+            "sweep": {"axes": {"run": {"input": "states"}}},
+        }
+    return Project.model_validate({"documents": documents, "steps": authored})
+
+
+def edited_project(steps: int, entries: int, seeds: int, masses: int) -> tuple[Project, dict[str, tuple[str, list[str | int]]]]:
+    """`many_models`, whose last Analyze has a document of its own, and one number of a Train, an Evaluate and that
+    Analyze, each by the file that holds it and the keys that lead to it: what `scripts/edit_profile.py` edits."""
+    project = many_models(steps, entries, seeds, masses).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    project["steps"][f"velocity-{steps - 1}"]["base"] = {"document": "wide-analysis"}
+    return Project.model_validate(project), {
+        "train": ("steps/train.json", ["base", "inline", "training_config", "n_batches"]),
+        "evaluate": ("steps/evaluate-0.json", ["sweep", "axes", "mass", "values", 0]),
+        "analyze": ("documents/wide-analysis.json", ["differences", "/operations/summarize/params/bounds_scale", "value"]),
+    }

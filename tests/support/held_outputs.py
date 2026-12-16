@@ -1,9 +1,10 @@
 """Builders shared by the tests of held outputs."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import admit_run_selection
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import ended, token
 from tests.support.project_report_plan import report_project
@@ -166,7 +168,7 @@ class Session:
         state = self.client.app.state
         submission = admit_run_selection(
             state.project_plan.read(self.project, revision=revision, steps={(key.variant, key.step) for key in keys}),
-            keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), named=keys,
+            keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), long_run=LONG_RUN_THRESHOLD, named=keys,
             again=keys[:1] if again_baseline else (),
         )
         return submission.model_dump(mode="json")
@@ -240,15 +242,19 @@ class Session:
         """Whether the Host holds ``product`` for this session's Store: the shared Host may hold equal bytes for
         another test's."""
         path = self.host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)
-        return path.exists() and product.recorded.size in self._held_requests().values()
+        return path.exists() and any(product.recorded.sha256 in held for held in self._held_requests().values())
 
     def holds(self, request: str) -> bool:
         """Whether the Host holds an output of ``request`` for this session's Store. A held object's path is no
         witness: the shared Host may hold equal bytes for another test's Store."""
         return request in self._held_requests()
 
-    def _held_requests(self) -> dict[str, int]:
-        return self.host.jobs_snapshot(job_ids=["none"], held_store=self.store.store_id)["held"]["requests"]
+    def _held_requests(self) -> dict[str, dict[str, int]]:
+        with closing(sqlite3.connect(f"file:{self.host.root / 'host.sqlite'}?mode=ro", uri=True)) as db:
+            requests = [request for (request,) in db.execute(
+                "SELECT DISTINCT request FROM held_outputs WHERE store_id=?", (self.store.store_id,),
+            )]
+        return self.host.jobs_snapshot(requests=requests, held_store=self.store.store_id)["held"]
 
     def in_store(self, product: NotKeptProduct) -> bool:
         return self.store.object_path(ContentObjectRef((product.recorded.sha256, product.recorded.size))).exists()

@@ -16,7 +16,7 @@ from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.studio_sets import StudioMemberKey, StudioSetMembersRequest
 from feedbax.contracts.studio_trials import StudioMemberRange
 from feedbax.execution.trial_record import SetChoices, trial_set_entries
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.set_authoring import set_members
 from tests.support.set_view import BASE, PROJECT
 
@@ -164,7 +164,7 @@ def test_the_route_answers_a_range_and_a_key_of_a_stored_family_and_refuses_what
 
     seen = {member["key"]: member for member in client.post(f"{BASE}/authoring/set-view", json={
         "revision": revision, "step": "kick-check", "set": "bank",
-    }).json()["entries"][1]["members"]}
+    }).json()["models"][0]["entries"][1]["members"]}
     window = ask("pulse", {"first": 1, "count": 2})
     assert window.status_code == 200, window.text
     assert window.json()["count"] == 4

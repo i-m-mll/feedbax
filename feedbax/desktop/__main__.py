@@ -7,23 +7,34 @@ import asyncio
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import platform
 import signal
 import socket
 import stat
 import sys
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+import time
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING
 
-from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
+from feedbax.desktop.control import CONTROL_ROUTE
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient
 
 if TYPE_CHECKING:
+    from feedbax.desktop.backends import Backends
     from feedbax.desktop.transport import ScriptedWindows
+    from feedbax.host.protocol import ShutdownMode
+    from feedbax.process_state import Use
+
+_LOG = logging.getLogger("uvicorn.error")
+_DRAIN_POLL_SECONDS = 0.05
+"""How often a Service whose code has changed looks again for the windows it waits for."""
 
 
 class _OwnerHeld(RuntimeError):
@@ -54,33 +65,121 @@ def _service_lock(directory: Path, descriptor: int | None):
         os.close(fd)
 
 
-def _register_stop(app, server, windows: ScriptedWindows) -> None:
+class Retirement:
+    """The runtime a Service stop retires on the home's Host: the jobs that run on the Service's interpreter. A deferred
+    stop also waits for ``live_sessions``, which a restart could cut while they are approved, opened or closed."""
+
+    def __init__(
+        self, host: HostClient, service: ServiceRuntime, live_sessions: Callable[[], list[str]] = list,
+    ) -> None:
+        self._host = host
+        self._python = os.path.realpath(service.python)
+        self._root = str(service.root)
+        self._live_sessions = live_sessions
+
+    def retire(
+        self, disposition: ShutdownMode, launchd_bound: float | None = None, answered: Callable[[], None] = lambda: None,
+    ) -> dict:
+        """Retire the runtime by ``disposition``: ``deferred`` while a job or a live session needs it, ``ready_to_stop``
+        once the Host has released it. A Host this Service would start is no longer started once it is retired.
+
+        The wait is on the Host's state: while it answers that the runtime is still settling, this asks again, and a
+        Host that stops answering ends the wait with `HostClient`'s refusal; ``answered`` runs after each answer that
+        the runtime is still settling. ``launchd_bound`` is given only after
+        launchd's SIGTERM, when launchd kills the job at its own exit timeout whatever runs: the result is then
+        ``timed_out`` once that many seconds have passed."""
+        if disposition == "defer" and (sessions := self._live_sessions()):
+            return {"status": "deferred", "disposition": disposition, "jobs": {"hosted": [], "remote": sessions}}
+        deadline = None if launchd_bound is None else time.monotonic() + launchd_bound
+        while True:
+            result = self._host.retire_runtime(self._python, self._root, disposition)
+            if result["status"] == "deferred":
+                return {"status": "deferred", "disposition": disposition, "jobs": {"hosted": result["jobs"]}}
+            self._host.prohibit_start()
+            if result["status"] in ("released", "absent"):
+                return {"status": "ready_to_stop", "disposition": disposition}
+            if deadline is not None and time.monotonic() >= deadline:
+                return {
+                    "status": "timed_out", "disposition": disposition, "unsettled_training": result.get("jobs", []),
+                }
+            answered()
+            time.sleep(0.1)
+
+    async def stop(self, disposition: ShutdownMode) -> dict:
+        return await asyncio.to_thread(self.retire, disposition)
+
+
+class _Alive:
+    """Print ``{"seconds": n}``, a line of the stop stream, at most every `STREAM_REPEAT_SECONDS` while called: the
+    sign of life that the launcher reading this process's output passes on, as the Service's stop stream does."""
+
+    def __init__(self) -> None:
+        self._began = self._said = time.monotonic()
+
+    def __call__(self) -> None:
+        from feedbax.desktop.control import STREAM_REPEAT_SECONDS
+
+        if (now := time.monotonic()) - self._said >= STREAM_REPEAT_SECONDS:
+            self._said = now
+            print(json.dumps({"seconds": round(now - self._began)}), flush=True)
+
+
+def _register_stop(app, server, windows: ScriptedWindows, retirement: Retirement) -> None:
     """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
-    checkpoint or forced stop ends held windows as it ends jobs."""
+    checkpoint or forced stop ends held windows as it ends jobs.
+
+    A stop that retires the runtime answers in lines, as a ticket does: ``{"seconds": n}`` while the Host settles
+    its jobs, then the result, or ``{"status": "refused", "refusals": [...]}`` when the Host stopped answering. Its
+    client limits the Service's silence, not the time the jobs take to settle."""
+    from starlette.responses import StreamingResponse
+
     from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
+    from feedbax.desktop.transport import _line, _repeated
 
     @app.post(CONTROL_ROUTE + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):
             raise Refused(StopModeUnknown())
-        async with windows.deciding:
+        await windows.deciding.acquire()
+        settling = None
+        try:
             if server.should_exit:
                 raise Refused(ServiceAlreadyStopping())
             if disposition == "defer" and (held := windows.listed()):
-                return {
-                    "status": "deferred", "disposition": disposition,
-                    "jobs": app.state.desktop_jobs.snapshot(), "windows": held,
-                }
-            result = await app.state.desktop_jobs.stop(disposition=disposition)
-            if result["status"] == "ready_to_stop":
-                server.should_exit = True
-                windows.end()
-            return result
+                return {"status": "deferred", "disposition": disposition, "windows": held}
+
+            async def settle() -> dict:
+                try:
+                    result = await retirement.stop(disposition)
+                    if result["status"] == "ready_to_stop":
+                        server.should_exit = True
+                        windows.end()
+                    return result
+                finally:
+                    windows.deciding.release()
+
+            settling = asyncio.create_task(settle())
+        finally:
+            if settling is None:
+                windows.deciding.release()
+
+        async def answer():
+            try:
+                yield await asyncio.shield(settling)
+            except Refused as refused:
+                yield {"status": "refused", "refusals": [item.model_dump(mode="json") for item in refused.refusals]}
+
+        async def lines():
+            async for line in _repeated(answer()):
+                yield _line(line)
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 async def _serve_until_stopped(
-    server, app, sockets, stop_requested: asyncio.Event, *, windows: ScriptedWindows, retire: bool = True,
+    server, retirement: Retirement, sockets, stop_requested: asyncio.Event, *, windows: ScriptedWindows,
+    retire: bool = True,
 ) -> None:
     """Serve until ``stop_requested``; then, when ``retire``, interrupt the jobs of this Service's runtime first.
 
@@ -91,9 +190,7 @@ async def _serve_until_stopped(
         while not server.started:
             await asyncio.sleep(0.05)
         if retire:
-            result = await app.state.desktop_jobs.stop("interrupt", timeout_seconds=10)
-            if result["status"] != "ready_to_stop":
-                raise RuntimeError(f"Studio could not release its background runtime: {result}")
+            await retirement.stop("interrupt")
         server.should_exit = True
         windows.end()
 
@@ -111,119 +208,138 @@ async def _serve_until_stopped(
         await asyncio.gather(serving, stopping, return_exceptions=True)
 
 
-@dataclass(frozen=True)
-class Starter:
-    """The process that started a Service at a home other than the installed one, and its channel to the Service."""
+class _Unused:
+    """When a Service at a home other than the installed one ends, which nothing else ends: once no window is held,
+    no backend runs and no request has come for the backends' idle period; or, once the Feedbax source it loaded has
+    changed, as soon as no window is held. A Service whose code has changed answers as stopping, so that the next
+    client waits for it to end and starts one with the code on disk."""
 
-    pid: int
-    channel: socket.socket
+    def __init__(self, server, windows: ScriptedWindows, use: Use, backends: Backends) -> None:
+        self.server = server
+        self.windows = windows
+        self.use = use
+        self.backends = backends
+        self.changed = False
+        self._loop = asyncio.get_running_loop()
+        self._woken = asyncio.Event()
+
+    def stopping(self) -> bool:
+        return self.server.should_exit or self.changed
+
+    def outdated(self) -> bool:
+        """Whether the Feedbax source on disk differs from the one this Service loaded; called on a thread."""
+        if not self.changed and self.backends.outdated():
+            self.changed = True
+            self._loop.call_soon_threadsafe(self._woken.set)
+        return self.changed
+
+    async def end(self) -> None:
+        wait = self.use.period
+        while True:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._woken.wait(), wait)
+            self._woken.clear()
+            async with self.windows.deciding:
+                if self.server.should_exit:
+                    return
+                held = bool(self.windows.listed())
+                if self.changed:
+                    why = "its Feedbax source has changed"
+                    ending, wait = not held, _DRAIN_POLL_SECONDS
+                elif held or self.backends.running():
+                    why = ""
+                    ending, wait = False, self.use.period
+                else:
+                    why = f"nothing has used it for {self.use.period:g} s"
+                    wait = self.use.idle_in()
+                    ending = wait == 0
+                if ending:
+                    _LOG.info("Ending the Service: %s.", why)
+                    self.server.should_exit = True
+                    self.windows.end()
+                    return
 
 
-async def _end_after_starter(starter: Starter, server, windows: ScriptedWindows) -> None:
-    """Stop the Service once its starter has shut its side of the channel and no other client holds a window.
+def _runtime(service: ServiceRuntime) -> dict[str, object]:
+    """What the Service runs: its interpreter and, for an installed release, the source commit it is checked to load.
+    The release's numerical runtime is checked where it is imported, by the home backend at its start."""
+    runtime: dict[str, object] = {"python": str(service.python), "python_version": platform.python_version()}
+    if service.release is not None:
+        from feedbax.revision import assert_feedbax_revision_exact
 
-    The starter hears ``ending`` when that is at once, and ``staying`` when the Service serves held windows first."""
-    loop = asyncio.get_running_loop()
-    channel = starter.channel
-    with channel:
-        while await loop.sock_recv(channel, 64):
-            pass
-        async with windows.deciding:
-            ending = all(window["pid"] == starter.pid for window in windows.listed())
-            if ending:
-                server.should_exit = True
-                windows.end()
-        try:
-            await loop.sock_sendall(channel, b"ending\n" if ending else b"staying\n")
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # The starter has exited, so nobody waits on the reply.
-    while not ending:
-        await windows.vacated()
-        async with windows.deciding:
-            ending = not windows.listed()
-            if ending:
-                server.should_exit = True
-                windows.end()
-
-
-def _installed_runtime(release: Release) -> dict[str, object]:
-    """Check the installed release against the running interpreter, and describe what it runs."""
-    from hashlib import sha256
-    from importlib.metadata import version
-
-    import jax
-    import jaxlib
-
-    from feedbax.revision import assert_feedbax_revision_exact
-
-    revision = assert_feedbax_revision_exact(release.document["source_commit"])
-    backend = jax.default_backend()
-    if backend != "cpu" or platform.machine() != "arm64":
-        raise RuntimeError("this Studio release requires the JAX CPU backend on Apple Silicon")
-    runtime: dict[str, object] = {
-        "python": str(Path(sys.executable).resolve(strict=True)),
-        "python_version": platform.python_version(),
-        "source_commit": revision,
-        "jax": jax.__version__,
-        "jaxlib": jaxlib.__version__,
-        "backend": backend,
-    }
-    dependency_bytes = release.resource("dependencies").read_bytes()
-    if sha256(dependency_bytes).hexdigest() != release.document["dependency_manifest_sha256"]:
-        raise RuntimeError("Studio dependency manifest does not match the installed release")
-    dependencies = json.loads(dependency_bytes)
-    profile = dependencies.get("profile", "jax-cpu")
-    if profile not in ("jax-cpu", "mjx-cpu"):
-        raise RuntimeError(f"unknown Studio dependency profile: {profile!r}")
-    runtime["profile"] = profile
-    if profile == "mjx-cpu":
-        distributions = {name: version(name) for name in ("mujoco-core", "mujoco-mjx")}
-        numerical = {"jax": jax.__version__, "jaxlib": jaxlib.__version__, **distributions}
-        if any(dependencies["wheels"][name]["version"] != actual for name, actual in numerical.items()):
-            raise RuntimeError("Studio numerical distributions do not match the installed release")
-        runtime["physics"] = {
-            "provider": "mujoco.mjx",
-            "implementation": "jax",
-            "device": backend,
-            "distributions": distributions,
-        }
+        runtime["source_commit"] = assert_feedbax_revision_exact(service.release.document["source_commit"])
     return runtime
 
 
-async def _serve(
-    service: ServiceRuntime, paths: AppPaths, studio_socket: socket.socket, rules: str,
-    starter: Starter | None = None,
-) -> None:
-    """Serve Studio until stopped. A ``starter`` channel hears ``ready`` once the Service answers, and the Service ends
-    once its starter has shut that channel and no other client holds a window."""
-    import uvicorn
-    from starlette.staticfiles import StaticFiles
+def _register_remote_runs(app, backends: Backends) -> None:
+    """Forward every call of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
+    backend that owns them."""
+    from collections.abc import AsyncIterator
+    from contextlib import ExitStack
 
-    from feedbax.bin.command_route import register_command_route
-    from feedbax.desktop.activity import register_activity
-    from feedbax.desktop.backends import Backends
-    from feedbax.desktop.last_seen import register_last_seen
-    from feedbax.desktop.preferences import register_preferences
-    from feedbax.desktop.remote_control import register_remote_runs_control
-    from feedbax.desktop.remote_runs import load_remote_runs
-    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
-    from feedbax.web.app import create_studio_app
-    from feedbax.web.serve import log_config
+    from starlette.concurrency import run_in_threadpool
+    from starlette.responses import Response, StreamingResponse
+
+    from feedbax.desktop.control import REMOTE_RUNS_ROUTE
+
+    async def remote_runs(request) -> Response:
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        status, content = await run_in_threadpool(backends.remote_runs, request.method, target, await request.body())
+        return Response(content, status_code=status, media_type="application/json")
+
+    async def remote_runs_states(request) -> Response:
+        """The home backend's stream of the remote runs' documents, which holds it while the stream is open."""
+        held = ExitStack()
+        readline = await run_in_threadpool(held.enter_context, backends.remote_runs_stream(request.url.path))
+
+        async def lines() -> AsyncIterator[bytes]:
+            try:
+                while line := await run_in_threadpool(readline):
+                    yield line
+            finally:
+                await run_in_threadpool(held.close)
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    app.add_route(REMOTE_RUNS_ROUTE + "/states", remote_runs_states, methods=["GET"], include_in_schema=False)
+    app.add_route(REMOTE_RUNS_ROUTE + "/{action:path}", remote_runs, methods=["GET", "POST"], include_in_schema=False)
+
+
+async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) -> None:
+    """Serve the control socket until stopped; at a home other than the installed one, also until `_Unused` ends it.
+    The Service builds no application: every window is a backend's, the home backend's when it has no environment, and
+    each backend runs the module ``entry``, by default `BACKEND_ENTRY`."""
+    import uvicorn
+    from fastapi import FastAPI
+    from fastapi.exceptions import RequestValidationError
+
+    from feedbax.desktop.activity import BackgroundActivity, register_activity
+    from feedbax.desktop.backends import BACKEND_ENTRY, Backends
+    from feedbax.desktop.last_use import LastUses
+    from feedbax.desktop.preferences import plan_after_update
+    from feedbax.desktop.transport import ControlRouter, ScriptedWindows
+    from feedbax.process_state import Use
+    from feedbax.project_location import ProjectLocations
+    from feedbax.web.boundary import RefusalBoundary, request_failed_contract
+    from feedbax.web.log import log_config
 
     release = service.release
-    runtime: dict[str, object] = (
-        _installed_runtime(release) if release is not None
-        else {"python": str(Path(sys.executable)), "python_version": platform.python_version()}
+    runtime = _runtime(service)
+    host = HostClient(paths.host, interpreter=service.python)
+    activity = BackgroundActivity(HostClient(paths.host, interpreter=None))
+    app = FastAPI(exception_handlers={RequestValidationError: request_failed_contract})
+    app.add_middleware(RefusalBoundary)
+    windows = ScriptedWindows()
+    # Only an installed release is updated; the code of a Service at another home changes as its checkout does.
+    last_uses = (
+        LastUses(paths.last_use, partial(plan_after_update, paths.settings / "studio.json"))
+        if release is not None else None
     )
-    endpoint = Endpoint.create(studio_socket.getsockname()[1])
-    remote_runs = load_remote_runs(paths, release) if release is not None else None
-    app = create_studio_app(
-        desktop_release=service.root, remote_runs=remote_runs, rules=rules,
-        host=HostClient(paths.host, interpreter=service.python),
+    backends = Backends(
+        paths, service, holds_window=windows.holds, entry=entry or BACKEND_ENTRY, last_uses=last_uses,
     )
-    if remote_runs is not None:
-        register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
-    transport = DesktopTransport(app, endpoint)
+    again = last_uses.started(backends.feedbax.source["sha256"]) if last_uses is not None else ()
+    transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):
         def capture_signals(self):
@@ -231,10 +347,10 @@ async def _serve(
 
         async def startup(self, sockets=None):
             await super().startup(sockets)
-            if starter is not None and self.started:
-                starter.channel.sendall(b"ready\n")
-                starter.channel.setblocking(False)
-                self.ending = asyncio.create_task(_end_after_starter(starter, self, windows))
+            if unused is not None and self.started:
+                self.ending = asyncio.create_task(unused.end())
+            if again and self.started:
+                Thread(target=backends.read_again, args=(again,), name="read-again", daemon=True).start()
 
     server = Server(
         uvicorn.Config(
@@ -246,43 +362,30 @@ async def _serve(
             log_config=log_config(),
         )
     )
+    unused = None if service.owns_runtime else _Unused(server, windows, transport.use, backends)
+    stopping = unused.stopping if unused is not None else lambda: server.should_exit
 
     @app.get(CONTROL_ROUTE + "/health")
     async def health():
         return {
-            "status": "ready" if not server.should_exit else "stopping",
+            "status": "stopping" if stopping() else "ready",
             "protocol": SERVICE_PROTOCOL,
             "release": release.digest if release is not None else None,
             "installed_path": str(release.contents) if release is not None else None,
-            "origin": endpoint.origin,
-            "generation": endpoint.generation,
             "pid": os.getpid(),
             "runtime": runtime,
         }
 
-    windows = ScriptedWindows()
-    backends = Backends(
-        paths, service, remote_runs=paths.service_socket if remote_runs is not None else None,
-        holds_window=windows.holds,
-    )
     transport.register_ticket_route(
-        lambda: server.should_exit,
-        rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
-        backends=backends, windows=windows,
+        stopping, backends=backends, locations=ProjectLocations(paths.web / "projects"), windows=windows,
+        outdated=unused.outdated if unused is not None else lambda: False,
     )
-    register_last_seen(app, paths.last_seen)
-    register_command_route(app)
     if release is not None:
-        register_activity(app, release.digest)
+        register_activity(app, release.digest, host, activity)
+        _register_remote_runs(app, backends)
+    retiring = Retirement(host, service, backends.live_sessions)
+    _register_stop(app, server, windows, retiring)
 
-    @app.get("/api/desktop/jobs")
-    async def jobs():
-        return app.state.desktop_jobs.snapshot()
-
-    _register_stop(app, server, windows)
-
-    if service.frontend is not None:
-        app.mount("/", StaticFiles(directory=service.frontend, html=True), name="studio")
     control_socket_path = paths.service_socket
     control_socket_path.unlink(missing_ok=True)
     stop_requested = asyncio.Event()
@@ -294,63 +397,44 @@ async def _serve(
         try:
             control_socket.bind(str(control_socket_path))
             control_socket_path.chmod(0o600)
+            if release is not None:
+                await asyncio.to_thread(backends.keep_remote_runs)
             await _serve_until_stopped(
-                server, app, [control_socket, studio_socket], stop_requested, windows=windows,
-                retire=service.owns_runtime,
+                server, retiring, [control_socket], stop_requested, windows=windows, retire=service.owns_runtime,
             )
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
         finally:
+            activity.close()
             backends.close()
             control_socket_path.unlink(missing_ok=True)
             for signum in signals:
                 loop.remove_signal_handler(signum)
 
 
-def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: float) -> dict:
-    import time
-    host = HostClient(paths.host, interpreter=None)
-    deadline = time.monotonic() + seconds
-    while True:
-        result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
-        if result["status"] in ("absent", "released"):
-            return {"status": "ready_to_stop", "disposition": disposition}
-        if result["status"] == "deferred":
-            return result
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"Studio could not release its background Host: {result}")
-        time.sleep(0.1)
-
-
-def main() -> None:
+def main(argv: list[str] | None = None, *, backend_entry: str | None = None) -> None:
+    """Run the Service's command line; a browser test's Service names its stand-in for each backend's module in
+    ``backend_entry``."""
     parser = argparse.ArgumentParser()
     instance = parser.add_mutually_exclusive_group(required=True)
     instance.add_argument("--contents", type=Path, help="the installed release's Contents")
-    instance.add_argument("--home", type=Path, help="serve this home with this interpreter's own resources")
-    parser.add_argument("action", choices=("serve", "paths", "retire-host"))
+    instance.add_argument("--home", type=Path, help="this home, with this interpreter's own resources: serve it, or ask its live sessions")
+    parser.add_argument("action", choices=("serve", "paths", "live-sessions", "retire-host"))
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
     parser.add_argument(
-        "--starter-fd", type=int,
-        help="with --home, a socket to the process that started this Service, which hears when it is ready and which "
-        "the Service ends after once the starter shuts it and no other client holds a window",
+        "--wait", type=float, help="with retire-host after launchd's SIGTERM: launchd's bound on the job's exit",
     )
-    parser.add_argument("--starter-pid", type=int, help="with --starter-fd, the starter's process id")
-    parser.add_argument("--wait", type=float)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
-    if (args.wait is None) == (args.action == "retire-host"):
-        parser.error("--wait is required for retire-host and accepted by nothing else")
-    if args.home is not None and args.action != "serve":
-        parser.error("--home serves without a release: it takes no other action")
+    if args.wait is not None and args.action != "retire-host":
+        parser.error("--wait is accepted only by retire-host")
+    if args.home is not None and args.action in ("paths", "retire-host"):
+        parser.error(f"{args.action} needs a release: --home takes serve and live-sessions")
     if args.frontend is not None and args.home is None:
         parser.error("--frontend is for --home; an installed release serves its own")
-    if args.starter_fd is not None and args.home is None:
-        parser.error("--starter-fd is for --home; launchd owns an installed release")
-    if (args.starter_fd is None) != (args.starter_pid is None):
-        parser.error("--starter-fd and --starter-pid name one starter together")
     os.umask(0o077)
     if args.home is not None:
         paths = AppPaths.resolve(instance_root=args.home.expanduser().resolve())
@@ -374,26 +458,26 @@ def main() -> None:
             "release": release.digest,
         }))
         return
+    if args.action == "live-sessions":
+        from feedbax.orchestration.session import now_ms
+        from feedbax.orchestration.venue_history import staged_answer
+
+        print(json.dumps(staged_answer(paths.runpod_controller, now_ms())))
+        return
     if args.action == "retire-host":
         try:
             with _service_lock(paths.control, args.owner_fd):
-                print(json.dumps(_retire_host(release, paths, args.disposition, args.wait)))
+                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(
+                    args.disposition, args.wait, _Alive(),
+                )
+                print(json.dumps(result))
         except _OwnerHeld:
             print(json.dumps({"status": "owner_held"}))
         return
     os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(service.root)
     os.chdir(paths.workspace)
-    from feedbax.backends import rules_process
-
-    with _service_lock(paths.control, args.owner_fd), bind_studio(paths) as studio_socket, rules_process(
-        {Endpoint.create(studio_socket.getsockname()[1]).origin},
-    ) as rules:
-        starter = (
-            Starter(args.starter_pid, socket.socket(fileno=args.starter_fd)) if args.starter_fd is not None else None
-        )
-        if starter is not None:
-            starter.channel.set_inheritable(False)
-        asyncio.run(_serve(service, paths, studio_socket, rules, starter))
+    with _service_lock(paths.control, args.owner_fd):
+        asyncio.run(_serve(service, paths, backend_entry))
 
 
 if __name__ == "__main__":

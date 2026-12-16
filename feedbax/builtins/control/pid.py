@@ -19,7 +19,6 @@ from jaxtyping import PRNGKeyArray, PyTree
 from pydantic import BaseModel
 from pydantic import Field as ConfigField
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, ConfigBinding, Ports
 from feedbax.builtins.control._vector import (
@@ -70,7 +69,7 @@ class PID(Component):
         input_dtype: Real floating dtype of the input and carry.
     """
 
-    component_history = History(Change(2, migrate=lambda params: {"integral_limit": 1000.0, **params}))
+    component_revision = 2
     ports: ClassVar[Ports] = Ports(
         inputs={"error": PortType(label="Error", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )
@@ -164,7 +163,7 @@ class PIDDiscrete(Component):
         input_dtype: Real floating dtype of the input and carry.
     """
 
-    component_history = History(Change(2, migrate=lambda params: {"output_limit": 1000.0, **params}))
+    component_revision = 2
     ports: ClassVar[Ports] = Ports(
         inputs={"error": PortType(label="Error", dtype="vector")}, outputs={"output": PortType(label="Output", dtype="vector")}
     )

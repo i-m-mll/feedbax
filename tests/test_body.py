@@ -7,10 +7,7 @@ import pytest
 from feedbax.mechanics.body import (
     default_2link_bounds,
     default_3link_bounds,
-    flat_dim,
-    from_flat,
     sample_preset,
-    to_flat,
 )
 
 
@@ -22,11 +19,6 @@ def key():
 @pytest.fixture
 def bounds():
     return default_3link_bounds()
-
-
-@pytest.fixture
-def preset(bounds, key):
-    return sample_preset(bounds, key)
 
 
 class TestBodyPreset:
@@ -51,25 +43,6 @@ class TestBodyPreset:
         p2 = sample_preset(bounds, jax.random.PRNGKey(1))
         assert not jnp.allclose(p1.segment_lengths, p2.segment_lengths)
 
-
-class TestFlatConversion:
-    def test_to_flat_shape(self, preset):
-        flat = to_flat(preset)
-        # 4*3 joints + 3*6 muscles + 6*3 magnitudes + 2 tau = 12+18+18+2 = 50
-        assert flat.shape == (flat_dim(3, 6),)
-        assert flat.shape == (50,)
-
-    def test_round_trip(self, preset):
-        flat = to_flat(preset)
-        reconstructed = from_flat(flat, n_joints=3, n_muscles=6)
-        assert jnp.allclose(preset.segment_lengths, reconstructed.segment_lengths)
-        assert jnp.allclose(preset.muscle_pcsa, reconstructed.muscle_pcsa)
-        assert jnp.allclose(
-            preset.muscle_moment_arm_magnitudes,
-            reconstructed.muscle_moment_arm_magnitudes,
-        )
-        assert reconstructed.tau_act == pytest.approx(preset.tau_act, abs=1e-6)
-        assert reconstructed.tau_deact == pytest.approx(preset.tau_deact, abs=1e-6)
 
 class TestBounds:
     def test_default_3link(self):

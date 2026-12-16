@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -15,12 +16,15 @@ import pytest
 from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host import AdmissionItem, HostClient, Job, Launch
+from feedbax.host import session
 from feedbax.host.client import StdioAttachment
+from feedbax.process_state import Launched
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
+from tests.support.hang import HANG_SECONDS
 from tests.support.host import held_until_released, host_identity, restart, wait_until
-from tests.support.inline_host import inline_host_at
+from tests.support.inline_host import InlineHost, inline_host_at
 
 SESSION = "venue-session"
 OPERATOR = "operator"
@@ -103,6 +107,7 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
             unscoped = scoped(root)
             old_ping = old.ping()
+            assert unscoped.ping() == {"stopping": False}
             expect_code("session_fenced", admin.record_put, "direct", {})
             expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
             expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)
@@ -146,6 +151,72 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
     finally:
         release.touch()
+
+
+def test_adoption_and_close_recovery_start_the_host_of_a_venue_whose_host_ended(tmp_path):
+    """Caught: a client with no session could not start a venue's Host, because the Host it started refused its
+    `ping`, so adoption and close recovery failed once the venue's Host had ended."""
+    root = tmp_path / "venue"
+    initialize(root)
+    served: list[InlineHost] = []
+
+    def start(lock: int) -> Launched:
+        served.append(InlineHost(root, executor=None, lock=os.dup(lock)))
+        return Launched(lambda: None, root / "host.log")
+
+    unscoped = HostClient(root, interpreter=Path(sys.executable))
+    unscoped._start = start
+    try:
+        epoch = unscoped.adopt_session(SESSION, OPERATOR, 0, ADOPTION, NEXT)
+        served[-1].stop()
+        current = scoped(root, SessionAccess(SESSION, epoch, NEXT))
+        unscoped.session_epoch(SESSION, OPERATOR, ADOPTION)
+        claim = current.claim_session_close()
+        served[-1].stop()
+        assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
+        assert len(served) == 3
+    finally:
+        for host in served:
+            host.stop()
+
+
+def test_a_controller_is_answered_while_its_fence_is_saved_and_no_write_of_it_runs_after_an_adoption(
+    tmp_path, monkeypatch,
+):
+    """Caught: a request that arrived while the venue's Host saved its fence, as it does for every acknowledged
+    collection, was refused as if the record could not be read; and a write that waited behind an adoption ran for the
+    controller the adoption had replaced."""
+    root = tmp_path / "venue"
+    initialize(root)
+    saving, saved, waiting = threading.Event(), threading.Event(), threading.Event()
+    write, save = Host._write, session.write_json
+
+    def held(*args, **kwargs):
+        saving.set()
+        assert saved.wait(HANG_SECONDS)
+        return save(*args, **kwargs)
+
+    async def arrived(host, name, operation, /, *args, **kwargs):
+        if name == "record_put":
+            waiting.set()
+        return await write(host, name, operation, *args, **kwargs)
+
+    monkeypatch.setattr(session, "write_json", held)
+    monkeypatch.setattr(Host, "_write", arrived)
+    with inline_host_at(root), ThreadPoolExecutor(max_workers=2) as pool:
+        old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
+        try:
+            adoption = pool.submit(scoped(root).adopt_session, SESSION, OPERATOR, 0, ADOPTION, NEXT)
+            assert saving.wait(HANG_SECONDS)
+            assert old.session_status()["epoch"] == 0
+            late = pool.submit(old.record_put, "late", {})
+            assert waiting.wait(HANG_SECONDS)
+        finally:
+            saved.set()
+        assert adoption.result() == 1
+        expect_code("session_fenced", late.result)
+        expect_code("session_fenced", old.session_status)
+        assert scoped(root, SessionAccess(SESSION, 1, NEXT)).record_get_many(["late"]) == {}
 
 
 def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, monkeypatch):
@@ -202,6 +273,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
         finally:
             host.file_changes.close()
             host.readers.shutdown()
+            host.keyed_readers.shutdown()
             written(host.store.db.close)
             host.writer.shutdown()
             host.lock.close()

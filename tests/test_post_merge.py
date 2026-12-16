@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from scripts import post_merge
 from tests.support.git_fixtures import git_repository, isolate_git
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.support.process_groups import group_with_an_unreaped_member
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 
@@ -115,10 +117,10 @@ def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
     post_merge.serve(test_job, root, lambda run: None)
     now = time.time() + 7200
     base = run_git(root, "rev-parse", "HEAD")
-    merge(root, "recorded", now - 3600)
+    recorded = merge(root, "recorded", now - 3600)
     missing = merge(root, "missing", now - 1800)
-    merge(root, "recent", now - 10)
-    test_job.hooks.write_text(f'{{"time": {now - 3597}}}\n')
+    recent = merge(root, "recent", now - 10)
+    test_job.hooks.write_text(f'{{"time": {now - 3597}, "commit": "{recorded}"}}\n')
 
     for _ in range(2):
         post_merge.serve(test_job, root, lambda run: None, now=lambda: now)
@@ -127,9 +129,15 @@ def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
         f"develop moved 2 times in {base[:9]}..{missing[:9]}, and the post-merge hook recorded 1 runs for them.",
     )]
     with test_job.hooks.open("a") as hooks:
-        hooks.write(f'{{"time": {now + 5}}}\n')
+        hooks.write(f'{{"time": {now + 5}, "commit": "{recent}"}}\n')
     post_merge.serve(test_job, root, lambda run: None, now=lambda: now + post_merge.RECORD_GRACE_SECONDS)
     assert len(ledger.filed) == 1
+
+
+def test_moves_within_one_second_of_each_other_are_matched_to_their_own_hook_runs():
+    first, _, third, _ = moves = [post_merge.Movement(name, at) for name, at in zip("abcd", (100, 100, 101, 102))]
+    assert post_merge.missed(moves, ["a", "b", "c"], first, 103) == (None, third)
+    assert post_merge.missed(moves, ["a", "c"], first, 103) == (post_merge.Missed(first, third, 2, 1), third)
 
 
 def test_the_private_checkout_is_at_the_run_commit_and_the_root_is_untouched(root, tmp_path):
@@ -176,6 +184,14 @@ def test_a_command_ends_with_its_children_when_a_request_arrives(root, tmp_path)
     thread.join(HANG_SECONDS)
     assert results == [post_merge.Superseded()]
     wait_until(lambda: not _alive(pid))
+
+
+@pytest.mark.real_process("macOS itself must refuse to signal a group that holds only an exited, unreaped process.")
+def test_a_group_whose_last_process_has_exited_and_is_not_reaped_has_ended():
+    """Caught: a run that a later request replaced ended on the refusal ([issue:41a717d])."""
+    with group_with_an_unreaped_member() as leader:
+        post_merge._end_group(leader)
+        assert leader.returncode == -signal.SIGTERM
 
 
 JOB_SCRIPT = """

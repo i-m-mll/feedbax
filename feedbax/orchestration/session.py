@@ -10,8 +10,9 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, SecretStr
@@ -22,7 +23,7 @@ from feedbax.contracts.execution_target import (
     LOCAL_TARGET_ID, CloseWhenIdle as CloseWhenIdle, KeepOpen as KeepOpen, OpeningObservation, OpeningStep,
     SessionLifecycle, SessionTarget, TargetId, TargetRealization, VenueObservation,
 )
-from feedbax.contracts.strict_json import strict_model_validate_json
+from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import JsonObject, SessionAccess
@@ -245,7 +246,7 @@ def _capability_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _now_ms() -> int:
+def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
@@ -257,13 +258,196 @@ def session_records(root: Path) -> tuple[SessionRecord, ...]:
         ))
 
 
+DELEGATION_SHOWN = "json_array_length(ended_rows) < json_array_length(request, '$.run_keys')"
+"""Whether a delegation has a row not yet ended. An approved opening's row ends when a later opening of the same row
+is approved or when it is dismissed (`ended_rows`); a delegation with every row ended leaves the partial indexes that
+`_create_journal` makes, so no read of the openings grows with them."""
+
+UNSETTLED_OPENINGS = f"""SELECT a.session, json_extract(a.approval, '$.request') FROM session_openings a
+    WHERE a.session IN (
+        SELECT session FROM session_delegations INDEXED BY session_delegations_unsubmitted
+        WHERE submission IS NULL AND failure IS NULL AND {DELEGATION_SHOWN} AND token=session
+        UNION SELECT o.session FROM session_openings o
+        JOIN session_delegations e ON e.session=o.session AND e.token=o.session
+        WHERE o.close_reason IS NOT NULL
+    ) ORDER BY a.rowid"""
+"""Approved openings that have not yet delivered their runs, or are closing after they could not: each one's session
+and approved request. Read through the partial indexes `_create_journal` makes, so not in proportion to the openings
+that delivered."""
+
+LIVE_PHASES = ("opening", "open", "closing")
+LIVE_ATTEMPT_STATES = ("queued", "assigned", "running", "stopping")
+
+
+class LiveSession(NamedTuple):
+    request: SessionRequest
+    phase: Literal["approved", "opening", "open", "closing"]
+    """``approved``: an approved opening with no session record yet."""
+
+
+RECORDS_VERSION = 4
+"""The controller database's `user_version`: 1 once its mirrored `log` events are kept logs, 2 once each custody record
+says whether it has ended (`recorded_held`), 3 once an approved opening's failure and ended rows are on its delegation
+(`DELEGATION_SHOWN`), 4 once its events are indexed by job."""
+
+JOURNAL_INDEXES = f"""
+    CREATE INDEX IF NOT EXISTS session_delegations_unsubmitted ON session_delegations(session)
+        WHERE submission IS NULL AND failure IS NULL AND {DELEGATION_SHOWN};
+    CREATE INDEX IF NOT EXISTS session_openings_closing ON session_openings(session) WHERE close_reason IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS session_delegations_project ON session_delegations(
+        json_extract(request, '$.project'), json_extract(request, '$.local_store')
+    ) WHERE {DELEGATION_SHOWN};
+"""
+"""The indexes through which the approved openings are read: those not yet delivered, failed or ended, those closing,
+and those of a project with a row not ended."""
+
+
+def upgrade_journal(db: sqlite3.Connection) -> None:
+    """Move each approved opening's failure to its delegation, which records its ended rows; within the caller's
+    transaction. A database whose openings were never journaled has nothing to move."""
+    if "session_delegations" not in recorded_tables(db) or "failure" not in recorded_columns(db, "session_openings"):
+        return
+    for statement in (
+        "DROP INDEX IF EXISTS session_delegations_unsubmitted",
+        "DROP INDEX IF EXISTS session_delegations_project",
+        "DROP INDEX IF EXISTS session_openings_closing",
+        "ALTER TABLE session_delegations ADD COLUMN failure TEXT",
+        "ALTER TABLE session_delegations ADD COLUMN ended_rows TEXT NOT NULL DEFAULT '[]'",
+        """UPDATE session_delegations SET failure=(
+            SELECT a.failure FROM session_openings a WHERE a.session=session_delegations.session
+        ) WHERE token=session""",
+        # A failed opening is no longer closing.
+        "UPDATE session_openings SET close_reason=NULL WHERE failure IS NOT NULL",
+        "ALTER TABLE session_openings DROP COLUMN failure",
+        *(statement for statement in JOURNAL_INDEXES.split(";") if statement.strip()),
+    ):
+        db.execute(statement)
+
+
+class RecordsBehind(SessionError):
+    """The controller database was last written by an earlier release; its owner, the home backend, brings it to
+    `RECORDS_VERSION` when it starts."""
+
+
+class RecordsNewer(SessionError):
+    """The controller database was written by a later release than this one, which does not read it."""
+
+    def __init__(self, records: int) -> None:
+        super().__init__(f"The machine records are of version {records}; this Studio reads version {RECORDS_VERSION}.")
+        self.records = records
+
+
+@contextmanager
+def recorded_db(root: Path) -> Iterator[sqlite3.Connection | None]:
+    """The controller database at ``root`` opened to read, without writing or taking ownership of it, whichever
+    process recorded it; None when nothing was ever recorded there. Raises `RecordsBehind` for one that no release at
+    `RECORDS_VERSION` has written to."""
+    database = root / "sessions.sqlite3"
+    if not database.exists():
+        yield None
+        return
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > RECORDS_VERSION:
+            raise RecordsNewer(version)
+        if version < RECORDS_VERSION:
+            raise RecordsBehind(f"The machine records at {root} are of an earlier Studio.")
+        yield db
+
+
+def recorded_tables(db: sqlite3.Connection) -> set[str]:
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def recorded_columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {name for (_, name, *_rest) in db.execute(f"PRAGMA table_info({table})")}
+
+
+def recorded_live_sessions(root: Path, at_ms: int) -> tuple[LiveSession, ...]:
+    """The sessions recorded at the controller ``root`` that are approved and not yet opened, or opening, open or
+    closing and not past their authorized end at ``at_ms``, read without writing or taking ownership of them,
+    whichever process recorded them. The read follows the live sessions, not the closed ones."""
+    with recorded_db(root) as db:
+        return live_sessions(db, at_ms) if db is not None else ()
+
+
+def live_sessions(db: sqlite3.Connection, at_ms: int) -> tuple[LiveSession, ...]:
+    """The live sessions the controller database ``db``, at `RECORDS_VERSION`, records at ``at_ms``
+    (`recorded_live_sessions`). A recorded session is live only until its launch's authorized end, whatever its phase:
+    its venue enforces that end without the controller, so afterwards nothing computes or holds anything a release
+    could collect. An approved opening with no record has no end yet."""
+    live: dict[UUID, LiveSession] = {}
+    recorded: set[UUID] = set()
+    tables = recorded_tables(db)
+    if "sessions" in tables:
+        for (state,) in db.execute(
+            f"SELECT state FROM sessions WHERE json_extract(state, '$.phase') IN ({', '.join('?' * len(LIVE_PHASES))})"
+            " ORDER BY rowid", LIVE_PHASES,
+        ):
+            record = strict_model_validate_json(SessionRecord, state)
+            recorded.add(record.launch.request.id)
+            if record.launch.ends_at_ms > at_ms:
+                live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+    if {"session_openings", "session_delegations"} <= tables:
+        for (_, request) in db.execute(UNSETTLED_OPENINGS):
+            approved = strict_model_validate_json(SessionRequest, request)
+            if approved.id not in recorded:
+                live.setdefault(approved.id, LiveSession(approved, "approved"))
+    return tuple(live.values())
+
+
+def shown_held(attempt: JsonObject) -> bool:
+    """Whether a collected attempt is shown from its custody record: it did not succeed, or its record says why its
+    success is not the result here. Any other collected success is the Store's."""
+    return attempt["state"] != "succeeded" or bool((attempt.get("outcome") or {}).get("error"))
+
+
+@dataclass(frozen=True)
+class HeldAttempt:
+    """An ended attempt observed on a machine, as its custody record says it ended, for the Store ``store``."""
+
+    session: UUID
+    store: Path
+    attempt: JsonObject
+
+    @property
+    def project(self) -> str:
+        return str(self.attempt["project"])
+
+
+HELD_INDEX = """CREATE INDEX IF NOT EXISTS session_custody_held
+    ON session_custody(json_extract(observed, '$.project'), store) WHERE ended=0"""
+"""The custody records a project's plan reads: those not ended, by project and Store."""
+
+
+def recorded_held(root: Path, project: str, store: Path) -> tuple[HeldAttempt, ...]:
+    """The attempts of ``project`` that machines ran for ``store`` and that ended, as the controller ``root`` recorded
+    their custody, which a status shows from that record (`shown_held`), in the order custody was taken. A record ends
+    when its attempt is dismissed or its request's success is later collected into the Store; an ended one is not
+    read. Read without writing, and only this project's records for this Store."""
+    with recorded_db(root) as db:
+        if db is None or "session_custody" not in recorded_tables(db):
+            return ()
+        rows = db.execute(
+            f"""SELECT session, store, observed FROM session_custody
+                WHERE json_extract(observed, '$.project')=? AND store=? AND ended=0
+                AND json_extract(observed, '$.state') NOT IN ({', '.join('?' * len(LIVE_ATTEMPT_STATES))})
+                ORDER BY rowid""",
+            (project, str(store), *LIVE_ATTEMPT_STATES),
+        ).fetchall()
+    return tuple(
+        held for session, held_store, observed in rows
+        if shown_held((held := HeldAttempt(UUID(session), Path(held_store), strict_json_loads(observed))).attempt)
+    )
+
+
 class SessionDriver:
     """Own one target's venues. Jobs go through the attached, ordinary Host."""
 
     def __init__(
         self, root: Path, provider: SessionProvider, *,
         verify_authorization: Callable[[SessionAuthorization], None],
-        clock_ms: Callable[[], int] = _now_ms,
+        clock_ms: Callable[[], int] = now_ms,
     ):
         self.root = private_directory(root.resolve())
         self.provider = provider
@@ -275,6 +459,7 @@ class SessionDriver:
                     id TEXT PRIMARY KEY, state TEXT NOT NULL, token TEXT NOT NULL
                 )"""
             )
+            db.execute("CREATE INDEX IF NOT EXISTS sessions_phase ON sessions(json_extract(state, '$.phase'))")
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -528,6 +713,11 @@ class SessionDriver:
             return self._close(state, "")
 
     def close(self, session_id: UUID) -> CloseEvidence:
+        """Remove what the session owns at its provider and record it closed, with evidence from the inventory.
+
+        The Host of a machine the provider still lists is first asked to give the session up, unless the provider
+        reports that machine off: it runs nothing again, and `SessionProvider.remove` compares the intent that proves
+        ownership."""
         with self._exclusive(session_id):
             control = self._require(session_id)
             return self._close(control.session, control.token.get_secret_value())
@@ -580,7 +770,7 @@ class SessionDriver:
             )
             if unopened is not None:
                 claimed = unopened
-            elif current_venue is not None:
+            elif current_venue is not None and self.provider.machine_observation(current_venue).state != "off":
                 access = SessionAccess(str(session_id), state.epoch, token)
                 claim = self.provider.client(current_venue, access).claim_session_close()
                 if (

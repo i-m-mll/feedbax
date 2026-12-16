@@ -17,7 +17,7 @@ from feedbax._recent import Recent
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, freeze_json, read_payload
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -55,7 +55,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_inputs import (
     InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValue,
-    SelectedAxisValueProblem, TaskDocumentReference, document_member_keys, document_subject,
+    SelectedAxisValueProblem, StepReference, TaskDocumentReference, document_member_keys, document_subject,
 )
 from feedbax.contracts.refusal import Name, Place, Refusal, declared_refusals
 from feedbax.contracts.project_sources import (
@@ -89,6 +89,7 @@ from feedbax.contracts.project_sweep import (
     input_member_write,
     input_target,
     merge_named,
+    patched_bindings,
     PatchValue,
     SetFieldTarget,
     TrialSetField,
@@ -136,6 +137,8 @@ class ResolutionCode(StrEnum):
     """A row names a declaration of a package this process does not have; ``PACKAGE_UNAVAILABLE`` says why."""
     PACKAGE_UNAVAILABLE = "package_unavailable"
     """The project-level Problem of one unavailable package, which its ``MISSING_PACKAGE`` rows point at."""
+    NO_SUCH_OUTPUT = "no_such_output"
+    """A reader names a field that the output it reads does not hold; ``stated`` names both."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +175,8 @@ class ProjectDiagnostic:
     """The declaration key at ``path`` that no registered declaration provides."""
     package: str | None = None
     """The unavailable package of a ``MISSING_PACKAGE`` or ``PACKAGE_UNAVAILABLE`` Problem."""
+    stated: Refusal | None = None
+    """The Problem as a declared refusal whose parameters are its own and not a sentence; it is placed here."""
 
 
 class SelectionValueMissing(Refusal, code="selection_value_missing", text="{axis} no longer has {label}."):
@@ -203,6 +208,8 @@ def diagnostic_refusal(diagnostic: ProjectDiagnostic, *, declaration: str) -> Re
         document_pointer=diagnostic.document_path, file=diagnostic.authored_file or source,
         pointer=diagnostic.authored_path, span=diagnostic.span,
     )
+    if diagnostic.stated is not None:
+        return diagnostic.stated.model_copy(update={"at": at})
     if (selection := diagnostic.selection_value) is not None:
         return SelectionValueMissing(
             axis=selection.axis, label=selection.missing.label, clause=selection.clause_index,
@@ -233,6 +240,25 @@ class ResolvedStep:
     input_documents: dict[str, RootDocument] = field(default_factory=dict)
     set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
     """The Sets the run uses in trials: the step's, with the run's ``set_fields.…`` patches applied."""
+
+
+@dataclass(frozen=True)
+class StepReads:
+    """What a step reads, as its base chain composes it: its inputs and its sweep."""
+
+    inputs: Mapping[str, InputBinding]
+    authors: Mapping[str, str]
+    """Each role's author: the nearest step of the chain whose inputs bind it, or for a step based on a row, the step
+    whose sweep wrote the row's binding."""
+    sweep: Sweep | None
+
+    def references(self) -> Iterator[StepReference]:
+        """The step references of the inputs and of every input patch of the sweep's axes, rows and exceptions."""
+        patched = (binding for _, binding in patched_bindings(self.sweep))
+        for binding in (*self.inputs.values(), *patched):
+            for reference in binding if isinstance(binding, list) else (binding,):
+                if isinstance(reference, StepReference):
+                    yield reference
 
 
 @dataclass(frozen=True)
@@ -735,7 +761,9 @@ class _Documents:
         if not isinstance(content, dict):
             raise problem(ResolutionCode.INVALID_DOCUMENT, "base.document", f"{label} is not an object")
         try:
-            payload = apply_document_differences(document.schema_id, content, document.differences, registries=self.regions)
+            payload = freeze_json(
+                apply_document_differences(document.schema_id, content, document.differences, registries=self.regions),
+            )
         except DifferenceNotApplied as error:
             raise problem(ResolutionCode.INVALID_DELTA, f"differences.{error.path}", str(error)) from error
         try:
@@ -827,8 +855,8 @@ class _Documents:
                             step=self.step, document=reference.document,
                             document_path=pointer(tuple(item.patch.path.split("."))),
                         )
-                        if (origin := item.source) is not None:
-                            problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
+                        origin, _ = item.located()
+                        problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
                         raise problem from error
                 self.edited[reference.document] = draft
                 self.edited_patches[reference.document] = prepared
@@ -915,10 +943,9 @@ class _Documents:
                 else source_shape(cast(RootDocument, document).payload, ValueSource("document", name), variant)
             )
             for item, prepared in zip(patches, self.edited_patches[name], strict=True):
-                assert item.source is not None
                 if prepared.default_basis is not None:
                     shape = source_shape(prepared.default_basis, None, shape)
-                source = source_shape(item.patch.value, item.source, item.override)
+                source = source_shape(item.patch.value, *item.located())
                 shape = patch_source(shape, prepared.physical, source, expression=prepared.expression)
             self.edited_sources[name] = shape
         return source_at(self.edited_sources[name], parts)
@@ -1070,8 +1097,8 @@ class _Documents:
 class _DocumentRowPatch:
     patch: OverridePatch
     step_path: str
-    source: ValueSource | None
-    override: Any = None
+    located: Callable[[], tuple[ValueSource, Any]]
+    """The value's authored place and its variant override, which are read of the step only where they are asked for."""
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1111,7 @@ class _PreparedDocumentPatch:
 
 @dataclass
 class _StepState:
+    kind: StepKind
     payload: dict[str, Any] | DocumentReference
     sweep: Sweep | None = None
     inputs: dict[str, InputBinding] = field(default_factory=dict)
@@ -1095,6 +1123,8 @@ class _StepState:
     row_document_patches: Mapping[str, tuple[_DocumentRowPatch, ...]] = field(default_factory=dict)
     root_pointer: tuple[str, ...] = ()
     set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
+    input_authors: Mapping[str, str] = field(default_factory=dict)
+    """Each input role's author, as `StepReads.authors` gives it."""
 
 
 def _base_entry(name: str, base: StepBase, own: Sweep | None, parent: Sweep | None) -> BaseRule | None:
@@ -1133,6 +1163,7 @@ class _Resolver:
         self.read_document = read_document
         self.inline_origin = inline_origin
         self.training_methods = training_methods
+        self._reads: dict[str, StepReads] = {}
 
     def documents(self, step: str) -> _Documents:
         return _Documents(self.project, step, self.variant_sources, self.read_document, regions=self.readers.stored_regions)
@@ -1208,6 +1239,7 @@ class _Resolver:
                     step=name,
                 )
             parent = _StepState(
+                step.kind,
                 payload
                 if isinstance(base, (DocumentReference, RunBase))
                 else _pack(payload, "payload", name),
@@ -1270,20 +1302,12 @@ class _Resolver:
                     origins = patch_source(
                         origins, patch, source_shape(patch.value, source, override), expression=expression,
                     )
-        try:
-            sweep = inherit_sweep(parent.sweep, step.sweep, author=name)
-        except SweepInheritanceError as error:
-            raise _Problem(
-                ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name
-            ) from error
-        if isinstance(step.base, StepBase) and step.base.row is None and (
-            entry := _base_entry(name, step.base, step.sweep, parent.sweep)
-        ):
-            sweep = (sweep or Sweep()).with_base_rule(entry)
+        reads = self.reads(name, active)
         return _StepState(
+            step.kind,
             payload,
-            sweep,
-            merge_named(parent.inputs, step.inputs),
+            reads.sweep,
+            dict(reads.inputs),
             tuple(dict.fromkeys((*parent.requires, *step.requires))),
             written,
             origins,
@@ -1291,7 +1315,76 @@ class _Resolver:
             parent.root_document,
             root_pointer=parent.root_pointer,
             set_fields=merge_named(parent.set_fields, step.set_fields),
+            input_authors=reads.authors,
         )
+
+    def reads(self, name: str, active: tuple[str, ...] = ()) -> StepReads:
+        """What step ``name`` reads, as its base chain composes it."""
+        if (found := self._reads.get(name)) is not None:
+            return found
+        if name in active:
+            raise _Problem(
+                ResolutionCode.STEP_CYCLE,
+                "base.step",
+                " -> ".join(member_name(self.project.steps, item) for item in (*active, name)),
+                step=active[-1],
+            )
+        step = self.project.steps.get(name)
+        if step is None:
+            raise _Problem(
+                ResolutionCode.MISSING_STEP, "base.step", name,
+                step=active[-1] if active else name, missing_subject=name,
+            )
+        base = step.base
+        parent = StepReads({}, {}, None)
+        if isinstance(base, StepBase):
+            if base.unresolved:
+                raise _Problem(
+                    ResolutionCode.MISSING_STEP, "base.step", base.step,
+                    step=name, missing_subject=base.step,
+                )
+            parent = self.reads(base.step, (*active, name))
+            if base.row is not None:
+                parent = self.row_reads(name, base, parent)
+        try:
+            sweep = inherit_sweep(parent.sweep, step.sweep, author=name)
+        except SweepInheritanceError as error:
+            raise _Problem(
+                ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name
+            ) from error
+        if isinstance(base, StepBase) and base.row is None and (
+            entry := _base_entry(name, base, step.sweep, parent.sweep)
+        ):
+            sweep = (sweep or Sweep()).with_base_rule(entry)
+        authors = merge_named(parent.authors, {role: None if binding is None else name for role, binding in step.inputs.items()})
+        reads = self._reads[name] = StepReads(merge_named(parent.inputs, step.inputs), authors, sweep)
+        return reads
+
+    def row_reads(self, child: str, base: StepBase, parent: StepReads) -> StepReads:
+        """What row ``base.row`` of ``base.step`` reads, as step ``child`` based on it inherits it: no sweep."""
+        assert base.row is not None
+        try:
+            row = authored_row(parent.sweep, base.row)
+        except SweepExpansionError as error:
+            raise _Problem(
+                ResolutionCode.INVALID_SWEEP, error.path, error.detail, step=error.author or base.step, span=error.span,
+            ) from error
+        if row is None:
+            raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
+        inputs = dict(parent.inputs)
+        authors = dict(parent.authors)
+        for path, write in row.patches.items():
+            if (target := input_target(path)) is None:
+                continue
+            authors[target.role] = row.patch_authors.get(path, base.step)
+            if target.member is None:
+                try:
+                    inputs[target.role] = input_binding_write(target.role, write)
+                except ValueError as error:
+                    raise _Problem(
+                        ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=base.step, layer=row.id,
+                    ) from error
+        return StepReads(_member_writes(_row_bindings(inputs, row), row, base.step), authors, None)
 
     def read_base(self, step: str, base: InlineBase | RunBase | ExternalBase) -> JsonValue:
         if isinstance(base, InlineBase):
@@ -1332,7 +1425,7 @@ class _Resolver:
             else None
         )
         return _StepState(
-            selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
+            state.kind, selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
             root_document=state.root_document,
             root_pointer=state.root_pointer,
             set_fields=parent.set_fields,
@@ -1406,7 +1499,7 @@ class _Resolver:
         fields = []
         document_uses = state.document_uses
         set_fields = state.set_fields
-        expression_site, keyed_collection = self.patch_sites(state, self.project.steps[name].kind)
+        expression_site, keyed_collection = self.patch_sites(state, state.kind)
         try:
             for path, write in row.patches.items():
                 address = None
@@ -1432,13 +1525,13 @@ class _Resolver:
                 authored = patch.path
                 validate_stored_patch_path(payload, authored)
                 variation_index = None
-                if self.project.steps[name].kind == "evaluate" and (
+                if state.kind == "evaluate" and (
                     lowered := subject_task_write(payload, patch)
                 ) is not None:
                     patch, variation_index = lowered
                 elif (target := document_write_target(payload, patch.path)) is not None:
                     document, document_path = target
-                    if self.project.steps[name].kind == "evaluate" and (
+                    if state.kind == "evaluate" and (
                         read := subject_model_read(self.project, payload, document)
                     ) is not None:
                         if origins is not None:
@@ -1449,9 +1542,9 @@ class _Resolver:
                                 origins, OverridePatch(op="add", path=slot, value=None), source_shape(value, None),
                             )
                         payload = read
-                    source, override = self.row_source(row.patch_authors.get(authored, name), row, authored)
                     documents.setdefault(document, []).append(_DocumentRowPatch(
-                        patch.model_copy(update={"path": document_path}), authored, source, override,
+                        patch.model_copy(update={"path": document_path}), authored,
+                        partial(self.row_source, row.patch_authors.get(authored, name), row, authored),
                     ))
                     continue
                 if not isinstance(payload, dict):
@@ -1465,13 +1558,13 @@ class _Resolver:
                     patch = patch.model_copy(update={"value": _pack(patch.value, patch.path, name)})
                 variation = payload["params"]["variation"] if variation_index is not None else None
                 train_setting = (
-                    self.project.steps[name].kind == "train" and patch.op == "replace"
+                    state.kind == "train" and patch.op == "replace"
                     and patch.path.startswith("settings.")
                 )
                 if train_setting:
                     payload = train_sweep_basis(payload, patch.path, self.training_methods)
                 elif patch.op == "replace":
-                    payload = self.declared_basis(state, name, payload, tuple(patch.path.split(".")))
+                    payload = self.declared_basis(state, payload, tuple(patch.path.split(".")))
                 physical, expression = prepare_stored_patch(
                     payload, patch, expression_site=expression_site, keyed_collection=keyed_collection,
                 )
@@ -1533,7 +1626,7 @@ class _Resolver:
                 problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
             raise problem from error
         return _StepState(
-            payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
+            state.kind, payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
             root_document=state.root_document, root_pointer=state.root_pointer, row_document_patches={
                 document: tuple(patches) for document, patches in documents.items()
             }, set_fields=set_fields,
@@ -1546,7 +1639,7 @@ class _Resolver:
         """The run's Sets in trials after a sweep patch at ``set_fields.<name>…``."""
         from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 
-        match self.project.steps[name].kind:
+        match state.kind:
             case "analyze":
                 raise ValueError("An Analyze step cannot use a Set in trials.")
             case "report":
@@ -1560,12 +1653,12 @@ class _Resolver:
                 raise ValueError("Choose a Set document.")
         return fields
 
-    def declared_basis(self, state: _StepState, name: str, payload: Payload, path: tuple[str, ...]) -> Payload:
+    def declared_basis(self, state: _StepState, payload: Payload, path: tuple[str, ...]) -> Payload:
         """The payload with the declared default a sweep replaces at ``path`` exposed, where the payload omits it."""
         from feedbax.contracts.stored_regions import step_inline_model
 
         if state.root_document is None:
-            model = step_inline_model(self.project.steps[name].kind, payload)
+            model = step_inline_model(state.kind, payload)
         elif not state.root_pointer and (document := (self.read_document or self.project.documents.get)(
             state.root_document,
         )) is not None:
@@ -1577,7 +1670,7 @@ class _Resolver:
     def row_documents(self, name: str, state: _StepState, *, partial_figures: bool = False) -> _Documents:
         return _Documents(
             self.project, name, self.variant_sources, self.read_document,
-            external=self.readers.figure_external if self.project.steps[name].kind == "analyze" else None,
+            external=self.readers.figure_external if state.kind == "analyze" else None,
             partial_figures=partial_figures,
             row_patches=state.row_document_patches, training_methods=self.training_methods, regions=self.readers.stored_regions,
         )
@@ -1654,7 +1747,7 @@ class _Resolver:
                 )
         return ResolvedStep(
             name,
-            self.project.steps[name].kind,
+            state.kind,
             payload,
             state.sweep,
             state.inputs,
@@ -1721,8 +1814,16 @@ class StepComposition:
 
     @cached_property
     def row_basis(self) -> str:
-        """Hash the ordered payload and required paths before row-local patches."""
-        return sha256_bytes(to_json((self._state.payload, self._state.requires, sorted(self._state.document_uses))))
+        """Hash what a row's payload is resolved from before its own patches: the ordered payload, the document it is read
+        from and the required paths."""
+        state = self._state
+        return sha256_bytes(to_json((
+            state.payload, state.requires, sorted(state.document_uses), state.root_document, state.root_pointer,
+        )))
+
+    @property
+    def kind(self) -> StepKind:
+        return self._state.kind
 
     @property
     def sweep(self) -> Sweep | None:
@@ -1735,6 +1836,11 @@ class StepComposition:
     @property
     def requires(self) -> tuple[str, ...]:
         return self._state.requires
+
+    @property
+    def input_authors(self) -> Mapping[str, str]:
+        """Each input role's author: the step whose authored text binds it."""
+        return self._state.input_authors
 
     def bind(
         self,
@@ -1775,6 +1881,10 @@ class StepTemplate:
     @property
     def requires(self) -> tuple[str, ...]:
         return self.composition.requires
+
+    @property
+    def input_authors(self) -> Mapping[str, str]:
+        return self.composition.input_authors
 
     def authored_payload(self) -> Payload:
         """Read composed values before dereferencing their named documents."""
@@ -1837,6 +1947,14 @@ def compose_step(
     try:
         state = resolver.state(step)
         return StepTemplate(StepComposition(step, state), resolver)
+    except _Problem as error:
+        return error.diagnostic
+
+
+def compose_reads(project: Project, step: str) -> StepReads | ProjectDiagnostic:
+    """What ``step`` reads, as its base chain composes it, without composing its payload."""
+    try:
+        return _Resolver(project, BaseReaders()).reads(step)
     except _Problem as error:
         return error.diagnostic
 

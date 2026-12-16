@@ -24,12 +24,15 @@ from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import ReportRequestSpec
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import PlanJobReader
+from feedbax.keeping import Writer, underway
+from feedbax.kept_store_reads import KeptStoreReads
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import stage_evidence, store_execution_evidence
 from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.persistence.store_check import recorded_damage
-from feedbax.persistence.store_damage import record_damage
+from feedbax.persistence.store_damage import clear_damage, record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.device_number import _stat_path
@@ -37,6 +40,7 @@ from tests.support.host import ended, job_row, token
 from tests.support.hang import HANG_SECONDS
 from tests.support.silent_files import silent_backend_files
 from tests.support.object_memo import forget_read_objects, in_host_process
+from tests.support.published_dataset import gain_dataset, not_kept_dataset
 from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -117,21 +121,24 @@ class _SavedReports:
         receipt = JobReceipt(manifest_id=result.receipt.attempt, manifest_sha256=result.ref.sha256)
         return {
             "id": result.receipt.attempt, "request": result.receipt.request.id, "state": "succeeded",
-            "project": "reports", "continues": None, "edges": [], "progress": None, "phase": None,
+            "project": "reports", "continues": None, "continued": False, "unpublished": False,
+            "edges": [], "progress": None, "phase": None,
             "data": {"manifest_root": str(self.store.root)},
             "outcome": {
                 "receipt": receipt.model_dump(mode="json"), "store_success": result.ref.model_dump(mode="json"),
             },
         }
 
-    def backend(self) -> PlanJobReader:
-        """A new backend's reader, which has kept nothing."""
+    def backend(self, kept: Path | None = None, *, code: str = "code") -> PlanJobReader:
+        """A new backend's reader, which holds nothing; it keeps what it reads of the Store in the folder ``kept``."""
         result_accounts._store_accounts.cache_clear()
+        kept_reads = None if kept is None else KeptStoreReads(kept, lambda _project: code, Writer("kept"))
+        self.writer = None if kept_reads is None else kept_reads.writer
         inline_host = SimpleNamespace(
             jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=self.jobs),
             touched_requests=lambda **_: {"cursor": {"instance": "one", "position": 1}, "requests": []},
         )
-        self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle())
+        self.reader = PlanJobReader(inline_host, registries=new_application_registry_bundle(), kept_reads=kept_reads)
         return self.reader
 
     def read(self):
@@ -256,7 +263,7 @@ def _activity(reports: _SavedReports, job: dict):
         jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
         record_get_many=lambda keys: {}, address_requests=lambda keys: {},
     )
-    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot(project="reports").rows
+    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
     return activity
 
 
@@ -414,6 +421,190 @@ def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_pat
             reports.read()
         assert published[name]["observe_files"] == 1, (name, published[name])
     assert len({frozenset(counts.items()) for counts in published.values()}) == 1, published
+
+
+def _restarted(reports: _SavedReports, kept: Path, monkeypatch, **options) -> tuple[dict, Counter[str]]:
+    """What a new backend that keeps its reads in ``kept`` shows, and the Store objects it opens for it; it has
+    written what it keeps when this returns."""
+    reports.backend(kept, **options)
+    forget_read_objects(monkeypatch)
+    with opened_objects(reports.store) as opens:
+        shown = reports.shown()
+    reports.writer.flush()
+    return shown, opens
+
+
+def test_a_new_backend_reads_only_the_results_published_since_the_last_one(tmp_path, monkeypatch):
+    """Caught: a backend that starts over an unchanged Store reads saved results again; or a new result, whose
+    publication writes again the objects it shares with the others, makes the next start read those others.
+
+    Varies what is asked, the project's other results, the earlier attempts of the asked requests, and the backends
+    that ran before."""
+    variants = {
+        "few asked": dict(asked=2, others=0, history=0),
+        "more asked": dict(asked=6, others=0, history=0),
+        "other results": dict(asked=2, others=6, history=0),
+        "earlier attempts": dict(asked=2, others=0, history=3),
+        "earlier backends": dict(asked=2, others=0, history=0, backends=3),
+    }
+    added = {}
+    for name, sizes in variants.items():
+        backends, kept = sizes.pop("backends", 1), tmp_path / name / "kept"
+        reports = _results(tmp_path / name, **sizes)
+        for _ in range(backends):
+            first, _ = _restarted(reports, kept, monkeypatch)
+        assert _restarted(reports, kept, monkeypatch) == (first, Counter()), name
+
+        held = {path.name for path in (reports.store.root / "artifacts").rglob("*") if path.is_file()}
+        reports.jobs.append(reports.job(result := reports.publish("again", "Asked 0")))
+        _, opens = _restarted(reports, kept, monkeypatch)
+        own = {path.name for path in (reports.store.root / "artifacts").rglob("*") if path.is_file()} - held
+        shared = {reports.store.object_path(ref).name for ref in SuccessView(reports.store).owned_objects(
+            result.ref, result.receipt,
+        )}
+        assert result.ref.sha256 in opens and opens.keys() <= own | shared, (name, opens)
+        added[name] = opens.total()
+        assert not _restarted(reports, kept, monkeypatch)[1], name
+    assert len(set(added.values())) == 1, added
+
+
+def _rewrite(path: Path, data: bytes) -> None:
+    path.chmod(0o600)
+    path.write_bytes(data)
+    path.chmod(0o400)
+
+
+def _damage_receipt(reports):
+    path = reports.store.object_path(reports.other.ref)
+    _rewrite(path, b"x" * path.stat().st_size)
+
+
+def _lose_evidence(reports):
+    reports.store.object_path(reports.other.receipt.evidence).unlink()
+
+
+def _settle_damage(reports):
+    with reports.store._exclusive_lock():
+        clear_damage(reports.store, reports.other.receipt.products["report"][0].content.sha256)
+
+
+def _release_as_retired(reports):
+    _retire(reports)
+    reports.jobs.append(reports.job(reports.other))
+
+
+def _restore(reports):
+    from feedbax.persistence.collection import restore
+
+    (name,) = (path.name for path in (reports.store.root / "refs" / "retired").iterdir())
+    restore(reports.store, name)
+
+
+@pytest.mark.parametrize(("earlier", "change"), [
+    (None, lambda reports: reports.source.write_text("def used(): return 2\n")),
+    (None, _change_lock),
+    (None, _publish_again),
+    (None, _record_damage),
+    (_record_damage, _settle_damage),
+    (None, _release_as_retired),
+    (_release_as_retired, _restore),
+    (None, _damage_receipt),
+    (None, _lose_evidence),
+], ids=["source", "lock", "publish", "damage", "settled", "retired", "restored", "bytes", "lost"])
+def test_a_change_made_while_no_backend_ran_shows_at_the_next_start(reports, earlier, change, tmp_path, monkeypatch):
+    """Caught: a new backend shows what an earlier one read of a result that was since published again, retired,
+    restored, damaged or lost, or whose source or environment changed."""
+    if earlier is not None:
+        earlier(reports)
+    before, _ = _restarted(reports, tmp_path / "kept", monkeypatch)
+    change(reports)
+    after, _ = _restarted(reports, tmp_path / "kept", monkeypatch)
+    again, _ = _restarted(reports, tmp_path / "kept", monkeypatch)
+    anew, _ = _restarted(reports, tmp_path / "anew", monkeypatch)
+    assert after == again == anew
+    assert after != before
+
+
+def test_a_result_stated_again_while_no_backend_ran_is_read_from_its_new_receipt(tmp_path, monkeypatch):
+    """Caught: a new backend goes on reading the receipt that Keep Result or a release superseded, so an output reads
+    as kept when it is not, or the reverse."""
+    with silent_backend_files(monkeypatch):
+        reports = _SavedReports(tmp_path)
+        held = not_kept_dataset(reports.store, "gain", "gain")
+        kept, request = tmp_path / "kept", held.receipt.request.id
+
+        def standing():
+            reports.backend(kept)
+            view = reports.reader.open_store(reports.store.root, reports.project).view
+            found = view.standing(request, view.authored_ref(request))
+            reports.writer.flush()
+            return found.ref, found.success.products
+
+        assert standing() == standing() == (held.ref, held.receipt.products)
+        publish_dataset(reports.store, gain_dataset(3.0))
+        restated = SuccessView(reports.store).keep(held.ref, {"output"})
+        assert standing() == standing() == (restated.ref, restated.receipt.products)
+        assert restated.ref != held.ref
+
+
+def test_what_is_kept_waits_for_the_answer_and_losing_it_changes_only_time(reports, tmp_path, monkeypatch):
+    """Caught: an answer waits for the cache, or is slowed by it, as keeping starts while it is made; other code uses what
+    this code kept; a damaged file fails the read or stays; or a file removed under a running backend ends its keeping."""
+    import shutil
+
+    folder = tmp_path / "kept"
+    reports.backend(folder)
+    with underway():
+        first = reports.shown()
+        assert reports.writer is not None and not list(folder.rglob("*.sqlite"))
+    reports.writer.flush()
+    (file,) = folder.rglob("*.sqlite")
+    assert not _restarted(reports, folder, monkeypatch)[1]
+
+    shown, opens = _restarted(reports, folder, monkeypatch, code="other")
+    assert shown == first and opens
+    assert not file.exists(), "what other code kept is dropped"
+
+    (file,) = folder.rglob("*.sqlite")
+    for other in file.parent.iterdir():
+        other.write_bytes(b"damaged" * 1000)
+    shown, opens = _restarted(reports, folder, monkeypatch, code="other")
+    assert shown == first and opens
+    assert _restarted(reports, folder, monkeypatch, code="other")[0] == first
+    assert not _restarted(reports, folder, monkeypatch, code="other")[1]
+
+    shutil.rmtree(folder)
+    reports.jobs.append(reports.job(reports.publish("newest", "Other")))
+    reports.shown()
+    reports.writer.flush()
+    assert _restarted(reports, folder, monkeypatch, code="other")[0] == _restarted(
+        reports, tmp_path / "anew", monkeypatch,
+    )[0]
+
+
+def test_what_no_backend_uses_is_removed(tmp_path, monkeypatch):
+    """Caught: what was kept of a result that no read asks for again stays for good; or what is still used goes."""
+    import sqlite3
+
+    from feedbax import kept_store_reads
+
+    reports = _results(tmp_path, asked=2, others=0, history=0)
+    folder, today = tmp_path / "kept", kept_store_reads._today()
+
+    def rows() -> int:
+        (file,) = folder.rglob("*.sqlite")
+        with sqlite3.connect(file) as db:
+            return db.execute("SELECT count(*) FROM reads").fetchone()[0]
+
+    _restarted(reports, folder, monkeypatch)
+    both = rows()
+    reports.requests.pop()
+    reports.jobs = [job for job in reports.jobs if job["request"] in reports.requests]
+    for days in (kept_store_reads._UNUSED_DAYS - 1, kept_store_reads._UNUSED_DAYS + 1):
+        monkeypatch.setattr(kept_store_reads, "_today", lambda days=days: today + days)
+        assert not _restarted(reports, folder, monkeypatch)[1]
+        assert _restarted(reports, folder, monkeypatch)[1] == Counter()
+    assert 0 < rows() < both
 
 
 def test_a_check_of_intact_results_looks_up_no_retirement_whatever_was_retired_or_the_rest(tmp_path, monkeypatch):

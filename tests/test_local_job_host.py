@@ -11,12 +11,14 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -28,7 +30,7 @@ from tests.support import minimal_worker
 from tests.support.application_registry import new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
+    HELD_UNTIL_STOPPED, admit, ended, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
@@ -36,6 +38,12 @@ from tests.support.inline_host import inline_host_at, serving_at
 
 def _exited(client: HostClient) -> bool:
     return not serving_at(client.root).running()
+
+
+def _wait_until_ended(client: HostClient, workers: list[int]) -> None:
+    """Wait for the Host to exit and for `workers` to end. A Host whose files are being removed answers no reads, so its
+    events are not followed meanwhile, as `wait_until` would."""
+    asyncio.run(wait_until_async(lambda: _exited(client) and all(_ended(pid) for pid in workers)))
 
 
 def _ended(pid: int) -> bool:
@@ -144,6 +152,28 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
 
 
+@pytest.mark.parametrize("removed", ["cwd", "interpreter"])
+def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(local_host, tmp_path, removed):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    interpreter = tmp_path / "python-gone"
+    job = run_job("queued", "")
+    launch = (
+        replace(job.launch, cwd=str(checkout)) if removed == "cwd"
+        else replace(job.launch, argv=(str(interpreter), "-c", ""), warm_entrypoint=minimal_worker.ENTRYPOINT)
+    )
+    queued = replace(job, launch=launch)
+    dependent = run_job("dependent", "", edges=(Edge(queued.id),))
+    shutil.rmtree(checkout) if removed == "cwd" else None
+    admit(local_host, "removed", dependent, queued)
+    failed = wait_until(lambda: job_row(local_host, queued.id, "failed"))
+    assert failed["outcome"]["error"]["code"] == "checkout_removed"
+    assert failed["outcome"]["error"]["path"] == (str(checkout) if removed == "cwd" else str(interpreter))
+    blocked = wait_until(lambda: job_row(local_host, dependent.id, "blocked"))
+    assert blocked["outcome"]["error"]["code"] == "dependency_ended"
+    assert blocked["outcome"]["error"]["prerequisite"] == queued.id
+
+
 @pytest.mark.parametrize("stop_first", [False, True])
 def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_first):
     """Exercise real daemon scheduling with controlled worker events."""
@@ -203,7 +233,9 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
-    from feedbax.jobs import JobConflict, JobService, ResumedRun
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.job_requests import JobConflict, ResumedRun
+    from feedbax.jobs import JobService
 
     class Resumed:
         """The launch of this worker's continuation, which reads none of a Train's inputs."""
@@ -231,7 +263,8 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
               "label": "Train", "coordinates": {}, "manifest_root": str(tmp_path)},
     )
     run = ResumedRun(
-        project=job.project, request=job.request, store=tmp_path, project_root=tmp_path,
+        project=job.project, key=ModelProductKey(variant="base", step="train", row="run"),
+        request=job.request, store=tmp_path, project_root=tmp_path,
         data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
@@ -357,6 +390,32 @@ def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cau
     assert local_host.ping()["pid"] == os.getpid()
 
 
+def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_host, monkeypatch, caplog):
+    """[issue:e7a6742]: following one job raises. Caught: the Host exits, and the next client starts another into
+    the same job; or the job ends without the ref under which the defect is logged; or the other job is not run."""
+    from feedbax.host.daemon import Host
+
+    broken, other = run_job("broken", "pass"), run_job("other", "pass")
+    observe = Host._observe
+
+    def failing(self, row, paths, *, recovering):
+        if row["id"] == broken.id:
+            raise RuntimeError("observing failed")
+        observe(self, row, paths, recovering=recovering)
+
+    monkeypatch.setattr(Host, "_observe", failing)
+    admit(local_host, "defect", broken, other)
+    failed = ended(local_host, broken.id)
+    assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
+    assert any(
+        record.exc_info and record.getMessage().split()[1] in failed["outcome"]["error"]["message"]
+        and str(record.exc_info[1]) == "observing failed"
+        for record in caplog.records
+    )
+    assert ended(local_host, other.id)["state"] == "succeeded"
+    assert local_host.ping()["pid"] == os.getpid()
+
+
 def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
     followup = run_job("followup", "", request=first.request)
@@ -376,6 +435,15 @@ def test_admit_rechecks_success_after_service_snapshot(local_host):
     # Explicit rerun is independent of the service's previously observed success.
     admit(local_host, "followup", followup)
     wait_until(lambda: job_row(local_host, followup.id, "succeeded"))
+
+
+@pytest.mark.real_process("Only a real Host process can outlive the lock it released; shutdown must wait for its exit.")
+def test_shutdown_returns_once_the_host_process_has_exited(private_hosts):
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
+    pid = client.ping()["pid"]
+    assert client.shutdown("force")["status"] == "exited"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 @pytest.mark.real_process("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
@@ -400,10 +468,11 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
     assert wait_until(lambda: alive(str(profiles)))
 
     def waiting():
-        # A reply would mean the Host served the poll to its end before exiting.
+        # A reply would mean the Host served the poll to its end before exiting. The poll, a read, is asked again once
+        # the Host has ended, and this client starts no Host to answer it.
         with pytest.raises(Refused) as ended:
-            HostClient(client.root, interpreter=Path(sys.executable)).events(stream_start(client), wait=30)
-        assert ended.value.refusals[0].code in ("host_disconnected", "host_unanswered")
+            HostClient(client.root, interpreter=None).events(stream_start(client), wait=30)
+        assert ended.value.refusals[0].code == "host_disconnected"
 
     def connections():
         return len(psutil.Process(pid).net_connections(kind="unix"))
@@ -433,12 +502,7 @@ def _started_with_a_live_job(client, tmp_path):
     return job, [worker, *pool]
 
 
-def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeypatch):
-    from feedbax.host import client as client_module
-
-    running = client_module._running
-    # The Host runs in this process, so the client sees it exit by its release of the root.
-    monkeypatch.setattr(client_module, "_running", lambda pid: pid != os.getpid() and running(pid))
+def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
     root = tmp_path / "host"
     with inline_host_at(root, executor=None) as client:
         job, workers = _started_with_a_live_job(client, tmp_path)
@@ -452,8 +516,51 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeyp
         assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
-def test_a_host_that_holds_its_root_before_binding_its_address_is_not_absent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("idle", [False, True], ids=["ended", "idle"])
+def test_a_host_leaves_no_connection_it_accepted_waiting_while_it_ends(idle, tmp_path, monkeypatch):
+    """A request that arrives as the Host ends is answered or closed before the Host ends its workers, whichever turn of
+    its loop it arrives in. Caught: one accepted in the last turn before the Host closed its address was neither, so a
+    client read a stopping Host as silent ([issue:ec46572])."""
     import math
+    import socket
+    from feedbax.host.daemon import Host
+    from tests.support.inline_host import InlineExecutor
+
+    async def received(root: Path, turns: int) -> bytes:
+        """What a client that connects ``turns`` of the loop's turns before the Host ends has received when the Host,
+        its loop blocked, ends its workers."""
+        read = []
+
+        async def ends(host) -> bool:
+            client.connect(str(host.address))
+            client.sendall(b'{"version":2,"op":"ping"}\n')
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            return idle
+
+        def ending(host, abandoned) -> None:
+            with contextlib.suppress(BlockingIOError):
+                read.append(client.recv(1 << 16, socket.MSG_DONTWAIT))
+
+        monkeypatch.setattr(Host, "_schedule", ends)
+        monkeypatch.setattr(Host, "_end_workers", ending)
+        with socket.socket(socket.AF_UNIX) as client:
+            await Host(root, idle_exit_seconds=math.inf, executor=InlineExecutor()).run()
+        assert read, f"a client that connected {turns} turns before the Host ended still waits"
+        return read[0]
+
+    answers = [asyncio.run(received(tmp_path / f"host-{turns}", turns)) for turns in range(6)]
+    if idle:
+        assert all(json.loads(answer)["value"]["pid"] == os.getpid() for answer in answers if answer)
+        assert answers[-1], "an idle Host answers what it accepted before it ended"
+    else:
+        assert not answers[0], "a connection not yet accepted is closed"
+
+
+def test_a_host_that_holds_its_root_before_binding_its_address_is_waited_for(tmp_path, monkeypatch):
+    """A retirement asked of a Host that holds its root and has not bound its address waits for its answer."""
+    import math
+    from feedbax import process_state
     from feedbax.host.daemon import Host
     from tests.support.inline_host import InlineExecutor
 
@@ -465,67 +572,102 @@ def test_a_host_that_holds_its_root_before_binding_its_address_is_not_absent(tmp
     def retire() -> str:
         return client.retire_runtime(runtime, release, "defer")["status"]
 
-    async def scenario() -> tuple[str, str]:
+    reads = []
+    read = process_state.read
+    monkeypatch.setattr(process_state, "read", lambda *args: reads.append(args) or read(*args))
+
+    async def scenario() -> str:
         host = Host(client.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
-        unbound = await asyncio.to_thread(retire)
+        asked = asyncio.create_task(asyncio.to_thread(retire))
+        await wait_until_async(lambda: len(reads) >= 3)  # the client reads the Host as starting, and waits
+        assert not asked.done()
         serving = asyncio.create_task(host.run())
         try:
-            answered = await asyncio.to_thread(wait_until, lambda: (status := retire()) != "unanswered" and status)
+            return await asked
         finally:
             serving.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await serving
-        return unbound, answered
 
-    assert asyncio.run(scenario()) == ("unanswered", "released")
+    assert asyncio.run(scenario()) == "released"
     assert retire() == "absent"
 
 
-def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
-    import socket
+class _FakeHost:
+    """A Host at `root` that holds its lock and answers each request line by `reply(op)`: a value, or None to close the
+    request unanswered."""
 
-    client = HostClient(tmp_path / "root", interpreter=Path(sys.executable))
-    assert client.shutdown() == {"status": "absent"}
-    # A process listening at the Host's address that closes each connection unanswered.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(str(client.address))
-        try:
-            listener.listen()
-            with ThreadPoolExecutor(1) as pool:
-                pool.submit(lambda: listener.accept()[0].close())
-                with pytest.raises(Refused) as unanswered:
-                    HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
-        finally:
-            client.address.unlink()
-    assert unanswered.value.refusals[0].code in ("host_disconnected", "host_unanswered")
+    def __init__(self, root: Path, reply):
+        import fcntl
+        import socket
+        from feedbax.host.io import socket_path
+
+        root.mkdir(mode=0o700, exist_ok=True)
+        self.lock = (root / "host.lock").open("a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.address = socket_path(root.resolve())
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.address))
+        self.listener.listen()
+        self.reply = reply
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            with connection, connection.makefile("rb") as request:
+                if (value := self.reply(json.loads(request.readline())["op"])) is not None:
+                    connection.sendall(json.dumps({"value": value}).encode() + b"\n")
+
+    def close_address(self) -> None:
+        self.address.unlink()
+        self.listener.close()
+
+    def release(self) -> None:
+        self.lock.close()
 
 
-def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
-    """A Host ended by a signal while a shutdown request is in flight, as when a test ends its own Host."""
-    import fcntl
-    import socket
-    import threading
+def test_shutdown_waits_on_a_stopping_host_until_it_releases_its_root(tmp_path):
+    """A Host that closes the shutdown request unanswered and then reports that it is stopping is waited for by its
+    state, with no limit, until it has released its root."""
+    stopping = threading.Event()
+    asked_stopping = threading.Event()
+
+    def reply(op: str):
+        if op == "shutdown":
+            stopping.set()
+            return None
+        if stopping.is_set():
+            asked_stopping.set()
+        return {"pid": 1, "stopping": stopping.is_set()}
 
     root = tmp_path / "root"
-    root.mkdir(mode=0o700)
+    host = _FakeHost(root, reply)
     client = HostClient(root, interpreter=Path(sys.executable))
-    released = threading.Event()
-    with (root / "host.lock").open("a") as lock, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        listener.bind(str(client.address))
-        try:
-            listener.listen()
-            with ThreadPoolExecutor(1) as pool:
-                ending = pool.submit(lambda: (client.shutdown(), released.is_set()))
-                connection, _ = listener.accept()
-                with connection, connection.makefile("rb") as request:
-                    assert json.loads(request.readline())["op"] == "shutdown"
-                client.address.unlink()
-                released.set()
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                assert ending.result(timeout=HANG_SECONDS) == ({"status": "exited", "jobs": []}, True)
-        finally:
-            client.address.unlink(missing_ok=True)
+    with ThreadPoolExecutor(1) as pool:
+        ending = pool.submit(client.shutdown)
+        assert asked_stopping.wait(HANG_SECONDS)
+        host.close_address()
+        assert not ending.done()
+        host.release()
+        assert ending.result(timeout=HANG_SECONDS) == {"status": "exited", "jobs": []}
+    assert client.shutdown() == {"status": "absent"}
+
+
+def test_shutdown_refuses_a_host_that_runs_on_after_closing_the_request_unanswered(tmp_path):
+    root = tmp_path / "root"
+    host = _FakeHost(root, lambda op: None if op == "shutdown" else {"pid": 1})
+    try:
+        with pytest.raises(Refused) as unanswered:
+            HostClient(root, interpreter=Path(sys.executable)).shutdown()
+    finally:
+        host.close_address()
+        host.release()
+    assert unanswered.value.refusals[0].code == "host_unanswered"
 
 
 def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, monkeypatch):
@@ -574,7 +716,7 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
             held, processes = await asyncio.to_thread(_started_with_a_live_job, client, tmp_path)
             workers.extend(processes)
             await asyncio.to_thread(admit, client, "queued", queued)
-            host.idle_exit_seconds = 0
+            host.use.period = 0
             seen = ticks
             await wait_until_async(lambda: ticks >= seen + 3 or task.done())
             assert not task.done()
@@ -596,11 +738,13 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
         assert job_row(successor, queued.id, "succeeded")
 
 
-@pytest.mark.real_process("A client whose first Host process exits finding the root held starts a second that answers.")
-def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(private_hosts, monkeypatch):
-    """As when a client arrives while an idle Host is exiting: its first start finds the root held."""
+@pytest.mark.real_process("Clients that meet a root held by a Host that does not answer must wait, then start one real Host.")
+def test_a_client_waits_out_a_host_that_holds_the_root_unanswered_and_then_starts_one(private_hosts, monkeypatch):
+    """As when a client arrives while an idle Host is exiting, or while another client's Host is starting: the root is
+    held and nothing answers. The clients wait without a limit, and once it is free, one of them starts the next Host."""
     import fcntl
 
+    from feedbax import process_state
     from feedbax.host import client as client_module
 
     root = private_hosts / "host"
@@ -613,14 +757,38 @@ def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(pr
         return launched[-1]
 
     monkeypatch.setattr(client_module, "launch_host", recorded)
-    client = HostClient(root, interpreter=Path(sys.executable))
-    with ThreadPoolExecutor(1) as pool:
+    probes = []
+    probe = process_state.held
+    monkeypatch.setattr(process_state, "held", lambda lock: probes.append(lock) or probe(lock))
+    clients = [HostClient(root, interpreter=Path(sys.executable)) for _ in range(3)]
+    with ThreadPoolExecutor(len(clients)) as pool:
         with (root / "host.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            answer = pool.submit(client.ping)
-            wait_until(lambda: launched and launched[0].poll() is not None)
-        assert answer.result(timeout=HANG_SECONDS)["pid"] == launched[-1].pid
-    assert len(launched) == 2
+            answers = [pool.submit(client.ping) for client in clients]
+            wait_until(lambda: len(probes) >= 10 * len(clients))
+            assert not launched and not any(answer.done() for answer in answers)
+        pids = {answer.result(timeout=HANG_SECONDS)["pid"] for answer in answers}
+    assert len(launched) == 1 and pids == {launched[0].pid}
+
+
+@pytest.mark.real_process("Clients started together at a root with no Host must start exactly one real Host process.")
+@pytest.mark.parametrize("count", [1, 3, 8])
+def test_clients_started_together_at_a_root_with_no_host_start_one(private_hosts, monkeypatch, count):
+    from feedbax.host import client as client_module
+
+    root = private_hosts / "host"
+    launched = []
+    launch = client_module.launch_host
+
+    def recorded(*args, **kwargs):
+        launched.append(launch(*args, **kwargs))
+        return launched[-1]
+
+    monkeypatch.setattr(client_module, "launch_host", recorded)
+    clients = [HostClient(root, interpreter=Path(sys.executable)) for _ in range(count)]
+    with ThreadPoolExecutor(count) as pool:
+        pids = {answer["pid"] for answer in pool.map(lambda client: client.ping(), clients)}
+    assert len(launched) == 1 and pids == {launched[0].pid}
 
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])
@@ -631,8 +799,50 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
         local_host.root.rename(tmp_path / "garbage")
     else:
         shutil.rmtree(local_host.root, ignore_errors=True)
-    assert wait_until(lambda: _exited(local_host) and all(_ended(pid) for pid in workers))
+    _wait_until_ended(local_host, workers)
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
+
+
+@pytest.mark.parametrize("database", ["gone", "replaced"])
+def test_a_host_whose_database_is_removed_exits_with_its_workers(local_host, tmp_path, database):
+    """The Host makes a running job's missing delivery folder again, so a deletion of the root can find a folder it had
+    emptied filled, and leave the root without its database. Caught: the Host and its workers ran on there
+    ([issue:19c7ae7])."""
+    job, workers = _started_with_a_live_job(local_host, tmp_path)
+    root = local_host.root
+    if database == "gone":
+        delivery = root / "deliveries" / job.id
+        delivery.rename(tmp_path / "delivery")
+        assert wait_until(delivery.exists)
+        (root / "host.sqlite").unlink()
+    else:
+        shutil.copyfile(root / "host.sqlite", root / "copy")
+        (root / "copy").rename(root / "host.sqlite")
+    _wait_until_ended(local_host, workers)
+    assert root.exists()
+
+
+def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
+    """A deletion of the root reaches the folder of a worker that has exited before it reaches the root. Caught: the Host
+    ended on the missing folder while its root was still there, so it left the worker of its running job
+    ([issue:19c7ae7])."""
+    job, (busy, *idle) = _started_with_a_live_job(local_host, tmp_path)
+    shutil.rmtree(local_host.root / "workers")
+    for pid in idle:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    assert wait_until(lambda: all(_ended(pid) for pid in idle))
+    # A job admitted now starts in a later tick than the one that removes the exited workers' folders.
+    later = run_job("later", "")
+    admit(local_host, "later", later)
+    try:
+        assert wait_until(lambda: job_row(local_host, later.id, "succeeded"))
+        assert job_row(local_host, job.id, "running")
+        local_host.root.rename(tmp_path / "garbage")
+        _wait_until_ended(local_host, [busy])
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(busy, signal.SIGKILL)
 
 
 def _run_host(tmp_path, probe, *, accepted=None):
@@ -654,6 +864,22 @@ def _run_host(tmp_path, probe, *, accepted=None):
             await asyncio.gather(task, return_exceptions=True)
 
     return asyncio.run(main())
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_a_read_that_cannot_open_the_database_fails_alone(tmp_path, monkeypatch, keyed):
+    """Caught: one failed open, as when files run out for a moment, broke every later read of the Host
+    ([issue:19c7ae7])."""
+    from feedbax.host.store import Store
+
+    async def probe(host, _task):
+        with monkeypatch.context() as patched:
+            patched.setattr(Store, "reader", Mock(side_effect=sqlite3.OperationalError("unable to open database file")))
+            with pytest.raises(sqlite3.OperationalError):
+                await host._read(Store.stream_id, keyed=keyed)
+        assert await host._read(Store.stream_id, keyed=keyed) == host.store.instance
+
+    _run_host(tmp_path, probe)
 
 
 def _held(monkeypatch, operation: str, holds) -> tuple["threading.Event", "threading.Event"]:
@@ -716,6 +942,181 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
         return answered, waiting, (await slow)["jobs"]
 
     assert _run_host(tmp_path, probe) == ((os.getpid(), [], {"value": 1}, []), True, [])
+
+
+def test_a_read_by_id_waits_behind_no_read_of_a_whole_project(tmp_path, monkeypatch):
+    """Caught: a read of three jobs by id waited 105 s for a thread behind four slow reads, and `feedbax status` with
+    it."""
+    from feedbax.host.daemon import READERS
+    from feedbax.host.store import Store
+
+    _, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+    reading, snapshot = [], Store.jobs_snapshot
+
+    def counted(self, **filters):
+        if filters.get("project") == "slow":
+            reading.append(None)
+        return snapshot(self, **filters)
+
+    monkeypatch.setattr(Store, "jobs_snapshot", counted)
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        cursor = await asyncio.to_thread(stream_start, client)
+        slow = [asyncio.create_task(asyncio.to_thread(client.jobs_snapshot, project="slow")) for _ in range(READERS + 1)]
+        try:
+            await wait_until_async(lambda: len(reading) == READERS)
+            answered = await asyncio.to_thread(lambda: (
+                client.jobs(job_id="absent"), client.jobs_snapshot(job_ids=["absent"])["jobs"],
+                client.touched_requests(project="other", after=cursor)["requests"],
+                client.events(cursor, wait=0)["events"], client.record_get("absent"),
+            ))
+            waiting = not any(read.done() for read in slow)
+        finally:
+            release.set()
+        await asyncio.gather(*slow)
+        return answered, waiting
+
+    assert _run_host(tmp_path, probe) == (([], [], [], [], None), True)
+
+
+def test_an_idle_host_closes_its_address_then_answers_the_requests_it_accepted(tmp_path, monkeypatch):
+    """Caught: an idle Host aborting a read it had accepted, so its client reported the Host unanswered."""
+    from feedbax.host.io import OWNER_ENV
+
+    monkeypatch.delenv(OWNER_ENV, raising=False)
+    entered, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        slow = asyncio.create_task(asyncio.to_thread(
+            client.jobs_snapshot, project="slow", background=True, start_host=False,
+        ))
+        try:
+            await asyncio.to_thread(entered.wait, HANG_SECONDS)
+            host.use.period = 0
+            await wait_until_async(lambda: not host.address.exists())
+            with pytest.raises(Refused) as arriving:
+                await asyncio.to_thread(client.ping, start_host=False)
+            ending = not task.done()
+        finally:
+            release.set()
+        answered = await slow
+        await asyncio.wait_for(task, HANG_SECONDS)
+        return arriving.value.refusals[0].code, ending, answered["jobs"]
+
+    assert _run_host(tmp_path, probe) == ("host_disconnected", True, [])
+
+
+@pytest.mark.parametrize("op", ["read", "write"])
+def test_a_request_an_exiting_host_never_accepted_is_asked_again_only_if_a_read(tmp_path, op):
+    """Caught: a read sent as an idle Host closed its address reported the Host unanswered, when the Host that
+    follows would answer it. A write is never sent twice."""
+    import select
+    import socket
+
+    from feedbax.host.io import encode
+
+    client = HostClient(tmp_path / "host", interpreter=None)
+    exiting = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    exiting.bind(str(client.address))
+    exiting.listen()
+    following = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    following_address = client.address.with_suffix(".following")
+    following.bind(str(following_address))
+    following.listen()
+    following.settimeout(HANG_SECONDS)
+    received = []
+
+    def exit_before_accepting() -> None:
+        assert select.select([exiting], [], [], HANG_SECONDS)[0], "the client never connected"
+        following_address.rename(client.address)
+        exiting.close()
+
+    def follow(requests: int) -> None:
+        for _ in range(requests):
+            connection, _ = following.accept()
+            with connection, connection.makefile("rb") as lines:
+                received.append(json.loads(lines.readline())["op"])
+                connection.sendall(encode({"value": {"answered_by": "following"}}))
+
+    threads = [
+        threading.Thread(target=exit_before_accepting),
+        threading.Thread(target=follow, args=(2 if op == "read" else 0,)),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        if op == "read":
+            assert client.record_get("key") == {"answered_by": "following"}
+            assert received == ["ping", "record_get"]
+        else:
+            with pytest.raises(Refused) as unanswered:
+                client.record_put("key", {"value": 1})
+            assert unanswered.value.refusals[0].code == "host_unanswered"
+            assert received == []
+    finally:
+        for thread in threads:
+            thread.join(HANG_SECONDS)
+        following.close()
+        client.address.unlink(missing_ok=True)
+
+
+def test_a_request_a_stopping_host_refused_is_sent_once_more_to_the_host_after_it(tmp_path):
+    """Caught: a write refused because the Host was stopping, which committed nothing, failing when the Host that
+    follows would take it."""
+    import socket
+
+    from feedbax.contracts.refusal import RuntimeStopping
+    from feedbax.host.errors import refused_reply
+    from feedbax.host.io import encode
+
+    client = HostClient(tmp_path / "host", interpreter=None)
+    stopping = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stopping.bind(str(client.address))
+    stopping.listen()
+    following = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    following_address = client.address.with_suffix(".following")
+    following.bind(str(following_address))
+    following.listen()
+    received: list[tuple[str, str]] = []
+
+    def serve(server: socket.socket, name: str, replies) -> None:
+        server.settimeout(HANG_SECONDS)
+        for reply in replies:
+            connection, _ = server.accept()
+            with connection, connection.makefile("rb") as lines:
+                received.append((name, json.loads(lines.readline())["op"]))
+                connection.sendall(encode(reply))
+
+    def stop() -> None:
+        serve(stopping, "stopping", [
+            refused_reply(Refused(RuntimeStopping())), {"value": {"pid": 1, "stopping": True}},
+        ])
+        following_address.rename(client.address)
+        stopping.close()
+
+    threads = [
+        threading.Thread(target=stop, daemon=True),
+        threading.Thread(
+            target=serve, args=(following, "following", [{"value": {"pid": 2}}, {"value": None}]), daemon=True,
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        client.record_put("key", {"value": 1})
+        assert received == [
+            ("stopping", "record_put"), ("stopping", "ping"), ("following", "ping"), ("following", "record_put"),
+        ]
+    finally:
+        stopping.close()
+        following.close()
+        for thread in threads:
+            thread.join(HANG_SECONDS)
+        client.address.unlink(missing_ok=True)
 
 
 def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch):

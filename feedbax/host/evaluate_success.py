@@ -5,7 +5,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     HeldTrainSubject,
     EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
-    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, success_content_ref,
+    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, last_checkpoint, states_made, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
@@ -16,7 +16,7 @@ from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
@@ -31,8 +31,9 @@ from feedbax.persistence.evidence import read_execution_evidence, verify_executi
 def publish_evaluate_success(
     *, attempt: str, request_id: str, project: str, payload: dict, receipt: dict, binding: dict,
     target: AttemptTarget = LOCAL_TARGET,
-    execution_evidence: ContentObjectRef | None = None,
-) -> ContentObjectRef:
+    execution_evidence: ContentObjectRef | None = None, predecessor: ContentObjectRef | None = None,
+) -> PublishedSuccess:
+    """``predecessor`` is as `SuccessView.publish_bound` takes it."""
     launch = BoundEvaluationJobInput.model_validate(payload)
     if (launch.project_id, launch.request_id) != (project, request_id):
         raise ValueError("Evaluate launch differs from the accepted attempt")
@@ -40,14 +41,15 @@ def publish_evaluate_success(
     with store._exclusive_lock():
         return _publish(
             store, launch, JobReceipt.model_validate(receipt), attempt=attempt, request_id=request_id, binding=binding,
-            target=target, execution_evidence=execution_evidence,
+            target=target, execution_evidence=execution_evidence, predecessor=predecessor,
         )
 
 
 def _publish(
     store: ImmutableArtifactBlobProvider, launch: BoundEvaluationJobInput, worker_receipt: JobReceipt, *, attempt: str,
     request_id: str, binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
-) -> ContentObjectRef:
+    predecessor: ContentObjectRef | None,
+) -> PublishedSuccess:
     """Commit the attempt's receipt, or return the one already committed; the caller holds the Store lock."""
     root = launch.manifest_root
     view = SuccessView(store)
@@ -75,12 +77,12 @@ def _publish(
         saved = existing.receipt
         if (
             saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
-            or saved.products != {"states": products}
+            or not states_made(saved, {"states": products}, view.held_receipt)
         ):
             raise ValueError("Published Evaluate attempt differs from its accepted result")
         verify_execution_replay(saved, execution_evidence)
         view.ensure_published_run_ref(existing.ref, existing.receipt)
-        return existing.ref
+        return existing
     if execution_evidence is None:
         raise ValueError("Managed Evaluate success lacks its execution evidence")
     trace = read_execution_evidence(store, execution_evidence).trace
@@ -95,20 +97,20 @@ def _publish(
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence,
-        ).ref
+            execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
+        )
 
     if is_synthesized_model_product(subject):
-        from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
+        from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 
-        source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
+        source = SynthesizedSubjectBinding.model_validate(binding["synthesized"])
         require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence,
-        ).ref
+            execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
+        )
 
     closure = None
     terminal_receipt = None
@@ -120,23 +122,20 @@ def _publish(
     if "terminal" in binding:
         chosen = exact_evaluation_subject(subject, binding, store=store)
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
-        if launch.canonical_request.terminal not in (None, pin):
-            raise ValueError("Evaluate Store subject differs from its exact admitted pin")
         train, _ = read_terminal_train_subject(store, pin, chosen.request_id)
         ranked_candidates = tuple(
             BestCandidateEvidence(receipt=TerminalTrainSubject.model_validate(claim["terminal"]).receipt)
             for claim in binding.get("best_rank", {}).get("candidates", ())
         )
-        assert train.continuation is not None
+        last = last_checkpoint(train)
+        assert last is not None
         producer = train.request
         terminal_receipt = pin.receipt
-        terminal_checkpoint = train.continuation.provenance
-        coordinates = (train.continuation.clock.completed_updates,)
+        terminal_checkpoint = last.occurrence.provenance
+        coordinates = (last.update,)
         trees.append(success_content_ref(pin.model.content))
     elif "held" in binding:
         pin = HeldTrainSubject.model_validate(binding["held"])
-        if launch.canonical_request.held not in (None, pin):
-            raise ValueError("Evaluate held subject differs from its exact admitted pin")
         producer = pin.producer
         closure = pin.closure
         held = tuple(source.pointer.completed_updates for source in pin.checkpoints)
@@ -197,8 +196,8 @@ def _publish(
     return view.publish_bound(
         request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
-        execution_evidence=execution_evidence,
-    ).ref
+        execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
+    )
 
 
 def _trial_count(store: ImmutableArtifactBlobProvider, manifest) -> int:

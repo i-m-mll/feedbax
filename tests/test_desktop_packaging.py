@@ -52,6 +52,7 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
     agent_plist = plistlib.loads((contents / agent).read_bytes())
     assert agent_plist["Label"] == f"{bundle}.background-activity"
     assert agent_plist["RunAtLoad"] and agent_plist["KeepAlive"] == {"SuccessfulExit": False}
+    assert agent_plist["ProcessType"] == "Interactive"
     assert (tmp_path / seal.APP_NAME / agent_plist["BundleProgram"]) == program
 
     info_path = helper / "Contents" / "Info.plist"
@@ -561,3 +562,15 @@ def test_a_component_whose_inputs_move_during_the_build_is_built_again(staged_bu
 
 def seal_module():
     return importlib.import_module("seal")
+
+
+def test_staging_the_numerical_wheels_removes_those_of_other_locks(desktop_package, tmp_path):
+    cache = tmp_path / "wheels"
+    current = cache / desktop_package.sha256(desktop_package.ROOT / "uv.lock")
+    for entry in (current, cache / "earlier-lock"):
+        entry.mkdir(parents=True)
+        (entry / "manifest.json").write_text("{}")
+    staging = cache / ".stage-concurrent"
+    staging.mkdir()
+    assert desktop_package.stage_numerical_wheels(cache) == current / "manifest.json"
+    assert sorted(entry.name for entry in cache.iterdir()) == [".stage-concurrent", current.name]

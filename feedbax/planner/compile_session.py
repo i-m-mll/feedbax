@@ -9,14 +9,18 @@ One thread compiles a session's steps, one top-level step at a time under the se
 it needs in one state and waits for them and the steps they read, and for no other; with nothing waiting, the thread
 compiles the remaining steps of the latest state in the compiler's order until the session is cancelled, starting each
 only while the process answers no request (`answering`): a step nothing waits for would otherwise slow every request
-for its whole length. Closing the session stops the thread between steps and waits for it to end. After each top-level
-step the thread publishes the state's plan compiled so far, and tells its listener which steps that step completed.
+for its whole length. A session that only an `unasked` read has asked compiles no more than that read asks for, so that
+read goes a step at a time and waits (`wait_for_quiet`) for whatever else the process makes; the first other request
+makes the session one that goes on alone. Closing the session stops the thread between steps and waits for it to end.
+After each top-level step the thread publishes the state's plan compiled so far, and tells its listener which steps that
+step completed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from itertools import count
@@ -24,7 +28,8 @@ import logging
 from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
-from feedbax.planner.collection import collect_less_often
+from feedbax.keeping import noted, underway, wait_until_quiet
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.project_plan import (
     ProjectDiagnostic, ProjectPlan, RunKey, SelectedRunDefinition, _Compiler, _PlanWork,
 )
@@ -95,9 +100,36 @@ class _Requests:
         self.lock = Lock()
         self.count = 0
         self.held: WeakSet[CompileSession] = WeakSet()
+        self.compiling: set[CompileSession] = set()
+        """The sessions compiling, or waiting to compile, what a window or a command asked for or will show."""
 
 
 _requests = _Requests()
+_unasked: ContextVar[bool] = ContextVar("unasked", default=False)
+
+
+@contextmanager
+def unasked() -> Iterator[None]:
+    """What this thread reads in the block, nobody has asked for."""
+    token = _unasked.set(True)
+    try:
+        yield
+    finally:
+        _unasked.reset(token)
+
+
+def is_unasked() -> bool:
+    return _unasked.get()
+
+
+def wait_for_quiet(ended: Callable[[], bool]) -> None:
+    """Wait until the process makes nothing that anyone asked for or a window will show, or ``ended`` holds, which is
+    asked again after each `feedbax.keeping.noted`."""
+    def quiet() -> bool:
+        with _requests.lock:
+            return not _requests.compiling
+
+    wait_until_quiet(lambda: ended() or quiet())
 
 
 @contextmanager
@@ -111,7 +143,8 @@ def answering() -> Iterator[None]:
     with _requests.lock:
         _requests.count += 1
     try:
-        yield
+        with underway():
+            yield
     finally:
         with _requests.lock:
             _requests.count -= 1
@@ -259,6 +292,26 @@ class CompileSession:
             self._changed.notify_all()
         return state
 
+    def ask(self) -> None:
+        """Go on from now on to compile every step of the latest state, as a session not `unasked` does."""
+        if self._background:
+            return
+        with self._changed:
+            if self._closed:
+                return
+            self._background = True
+            if self._running:
+                self._note_compiling(True)
+                self._changed.notify_all()
+            elif self._head is not None:
+                self._run()
+
+    def _note_compiling(self, compiling: bool) -> None:
+        with _requests.lock:
+            (_requests.compiling.add if compiling else _requests.compiling.discard)(self)
+        if not compiling:
+            noted()
+
     def advance(
         self, base: CompileState, make: Callable[[_Compiler], _Compiler], told: AdvancedListener | None = None,
     ) -> CompileState:
@@ -328,7 +381,14 @@ class CompileSession:
         """Start the thread if it is not running. Called holding ``_changed``."""
         if not self._running and not self._closed:
             self._running = True
-            self._thread = Thread(target=self._compile, name="compile-session", daemon=True)
+            if self._background:
+                self._note_compiling(True)
+            from_nothing = any(
+                state.compiler is None for state in (*self._waiting, self._head) if state is not None
+            )
+            self._thread = Thread(
+                target=self._compile, args=(from_nothing,), name="compile-session", daemon=True,
+            )
             self._thread.start()
 
     def _next(self) -> StepAt | Held | None:
@@ -355,12 +415,14 @@ class CompileSession:
         self._stepping = head
         return at
 
-    def _compile(self) -> None:
-        with collect_less_often():
+    def _compile(self, from_nothing: bool) -> None:
+        """Compile until nothing is left. ``from_nothing`` is whether a state to compile was opened, not advanced."""
+        with collecting_for_compile(from_nothing=from_nothing):
             while True:
                 with self._changed:
                     if self._closed:
                         self._running = False
+                        self._note_compiling(False)
                         return
                     opening = next((state for state in self._waiting if state.compiler is None), None)
                     if opening is None and self._background and (head := self._head) is not None and (
@@ -374,6 +436,7 @@ class CompileSession:
                         continue
                     elif at is None:
                         self._running = False
+                        self._note_compiling(False)
                         self._changed.notify_all()
                         return
                     else:

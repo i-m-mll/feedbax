@@ -17,9 +17,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.desktop.__main__ import _register_stop
+from feedbax.desktop.__main__ import Retirement, _register_stop
+from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.transport import ScriptedWindows
-from feedbax.desktop.activity import register_activity
+from feedbax.desktop.activity import BackgroundActivity, register_activity
 from feedbax.host import HostClient
 from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
@@ -34,6 +35,11 @@ from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
 ACTIVITY = "/_desktop/activity"
+
+
+def _service(release: Path, python: Path = Path(sys.executable)) -> ServiceRuntime:
+    """A Service whose runtime is this interpreter, known to the Host by ``release``."""
+    return ServiceRuntime(python, Path("uv"), None, release, None)
 
 
 def _worker_token(host, job: str) -> str:
@@ -56,12 +62,13 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     _project(projects / "reach", batches=160)
     _project(projects / "long", batches=3000)
     release = Path(sys.executable).resolve().parent.parent
-    app = create_app(projects_dir=projects, desktop_release=release)
+    app = create_app(projects_dir=projects)
     transport, control, browser = desktop_clients(app)
-    register_activity(app, "fixture")
+    activity = BackgroundActivity(HostClient(host.root, interpreter=None))
+    register_activity(app, "fixture", HostClient(host.root, interpreter=None), activity)
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server, ScriptedWindows())
+    _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(host.root, interpreter=None), _service(release)))
     origin = {"Origin": transport.endpoint.origin}
     initial_host = host.ping()["pid"]
     foreign_hold = tmp_path / "foreign-release"
@@ -96,11 +103,21 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
             assert "x-feedbax-project" not in granted.headers
             assert granted.headers["x-feedbax-activity"] == "1"
 
-    with TestClient(app):
+    def count(expected: int) -> None:
+        wait_until(lambda: control.get(ACTIVITY).json()["count"] == expected)
+
+    def notice(after: dict) -> dict:
+        """The reply that gives the first notice after ``after``."""
+        def noticed():
+            reply = control.get(ACTIVITY, params={"after": json.dumps(after)}).json()
+            return reply if reply["terminal"] is not None else None
+        return wait_until(noticed)
+
+    with closing(activity), TestClient(app):
         wrong_release = control.get(ACTIVITY, headers={"X-Feedbax-Release": "other"})
         assert wrong_release.status_code == 409
-        assert control.get(ACTIVITY).json()["count"] == 0
-        initial_cursor = control.get(ACTIVITY).json()["cursor"]
+        initial_cursor = wait_until(lambda: control.get(ACTIVITY).json()["cursor"])
+        count(0)
         assert control.post("/_desktop/ticket", json={"activity": True, "project_id": "reach"}).status_code == 422
         exchange(browser, {"project_id": "reach"})
         denied = browser.get(ACTIVITY, headers=origin)
@@ -113,11 +130,11 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         admit(host, "gate", gate)
         wait_until(lambda: job_row(host, gate.id, "running"))
         completed = launch(browser, "reach")
-        assert control.get(ACTIVITY).json()["count"] == 1
+        count(1)
         browser.close()
         hold.touch()
         wait_until(lambda: job_row(host, completed, "running"))
-        assert control.get(ACTIVITY).json()["count"] == 1
+        count(1)
 
         requested = control.post(f"{ACTIVITY}/open").json()
         assert requested["pid"] is None
@@ -137,11 +154,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         assert any(job["job_id"] == completed for job in jobs)
         finished = wait_until(lambda: job_row(host, completed, "succeeded"))
         assert finished["progress"]["completed"] == 160
-        terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
-        while terminal["terminal"] is None:
-            assert terminal["cursor"]["position"] > initial_cursor["position"]
-            initial_cursor = terminal["cursor"]
-            terminal = control.get(ACTIVITY, params={"after": json.dumps(initial_cursor)}).json()
+        terminal = notice(initial_cursor)
         assert terminal["count"] == 0
         assert terminal["terminal"] == {
             "id": completed, "project": finished["project"], "name": "Train", "status": "succeeded",
@@ -151,11 +164,12 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
         stopping = launch(reopened, "long")
         wait_until(lambda: job_row(host, stopping, "running"))
+        count(1)
         reply = control.post(f"{ACTIVITY}/stop", json={"mode": "checkpoint"})
         assert reply.status_code == 200 and reply.json()[0]["error"] is None, reply.text
         stopped = wait_until(lambda: job_row(host, stopping, "stopped"))
         assert stopped["checkpoint"]
-        assert control.get(ACTIVITY).json()["count"] == 0
+        count(0)
 
         def admit_probe(name, source):
             job = replace(
@@ -167,22 +181,20 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
         probe = admit_probe("stubborn", HELD_UNTIL_STOPPED)
         wait_until(lambda: job_row(host, probe.id, "running"))
+        count(1)
         assert control.post(f"{ACTIVITY}/stop", json={"mode": "force"}).status_code == 200
         wait_until(lambda: job_row(host, probe.id)["outcome"])
         assert job_row(host, probe.id)["stop_mode"] == "force"
 
         failed_probe = admit_probe("failed", "raise RuntimeError('failed')")
         wait_until(lambda: job_row(host, failed_probe.id, "failed"))
-        observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
-        while observed["terminal"] is None:
-            assert observed["cursor"]["position"] > terminal["cursor"]["position"]
-            terminal = observed
-            observed = control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()
+        observed = notice(terminal["cursor"])
         assert observed["terminal"]["id"] == failed_probe.id
         assert observed["terminal"]["status"] == "failed"
 
         stubborn = admit_probe("quit-escalation", HELD_UNTIL_STOPPED)
         wait_until(lambda: job_row(host, stubborn.id, "running"))
+        count(1)
         with ThreadPoolExecutor(max_workers=1) as executor:
             quitting = executor.submit(control.post, "/_desktop/stop", json={"disposition": "checkpoint"})
             wait_until(lambda: job_row(host, stubborn.id, "stopping"))
@@ -202,9 +214,10 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
     app = create_app(projects_dir=tmp_path / "projects")
     transport, control, _ = desktop_clients(app)
-    register_activity(app, "fixture")
+    activity = BackgroundActivity(HostClient(root, interpreter=None))
+    register_activity(app, "fixture", HostClient(root, interpreter=None), activity)
     control.headers["X-Feedbax-Release"] = "fixture"
-    with TestClient(app):
+    with closing(activity), TestClient(app):
         assert control.get(ACTIVITY).json() == {
             "after": None, "cursor": None, "count": 0, "terminal": None, "window": None,
         }
@@ -328,7 +341,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     projects = tmp_path / "projects"
     _project(projects / "reach", batches=1000)
     folders = ProjectFolderService(projects, application_registries())
-    app = create_app(projects_dir=projects, desktop_release=release)
+    app = create_app(projects_dir=projects)
     host = HostClient(root, interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     plan = folders.read_plan("reach", revision=None)
@@ -352,7 +365,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events(None)["cursor"]
-            result = asyncio.run(app.state.desktop_jobs.stop("interrupt", timeout_seconds=8))
+            result = asyncio.run(Retirement(jobs.host, _service(release)).stop("interrupt"))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
@@ -388,7 +401,6 @@ import asyncio
 import signal
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from feedbax.desktop.__main__ import _serve_until_stopped
 from feedbax.desktop.transport import ScriptedWindows
 
@@ -416,7 +428,7 @@ class Server:
         assert released.exists()
 
 class Runtime:
-    async def stop(self, disposition, *, timeout_seconds):
+    async def stop(self, disposition):
         assert disposition == "interrupt"
         released.touch()
         return {"status": "ready_to_stop"}
@@ -424,8 +436,7 @@ class Runtime:
 async def run():
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    app = SimpleNamespace(state=SimpleNamespace(desktop_jobs=Runtime()))
-    await _serve_until_stopped(Server(), app, [], stop, windows=ScriptedWindows())
+    await _serve_until_stopped(Server(), Runtime(), [], stop, windows=ScriptedWindows())
 
 asyncio.run(run())
 """, str(marker), str(completed)]) as process:
@@ -440,36 +451,36 @@ asyncio.run(run())
 
 def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_its_root(tmp_path, monkeypatch):
     """`retire-host defer` ends an idle Host that owns the release's runtime. The Host releases `host.lock` after it
-    has closed its address; the release is held open here until the retiring client has asked in that interval."""
+    has closed its address; the release is held open here until the retiring client has read the root as held."""
     import fcntl
     import threading
-    from feedbax.desktop.__main__ import _retire_host
+    from feedbax import process_state
     from feedbax.host import daemon
     from tests.support.inline_host import inline_host_at
 
     runtime = Path(os.path.realpath(sys.executable))
     release = runtime.parent.parent
     monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
-    asked_while_held = threading.Event()
-    retire, init = HostClient.retire_runtime, daemon.Host.__init__
+    read_while_held = threading.Event()
+    probe, init = process_state.held, daemon.Host.__init__
 
-    def observed_retire(self, *args):
-        result = retire(self, *args)
-        if result["status"] == "unanswered":
-            asked_while_held.set()
-        return result
+    def observed_held(lock: Path) -> bool:
+        if probe(lock):
+            read_while_held.set()
+            return True
+        return False
 
     def held_release(self, *args, **kwargs):
         init(self, *args, **kwargs)
         release_root = self.lock.close
 
         def close():
-            asked_while_held.wait(HANG_SECONDS)
+            read_while_held.wait(HANG_SECONDS)
             release_root()
 
         self.lock.close = close
 
-    monkeypatch.setattr(HostClient, "retire_runtime", observed_retire)
+    monkeypatch.setattr(process_state, "held", observed_held)
     monkeypatch.setattr(daemon.Host, "__init__", held_release)
 
     def held(lock: Path) -> bool:
@@ -481,8 +492,7 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
         return False
 
     with inline_host_at(tmp_path / "host") as client:
-        result = _retire_host(
-            SimpleNamespace(resource=lambda name: runtime, contents=release), SimpleNamespace(host=client.root), "defer", 30,
-        )
+        result = Retirement(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer")
         assert result == {"status": "ready_to_stop", "disposition": "defer"}
+        assert read_while_held.is_set()
         assert not held(client.root / "host.lock")

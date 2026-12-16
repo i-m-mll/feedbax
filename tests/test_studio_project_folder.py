@@ -48,7 +48,8 @@ from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.jobs import JobService
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until, opened_at
@@ -1188,8 +1189,8 @@ def test_list_projects_reads_authored_folders_without_opening_or_creating_them(t
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     listed, unreadable = response.json()["projects"]
-    assert {key: unreadable[key] for key in ("folder", "place", "unreadable")} == {
-        "folder": str(invalid.resolve()), "place": "home", "unreadable": True,
+    assert {key: unreadable[key] for key in ("folder", "unreadable")} == {
+        "folder": str(invalid.resolve()), "unreadable": True,
     }
     assert listed["name"] == "current-project-name"
     assert listed["folder"] == str(folder.resolve())
@@ -1729,6 +1730,29 @@ def test_a_folder_that_stops_parsing_has_its_window_read_it_again(study):
     assert [frame.event for frame in frames if frame.id is not None and frame.event != "heartbeat"] == [
         "project_read_again", "project_read_again",
     ]
+    assert _read(client)["revision"] == load_text_project(root).revision
+
+
+@pytest.mark.real_process("The operating system must really say that the project folder left its path.")
+def test_a_folder_that_leaves_its_path_has_its_window_read_it_again(study):
+    """Caught: a window that goes on showing a project whose folder was moved away, or does not recover when the folder
+    comes back: the operating system names the folder alone, and none of its files."""
+    root, client = study
+    project = _read(client)["project_id"]
+    after = opened_at(client.app)
+
+    def told(count):
+        asyncio.run(frames_until(
+            client.app, f"{after}&folder={project}",
+            lambda frames: [frame.event for frame in frames].count("project_read_again") == count,
+        ))
+
+    away = root.with_name("moved-away")
+    root.rename(away)
+    told(1)
+    assert client.get(_URL).status_code == 422
+    away.rename(root)
+    told(2)
     assert _read(client)["revision"] == load_text_project(root).revision
 
 

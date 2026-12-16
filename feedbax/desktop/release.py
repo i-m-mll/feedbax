@@ -18,7 +18,8 @@ from feedbax.home import (
 from feedbax.host.io import socket_path
 
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
-SERVICE_PROTOCOL = 1
+SERVICE_PROTOCOL = 2
+"""2 since the Service's `/stop` and the launcher's `service stop` stream lines while they wait (lane E4d)."""
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
 FIXTURE_BUNDLE_PREFIX = f"{PRODUCTION_BUNDLE_ID}.fixture."
 
@@ -124,7 +125,7 @@ class AppPaths:
     workspace: Path
 
     @classmethod
-    def resolve(cls, *, instance_root: Path | None = None) -> AppPaths:
+    def resolve(cls, *, instance_root: Path | None) -> AppPaths:
         home = Path.home()
         if instance_root is not None:
             if not instance_root.is_absolute():
@@ -172,8 +173,23 @@ class AppPaths:
         return self.cache / "last-seen"
 
     @property
+    def last_use(self) -> Path:
+        """The Service's record of when each project was last used."""
+        return self.cache / "last-use.json"
+
+    @property
     def host(self) -> Path:
         return self.state / "host"
+
+    @property
+    def runpod(self) -> Path:
+        """The RunPod venue's state: its provider records and its sessions' controller."""
+        return self.state / "jobs" / "runpod"
+
+    @property
+    def runpod_controller(self) -> Path:
+        """Where the RunPod venue's session driver records its sessions."""
+        return self.runpod / "controller"
 
     def configure_studio(self) -> None:
         """Bind the existing Studio authorities before loading its Python modules."""
@@ -219,7 +235,7 @@ def addressed_home(home: Path | None) -> AddressedHome:
     if home is None and (named := os.environ.get(HOME_VARIABLE)):
         home = Path(named)
     if home is None:
-        return AddressedHome(AppPaths.resolve(), installed=True)
+        return AddressedHome(AppPaths.resolve(instance_root=None), installed=True)
     return AddressedHome(AppPaths.resolve(instance_root=home.expanduser().resolve()), installed=False)
 
 

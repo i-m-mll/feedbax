@@ -50,7 +50,7 @@ def restart(paths, host, project, attempt):
         for job in host.jobs_snapshot(start_host=False)["jobs"]
     ), "The test Host must be idle before restart"
     old_pid = host.ping()["pid"]
-    # The launcher owns this isolated home. Signal only the Host returned by its socket.
+    # The test's Service owns this isolated home. Signal only the Host returned by its socket.
     os.kill(old_pid, signal.SIGKILL)
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
@@ -153,7 +153,7 @@ def main():
     root = Path(home).resolve(strict=True)
     paths = AppPaths.resolve(instance_root=root)
     paths.configure_studio()
-    host = HostClient(paths.host, interpreter=None)
+    host = HostClient(paths.host, interpreter=Path(sys.executable))
     record = ACTIONS[action].command(paths, host, project, attempt, *args)
     print(json.dumps(record, allow_nan=False))
 

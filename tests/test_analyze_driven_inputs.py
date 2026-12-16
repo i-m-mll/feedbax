@@ -9,7 +9,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import BoundMember
 from feedbax.contracts.model_input import encode_document_input
 from feedbax.contracts.project import Project
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset

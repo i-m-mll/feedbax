@@ -128,25 +128,6 @@ export type AddValidationTrial = {
   "index"?: number | null;
 };
 
-export type AdditiveGraphChannelAdapterSpec = {
-  "label": string;
-  "input_key": string;
-  "target": AdditiveGraphChannelTargetSpec;
-  "adapter_node"?: string | null;
-  "payload_shape"?: Array<number> | null;
-  "payload_dtype"?: string | null;
-  "provenance_role"?: string | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type AdditiveGraphChannelTargetSpec = {
-  "kind": "edge" | "input";
-  "target_node": string;
-  "target_port": string;
-  "source_node"?: string | null;
-  "source_port"?: string | null;
-};
-
 export type AddressNamesNothing = {
   "code": "address_names_nothing";
   "at"?: Place;
@@ -159,6 +140,11 @@ export type AdmissionChanged = {
   "detail": string;
 };
 
+export type AdmissionLost = {
+  "code": "admission_lost";
+  "at"?: Place;
+};
+
 export type AdmissionRejected = {
   "code": "admission_rejected";
   "at"?: Place;
@@ -168,6 +154,11 @@ export type AdmissionRejected = {
 
 export type AdmittedByEarlierRelease = {
   "code": "admitted_by_earlier_release";
+  "at"?: Place;
+};
+
+export type AdmittedElsewhere = {
+  "code": "admitted_elsewhere";
   "at"?: Place;
 };
 
@@ -319,13 +310,14 @@ export type AxisValueRuns = {
 export type BackendExited = {
   "code": "backend_exited";
   "at"?: Place;
-  "status"?: number | null;
-  "log"?: string | null;
+  "status": number;
+  "log": string;
 };
 
 export type BackendFailed = {
   "code": "backend_failed";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type BackendUnavailable = {
@@ -367,16 +359,6 @@ export type BandStyle = {
   "line_width"?: number | null;
   "showlegend"?: boolean | null;
   "band_alpha"?: number;
-};
-
-export type BarnacleSpec = {
-  "id": string;
-  "kind": "probe" | "intervention";
-  "timing": "input" | "output";
-  "label": string;
-  "read_paths"?: Array<string>;
-  "write_paths"?: Array<string>;
-  "transform"?: string;
 };
 
 export type BarrierCheckpoint = {
@@ -472,6 +454,12 @@ export type ChangeModelAttachment = {
   "op": "change";
   "attachment": StoredDelayAttachment | StoredHoldAttachment | StoredInterventionAttachment | StoredProbeAttachment;
   "after"?: string | null;
+};
+
+export type CheckoutRemoved = {
+  "code": "checkout_removed";
+  "at"?: Place;
+  "path": string;
 };
 
 export type CheckpointBatches = {
@@ -592,8 +580,6 @@ export type ComponentDefinition = {
   "identity"?: ComponentIdentity | null;
   "owner"?: string | null;
   "revision"?: number;
-  "supported_revisions"?: Array<number>;
-  "migrations"?: Array<ComponentMigrationInfo>;
   "trainable_by_default"?: boolean;
   "reset_outputs"?: Array<string>;
   "representation"?: RepresentationSpec | null;
@@ -635,17 +621,6 @@ export type ComponentListResponse = {
   "schema_id"?: "feedbax.spec.studio.api_transport";
   "schema_version"?: "feedbax.spec.studio.api_transport.v3";
   "data": ComponentListPayload;
-};
-
-export type ComponentMigrationInfo = {
-  "migration_id": string;
-  "owner": string;
-  "source_type": string;
-  "target_type": string;
-  "source_revision"?: number | null;
-  "target_revision"?: number | null;
-  "source_token"?: string | null;
-  "description"?: string;
 };
 
 export type ComponentMissing = {
@@ -1055,11 +1030,9 @@ export type EvaluateModelRequest = {
 export type EvaluateModelState = {
   "revision": Sha256;
   "editable": boolean;
-  "effective": Array<AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment>;
   "resolved_model"?: StoredModelDocument | null;
   "source"?: StudioEvaluateValueSource | null;
   "field_sources"?: Record<string, StudioEvaluateValueSource>;
-  "changed_from"?: string | null;
   "problems"?: Array<Refusal>;
   "ungroup"?: Array<ModelUngroupEligibility>;
 };
@@ -1263,7 +1236,6 @@ export type FigureElement = {
 
 export type FigureLayoutMeta = {
   "panels": Record<string, FigurePanelMeta>;
-  "runs": Record<string, Array<FigureRun>>;
 };
 
 export type FigureMarginParams = {
@@ -1289,11 +1261,6 @@ export type FigureProduct = {
   "frames"?: Array<Record<string, JsonValue>> | null;
 };
 
-export type FigureRun = {
-  "job_id": string;
-  "request_id": string;
-};
-
 export type FigureTemplateRef = {
   "template": string;
   "settings"?: Record<string, JsonValue>;
@@ -1316,23 +1283,6 @@ export type FileRevisionUnavailable = {
   "code": "file_revision_unavailable";
   "at"?: Place;
   "addresses": Array<ReplayFileAddress | ReplayDeclarationAddress>;
-};
-
-export type FolderBusy = {
-  "code": "folder_busy";
-  "at"?: Place;
-  "detail": string;
-};
-
-export type FolderNotListed = {
-  "code": "folder_not_listed";
-  "at"?: Place;
-};
-
-export type FolderRefused = {
-  "code": "folder_refused";
-  "at"?: Place;
-  "detail": string;
 };
 
 export type FollowedReference = {
@@ -1398,17 +1348,13 @@ export type GraphSpec = {
   "step_seconds"?: number | null;
   "nodes"?: Record<string, ComponentSpec>;
   "wires"?: Array<WireSpec>;
-  "additive_channel_adapters"?: Array<AdditiveGraphChannelAdapterSpec>;
   "input_ports"?: Array<string>;
   "output_ports"?: Array<string>;
   "input_bindings"?: Record<string, [string, string]>;
   "output_bindings"?: Record<string, [string, string]>;
   "subgraphs"?: Record<string, GraphSpec | AcausalGraphSpec> | null;
   "derived_dimensions"?: Array<DerivedDimensionRuleSpec>;
-  "barnacles"?: Record<string, Array<BarnacleSpec>> | null;
   "user_ports"?: Record<string, UserPortSpec> | null;
-  "taps"?: Array<TapSpec> | null;
-  "retained_observables"?: Array<RetainedObservableSpec> | null;
   "parameter_constraints"?: Array<ParameterConstraintSpec>;
   "metadata"?: GraphMetadata | null;
 };
@@ -1418,7 +1364,6 @@ export type GraphUIState = {
   "node_states"?: Record<string, NodeUIState>;
   "edge_states"?: Record<string, EdgeUIState> | null;
   "subgraph_states"?: Record<string, GraphUIState> | null;
-  "tap_states"?: Record<string, TapUIState> | null;
   "assembly_view"?: AssemblyViewUIState | null;
 };
 
@@ -1484,17 +1429,13 @@ export type HostClientClosed = {
 export type HostDidNotStart = {
   "code": "host_did_not_start";
   "at"?: Place;
-};
-
-export type HostDidNotStop = {
-  "code": "host_did_not_stop";
-  "at"?: Place;
-  "seconds": number;
+  "log"?: string | null;
 };
 
 export type HostDisconnected = {
   "code": "host_disconnected";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type HostRuntime = {
@@ -1515,6 +1456,7 @@ export type HostSourceDiffers = {
 export type HostUnanswered = {
   "code": "host_unanswered";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type ImportedModelProvenance = {
@@ -1722,7 +1664,7 @@ export type JobReceipt = {
   "manifest_sha256": string;
 };
 
-export type JobStatus = "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt" | "removed";
+export type JobStatus = "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt" | "removed" | "not_known";
 
 export type JointDampingMode = {
   "coefficients": Record<string, number>;
@@ -1739,8 +1681,9 @@ export type KeepOpen = {
 };
 
 export type KeptOutput = {
-  "run": string;
+  "at": Place;
   "output": string;
+  "label"?: string | null;
   "size": number;
 };
 
@@ -1857,6 +1800,11 @@ export type LockStale = {
   "at"?: Place;
 };
 
+export type LongReason = {
+  "cause": "train" | "last_run" | "other_run" | "failed" | "interrupted";
+  "seconds"?: number | null;
+};
+
 export type MachineApprovalUnavailable = {
   "code": "machine_approval_unavailable";
   "at"?: Place;
@@ -1895,6 +1843,12 @@ export type MatrixCompositionDelta = {
   "acknowledges_ancestor_paths"?: Array<string>;
   "schema_id"?: string | null;
   "schema_version"?: string | null;
+};
+
+export type MeanClockUnmatched = {
+  "code": "mean_clock_unmatched";
+  "at"?: Place;
+  "trial": string;
 };
 
 export type Member = "variable" | "epoch" | "signal";
@@ -2384,6 +2338,12 @@ export type NoAttemptToResume = {
   "run": ModelProductKey;
 };
 
+export type NoFailedOpening = {
+  "code": "no_failed_opening";
+  "at"?: Place;
+  "run": ModelProductKey;
+};
+
 export type NoFeedbax = {
   "code": "no_feedbax";
   "at"?: Place;
@@ -2440,7 +2400,6 @@ export type NotAnOperation = {
 export type NotReproducible = {
   "code": "not_reproducible";
   "at"?: Place;
-  "operation": string;
   "output": string;
 };
 
@@ -2561,6 +2520,13 @@ export type OutcomeUnknown = {
 export type OutputBoundaryEnd = {
   "owner": "outputs";
   "port": string;
+};
+
+export type OutputFormDifference = {
+  "kind"?: "output_form";
+  "role": string;
+  "before": string;
+  "after": string;
 };
 
 export type OutputNotKept = {
@@ -2951,7 +2917,7 @@ export type Reduction = "mean" | "sum" | "last" | "max";
 
 export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
-export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NothingToRecompute | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | ObjectInTrash | StoreRefused | StudioNotRunning | ServiceFailed | LockStale | SyncFailed | NoFeedbax | FeedbaxDiffers | RunningServiceDiffers | ProjectFolderGone | BackendFailed | BackendExited | ServiceStopping | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | ProjectMissing | ProjectFolderReplaced | AuthoredFileMissing | AuthoredFileExists | JobMissing | FolderBusy | FolderRefused | FolderNotListed | JobActivityStopped | ProviderNotAnswering | SessionRefused | MachineQuoteUnapproved | MachineApprovalUnavailable | ReplayStartAfterBoundary | PlanHasNoStep | PlanHasNoRun | ComponentMissing | HelpNotEditable | HelpEditRefused | ReplayRefused | AttemptNotOfRow | CheckpointUnavailable | DatasetFieldMissing | ProducerEndedWithout | NoSpace | BackendUnavailable | WindowMustReconnect | DesktopUnauthorised | NoScriptedWindows | TicketNeedsOneChoice | PreferencesTooLarge | LastSeenTooLarge | ActivityReleaseDiffers | StopModeUnknown | ServiceAlreadyStopping | AdmittedByEarlierRelease | AdmissionChanged | RunAlreadyResumed | AttemptAlreadyRunning | CollectedAttemptUnreadable | StoreUnreadable | CheckpointUnreadable | RetainedAttemptElsewhere | CollectionDiffers | VenueExpired | VenueInitialized | VenueUninitialized | VenueFenceUnreadable | VenueFenced | VenueClosing | VenueNotClosing | VenueBusy | RuntimeStopping | RuntimeOwnedElsewhere | AcceleratorUnavailable | RootHeld | ProtocolVersionDiffers | RunRecordNewer | RunRecordUnconvertible | RunRecordUnconverted | RunRecordDiskFull | MessageTooLarge | HostDidNotStart | HostDisconnected | HostUnanswered | HostClientClosed | OutcomeUnknown | HostDidNotStop | HostSourceDiffers | OutputNotKept | SelectionValueMissing | FileRevisionUnavailable;
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NothingToRecompute | NotATrainRun | NoAttemptToResume | NoFailedOpening | RunHasResult | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | ObjectInTrash | RetiredBeforeConversion | StoreRefused | StudioNotRunning | ServiceFailed | LockStale | SyncFailed | NoFeedbax | FeedbaxDiffers | RunningServiceDiffers | ProjectFolderGone | BackendFailed | BackendExited | ServiceStopping | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | UpdateNotSaved | NoSuchOutput | ProducerChanged | MeanClockUnmatched | OutputUnreadable | CheckoutRemoved | ProjectMissing | ProjectFolderReplaced | AuthoredFileMissing | AuthoredFileExists | JobMissing | JobActivityStopped | ProviderNotAnswering | SessionRefused | AdmissionLost | MachineQuoteUnapproved | MachineApprovalUnavailable | PlanHasNoStep | PlanHasNoRun | ComponentMissing | HelpNotEditable | HelpEditRefused | ReplayRefused | AttemptNotOfRow | CheckpointUnavailable | DatasetFieldMissing | ProducerEndedWithout | NoSpace | BackendUnavailable | WindowMustReconnect | DesktopUnauthorised | NoScriptedWindows | TicketNeedsOneChoice | PreferencesTooLarge | LastSeenTooLarge | ActivityReleaseDiffers | StopModeUnknown | ServiceAlreadyStopping | AdmittedByEarlierRelease | AdmittedElsewhere | AdmissionChanged | RunAlreadyResumed | AttemptAlreadyRunning | CollectedAttemptUnreadable | StoreUnreadable | CheckpointUnreadable | RetainedAttemptElsewhere | CollectionDiffers | VenueExpired | VenueInitialized | VenueUninitialized | VenueFenceUnreadable | VenueFenced | VenueClosing | VenueNotClosing | VenueBusy | RuntimeStopping | RuntimeOwnedElsewhere | AcceleratorUnavailable | RootHeld | ProtocolVersionDiffers | RunRecordNewer | RunRecordUnconvertible | RunRecordUnconverted | RunRecordDiskFull | MessageTooLarge | HostDidNotStart | HostDisconnected | HostUnanswered | HostClientClosed | OutcomeUnknown | HostSourceDiffers | OutputNotKept | SelectionValueMissing | FileRevisionUnavailable;
 
 export type RegisteredComponent = {
   "kind": "definition";
@@ -3143,11 +3109,6 @@ export type ReplayRefused = {
 
 export type ReplaySelection = ReplayTrial | ReplayTrials | ReplayAggregate | ReplayMean;
 
-export type ReplayStartAfterBoundary = {
-  "code": "replay_start_after_boundary";
-  "at"?: Place;
-};
-
 export type ReplayTrial = {
   "kind": "trial";
   "id": string;
@@ -3330,33 +3291,10 @@ export type RetainedAttemptElsewhere = {
   "at"?: Place;
 };
 
-export type RetainedObservableSpec = {
-  "id"?: string;
-  "label"?: string | null;
-  "selector"?: string | null;
-  "target"?: RetainedObservableTargetSpec | null;
-  "retention"?: RetentionPolicySpec;
-  "value_schema"?: ValueSchema | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type RetainedObservableTargetSpec = {
-  "kind": "port" | "edge" | "graph_output" | "recurrent_carry" | "state_path" | "task_data";
-  "selector": string;
-  "node_id"?: string | null;
-  "port"?: string | null;
-  "edge_id"?: string | null;
-  "path"?: string | null;
-  "timing"?: "input" | "output" | "step" | "initial" | "final" | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type RetentionPolicySpec = {
-  "mode"?: "stream" | "window" | "trajectory";
-  "window_size"?: number | null;
-  "order"?: number | null;
-  "reason"?: string | null;
-  "metadata"?: Record<string, JsonValue>;
+export type RetiredBeforeConversion = {
+  "code": "retired_before_conversion";
+  "at"?: Place;
+  "record": string;
 };
 
 export type RetirementOfKept = {
@@ -3433,6 +3371,12 @@ export type RunAlreadyResumed = {
 
 export type RunBase = {
   "run": string;
+};
+
+export type RunHasResult = {
+  "code": "run_has_result";
+  "at"?: Place;
+  "run": ModelProductKey;
 };
 
 export type RunMemory = {
@@ -3565,6 +3509,7 @@ export type RunsUnconfirmed = {
   "code": "runs_unconfirmed";
   "at"?: Place;
   "runs": Array<ModelProductKey>;
+  "reasons": Array<LongReason>;
 };
 
 export type RuntimeOwnedElsewhere = {
@@ -3888,6 +3833,7 @@ export type SetField = {
 export type SetFieldInvalid = {
   "code": "set_field_invalid";
   "at"?: Place;
+  "model": string;
   "detail": string;
 };
 
@@ -4658,6 +4604,8 @@ export type StudioActivityJob = {
   "can_resume"?: boolean;
   "allowed_actions": Array<"checkpoint" | "force" | "resume">;
   "continues"?: string | null;
+  "unpublished"?: boolean;
+  "admitted_over"?: ContentObjectRef | null;
   "progress"?: JobProgress | null;
   "running_since_ms"?: number | null;
   "outcome"?: JobOutcome | null;
@@ -5337,20 +5285,6 @@ export type StudioInputPlace = {
   "role": string;
 };
 
-export type StudioInterventionTransformSpec = {
-  "operation": string;
-  "target_selector"?: StudioSelectorRef | null;
-  "value"?: StudioValueSpec | null;
-  "bounds"?: StudioInterventionValueBounds | null;
-  "parameters"?: Record<string, JsonValue> | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type StudioInterventionValueBounds = {
-  "min"?: JsonValue | null;
-  "max"?: JsonValue | null;
-};
-
 export type StudioJobEvent = {
   "cursor": number;
   "job_id": string;
@@ -5361,11 +5295,6 @@ export type StudioJobEvent = {
   "activity"?: StudioActivityJob | null;
   "unreadable"?: StudioUnreadableJob | null;
   "venue"?: StudioVenueStream | null;
-};
-
-export type StudioJobEventHistory = {
-  "cursor": number;
-  "events": Array<StudioJobEvent>;
 };
 
 export type StudioJobFrame = {
@@ -5619,10 +5548,6 @@ export type StudioObjectiveTermValues = {
   "reduction": Reduction;
 };
 
-export type StudioOpenedFolder = {
-  "location": string;
-};
-
 export type StudioOperationDatasetPage = {
   "field": Name;
   "offset": DimensionSize;
@@ -5805,12 +5730,22 @@ export type StudioPlanStepFailure = {
   "check": number;
 };
 
+export type StudioPlanStepPart = {
+  "variant": string;
+  "step_id": string;
+  "part": number;
+  "since"?: number | null;
+  "rows"?: Array<string> | null;
+  "same_edges"?: Array<string>;
+};
+
 export type StudioPlanStructure = {
   "revision": string;
   "rows": Array<StudioPlanTrainRow>;
   "window_map": StudioPlanMap;
   "pending"?: Array<StudioPlanStepAddress>;
   "order"?: Array<StudioPlanStepAddress>;
+  "parts"?: Array<StudioPlanStepPart>;
 };
 
 export type StudioPlanSubset = {
@@ -5886,7 +5821,6 @@ export type StudioProjectFilePatch = {
 
 export type StudioProjectList = {
   "projects": Array<StudioProjectListEntry | StudioUnreadableProject>;
-  "open_folder": boolean;
 };
 
 export type StudioProjectListEntry = {
@@ -5895,8 +5829,6 @@ export type StudioProjectListEntry = {
   "folder": string;
   "modified": string;
   "step_count": number;
-  "place": "home" | "opened";
-  "location"?: string | null;
 };
 
 export type StudioProjectMemberNames = {
@@ -6288,6 +6220,13 @@ export type StudioResultsKept = {
   "kept": Array<string>;
 };
 
+export type StudioRunAttempt = {
+  "job_id": string;
+  "status": JobStatus;
+  "target"?: LocalTarget | SessionTarget;
+  "allowed_actions"?: Array<"checkpoint" | "force" | "resume">;
+};
+
 export type StudioRunDetail = {
   "key": StudioSavedTrainKey;
   "notices"?: Array<StudioResultNotice>;
@@ -6427,6 +6366,7 @@ export type StudioSavedEvaluationRow = {
   "result": StudioSavedEvaluationResult | null;
   "previous"?: StudioSavedEvaluationResult | null;
   "checkpoint_attempt"?: StudioEvaluationCheckpointAttempt | null;
+  "attempt"?: StudioRunAttempt | null;
 };
 
 export type StudioSavedFigureMeanRequest = {
@@ -6447,6 +6387,7 @@ export type StudioSavedLightResult = {
   "revision"?: string | null;
   "receipt": JobReceipt;
   "products": Record<string, string>;
+  "drawn_from"?: Array<string>;
   "origin"?: ModelOrigin | null;
   "validity"?: ReceiptValidity | null;
   "provenance"?: AttemptProvenance | null;
@@ -6465,6 +6406,8 @@ export type StudioSavedMachineQuoteRequest = {
 export type StudioSavedTrainAttempt = {
   "job_id": string;
   "status": JobStatus;
+  "target"?: LocalTarget | SessionTarget;
+  "allowed_actions"?: Array<"checkpoint" | "force" | "resume">;
   "reason": string | null;
   "progress": JobProgress | null;
   "successful_receipt": JobReceipt | null;
@@ -6532,6 +6475,7 @@ export type StudioSavedTrainRuns = {
   "failed"?: Array<StudioPlanStepFailure>;
   "started_check"?: number | null;
   "order"?: Array<StudioPlanStepAddress>;
+  "parts"?: Array<StudioPlanStepPart>;
 };
 
 export type StudioSceneDrawn = SceneRest | ScenePlanned | SceneUnposed | SceneRecorded;
@@ -6708,7 +6652,7 @@ export type StudioSetView = {
   "set": string;
   "label": string;
   "variable_labels": Array<string>;
-  "entries": Array<StudioSetViewEntry>;
+  "models": Array<StudioSetViewModel>;
   "placements"?: Array<StudioSetField>;
 };
 
@@ -6723,6 +6667,12 @@ export type StudioSetViewEntry = {
   "variables"?: Array<StudioSetVariable>;
   "changes"?: Array<StudioSetChange>;
   "problems"?: Array<string>;
+};
+
+export type StudioSetViewModel = {
+  "document"?: string | null;
+  "label"?: string | null;
+  "entries": Array<StudioSetViewEntry>;
 };
 
 export type StudioSetViewRequest = {
@@ -7310,8 +7260,6 @@ export type StudioUnreadableJob = {
 export type StudioUnreadableProject = {
   "project_id": string;
   "folder": string;
-  "place": "home" | "opened";
-  "location"?: string | null;
   "unreadable": true;
 };
 
@@ -7478,30 +7426,6 @@ export type TableProduct = {
 };
 
 export type Takes = "all" | "one" | WholeDimensions;
-
-export type TapPositionSpec = {
-  "afterNode": string;
-  "targetNode"?: string | null;
-};
-
-export type TapSpec = {
-  "id": string;
-  "type": "probe" | "intervention";
-  "position": TapPositionSpec;
-  "paths"?: Record<string, string>;
-  "transform"?: TapTransform | null;
-};
-
-export type TapTransform = {
-  "type": string;
-  "params"?: Record<string, number | string | boolean | Array<JsonValue> | Record<string, JsonValue> | null>;
-  "intervention"?: StudioInterventionTransformSpec | null;
-};
-
-export type TapUIState = {
-  "position": CanvasPositionSpec;
-  "selected"?: boolean | null;
-};
 
 export type TargetOption = {
   "profile": LocalTargetProfile | SessionTargetProfile;
@@ -8063,7 +7987,7 @@ export type ValidationTrialV2 = {
   "combination"?: "cross" | "zip";
 };
 
-export type ValidityReason = FileDifference | InputDifference;
+export type ValidityReason = FileDifference | InputDifference | OutputFormDifference;
 
 export type ValueAboveMaximum = {
   "code": "value_above_maximum";
@@ -8110,20 +8034,6 @@ export type ValueNotOneOf = {
 export type ValueNotValid = {
   "code": "value_not_valid";
   "at"?: Place;
-};
-
-export type ValueSchema = {
-  "id": string;
-  "label": string;
-  "kind": string;
-  "dtype"?: string | null;
-  "shape"?: Array<JsonValue> | null;
-  "rank"?: number | null;
-  "quantity"?: string | null;
-  "units"?: string | null;
-  "frame"?: string | null;
-  "origin"?: "declared" | "inferred_static" | "runtime_sample" | "curated_fallback" | "unknown";
-  "metadata"?: Record<string, JsonValue>;
 };
 
 export type ValueType = {
@@ -8829,8 +8739,9 @@ export const refusalTexts = {
   },
   "set_field_invalid": {
     "kind": "refused",
-    "template": "{detail}",
+    "template": "{model}: {detail}",
     "slots": {
+      "model": "name",
       "detail": "server"
     }
   },
@@ -8892,9 +8803,8 @@ export const refusalTexts = {
   },
   "not_reproducible": {
     "kind": "refused",
-    "template": "Running {operation} again with the same code and environment made a different {output}.",
+    "template": "Made again from the same inputs with the same code and environment, {output} differs.",
     "slots": {
-      "operation": "name",
       "output": "name"
     }
   },
@@ -8953,7 +8863,8 @@ export const refusalTexts = {
     "kind": "refused",
     "template": "Confirm the long runs {runs} to start them.",
     "slots": {
-      "runs": "run"
+      "runs": "run",
+      "reasons": "record"
     }
   },
   "trial_view_unavailable": {
@@ -9123,6 +9034,20 @@ export const refusalTexts = {
       "run": "run"
     }
   },
+  "no_failed_opening": {
+    "kind": "conflict",
+    "template": "{run} has no failed machine opening to dismiss.",
+    "slots": {
+      "run": "run"
+    }
+  },
+  "run_has_result": {
+    "kind": "refused",
+    "template": "{run} already has a result. A result is not resumed.",
+    "slots": {
+      "run": "run"
+    }
+  },
   "cannot_resume": {
     "kind": "refused",
     "template": "{run}: {detail}",
@@ -9169,6 +9094,13 @@ export const refusalTexts = {
   "object_in_trash": {
     "kind": "refused",
     "template": "Removed to the trash by {record}.",
+    "slots": {
+      "record": "key"
+    }
+  },
+  "retired_before_conversion": {
+    "kind": "refused",
+    "template": "Retired before the conversion; it cannot be restored.",
     "slots": {
       "record": "key"
     }
@@ -9229,7 +9161,9 @@ export const refusalTexts = {
   "backend_failed": {
     "kind": "unavailable",
     "template": "The project could not start.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "backend_exited": {
     "kind": "unavailable",
@@ -9253,7 +9187,7 @@ export const refusalTexts = {
   },
   "ticket_waiting": {
     "kind": "unavailable",
-    "template": "Studio was still {state} the project's backend after {seconds} s without a word.",
+    "template": "Studio was still {state} its backend after {seconds} s without a word.",
     "slots": {
       "state": "name",
       "seconds": "number"
@@ -9305,12 +9239,26 @@ export const refusalTexts = {
       "producer": "key"
     }
   },
+  "mean_clock_unmatched": {
+    "kind": "refused",
+    "template": "Mean needs one recorded clock for trial {trial}; the runs the figure reads have none or several.",
+    "slots": {
+      "trial": "name"
+    }
+  },
   "output_unreadable": {
     "kind": "refused",
     "template": "The saved {output} cannot be read.",
     "slots": {
       "producer": "key",
       "output": "name"
+    }
+  },
+  "checkout_removed": {
+    "kind": "refused",
+    "template": "The checkout {path} that queued this run is gone.",
+    "slots": {
+      "path": "name"
     }
   },
   "project_missing": {
@@ -9346,25 +9294,6 @@ export const refusalTexts = {
       "job": "key"
     }
   },
-  "folder_busy": {
-    "kind": "conflict",
-    "template": "{detail}",
-    "slots": {
-      "detail": "server"
-    }
-  },
-  "folder_refused": {
-    "kind": "refused",
-    "template": "{detail}",
-    "slots": {
-      "detail": "server"
-    }
-  },
-  "folder_not_listed": {
-    "kind": "refused",
-    "template": "That folder is not listed.",
-    "slots": {}
-  },
   "job_activity_stopped": {
     "kind": "unavailable",
     "template": "Studio is not following runs now.",
@@ -9384,6 +9313,11 @@ export const refusalTexts = {
       "detail": "server"
     }
   },
+  "admission_lost": {
+    "kind": "refused",
+    "template": "The machine failed twice to start the runs.",
+    "slots": {}
+  },
   "machine_quote_unapproved": {
     "kind": "conflict",
     "template": "Review and approve the machine quote first.",
@@ -9392,11 +9326,6 @@ export const refusalTexts = {
   "machine_approval_unavailable": {
     "kind": "unavailable",
     "template": "Machine approval is unavailable.",
-    "slots": {}
-  },
-  "replay_start_after_boundary": {
-    "kind": "refused",
-    "template": "Replay start follows its boundary.",
     "slots": {}
   },
   "plan_has_no_step": {
@@ -9524,6 +9453,11 @@ export const refusalTexts = {
   "admitted_by_earlier_release": {
     "kind": "refused",
     "template": "An earlier release admitted this run and cannot start it; run it again.",
+    "slots": {}
+  },
+  "admitted_elsewhere": {
+    "kind": "refused",
+    "template": "Studio at another home admitted this run, so it does not run here; run it again.",
     "slots": {}
   },
   "admission_changed": {
@@ -9680,17 +9614,23 @@ export const refusalTexts = {
   "host_did_not_start": {
     "kind": "unavailable",
     "template": "Studio's run service did not start.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_disconnected": {
     "kind": "unavailable",
     "template": "Studio's run service did not answer.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_unanswered": {
     "kind": "unavailable",
     "template": "Studio's run service stopped answering; what it was asked may have been done.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_client_closed": {
     "kind": "unavailable",
@@ -9701,13 +9641,6 @@ export const refusalTexts = {
     "kind": "unavailable",
     "template": "The run service stopped answering while starting runs, so whether they started is unknown. Starting them again is safe.",
     "slots": {}
-  },
-  "host_did_not_stop": {
-    "kind": "unavailable",
-    "template": "Studio's run service did not stop within {seconds} seconds.",
-    "slots": {
-      "seconds": "number"
-    }
   },
   "source_differs": {
     "kind": "conflict",
@@ -9848,6 +9781,8 @@ export const refusalContracts = {
   "nothing_to_recompute": "NothingToRecompute",
   "not_a_train_run": "NotATrainRun",
   "no_attempt_to_resume": "NoAttemptToResume",
+  "no_failed_opening": "NoFailedOpening",
+  "run_has_result": "RunHasResult",
   "cannot_resume": "CannotResume",
   "retirement_refused": "RetirementRefused",
   "retirement_of_kept": "RetirementOfKept",
@@ -9855,6 +9790,7 @@ export const refusalContracts = {
   "packages_unloadable": "PackagesUnloadable",
   "store_check_refused": "StoreCheckRefused",
   "object_in_trash": "ObjectInTrash",
+  "retired_before_conversion": "RetiredBeforeConversion",
   "store_refused": "StoreRefused",
   "studio_not_running": "StudioNotRunning",
   "service_failed": "ServiceFailed",
@@ -9875,21 +9811,20 @@ export const refusalContracts = {
   "update_not_saved": "UpdateNotSaved",
   "no_such_output": "NoSuchOutput",
   "producer_changed": "ProducerChanged",
+  "mean_clock_unmatched": "MeanClockUnmatched",
   "output_unreadable": "OutputUnreadable",
+  "checkout_removed": "CheckoutRemoved",
   "project_missing": "ProjectMissing",
   "project_folder_replaced": "ProjectFolderReplaced",
   "authored_file_missing": "AuthoredFileMissing",
   "authored_file_exists": "AuthoredFileExists",
   "job_missing": "JobMissing",
-  "folder_busy": "FolderBusy",
-  "folder_refused": "FolderRefused",
-  "folder_not_listed": "FolderNotListed",
   "job_activity_stopped": "JobActivityStopped",
   "provider_unreachable": "ProviderNotAnswering",
   "session_refused": "SessionRefused",
+  "admission_lost": "AdmissionLost",
   "machine_quote_unapproved": "MachineQuoteUnapproved",
   "machine_approval_unavailable": "MachineApprovalUnavailable",
-  "replay_start_after_boundary": "ReplayStartAfterBoundary",
   "plan_has_no_step": "PlanHasNoStep",
   "plan_has_no_run": "PlanHasNoRun",
   "component_missing": "ComponentMissing",
@@ -9912,6 +9847,7 @@ export const refusalContracts = {
   "stop_mode_unknown": "StopModeUnknown",
   "service_already_stopping": "ServiceAlreadyStopping",
   "admitted_by_earlier_release": "AdmittedByEarlierRelease",
+  "admitted_elsewhere": "AdmittedElsewhere",
   "admission_changed": "AdmissionChanged",
   "run_already_resumed": "RunAlreadyResumed",
   "attempt_already_running": "AttemptAlreadyRunning",
@@ -9943,7 +9879,6 @@ export const refusalContracts = {
   "host_unanswered": "HostUnanswered",
   "host_client_closed": "HostClientClosed",
   "outcome_unknown": "OutcomeUnknown",
-  "host_did_not_stop": "HostDidNotStop",
   "source_differs": "HostSourceDiffers",
   "output_not_kept": "OutputNotKept",
   "selection_value_missing": "SelectionValueMissing",
@@ -10109,6 +10044,9 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
 };
 
 export const gpuComputeSlots = 1;
+
+export const defaultLongRunThreshold = 30;
+export const defaultPlanAfterUpdate = 7;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
@@ -10613,29 +10551,6 @@ export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(()
   }).strict()
 );
 
-export const AdditiveGraphChannelAdapterSpecSchema: z.ZodType<AdditiveGraphChannelAdapterSpec> = z.lazy(() =>
-  z.object({
-    "label": z.string(),
-    "input_key": z.string(),
-    "target": AdditiveGraphChannelTargetSpecSchema,
-    "adapter_node": z.union([z.string(), z.null()]).optional(),
-    "payload_shape": z.union([z.array(z.number().int().safe()), z.null()]).optional(),
-    "payload_dtype": z.union([z.string(), z.null()]).optional(),
-    "provenance_role": z.union([z.string(), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const AdditiveGraphChannelTargetSpecSchema: z.ZodType<AdditiveGraphChannelTargetSpec> = z.lazy(() =>
-  z.object({
-    "kind": z.union([z.literal("edge"), z.literal("input")]),
-    "target_node": z.string(),
-    "target_port": z.string(),
-    "source_node": z.union([z.string(), z.null()]).optional(),
-    "source_port": z.union([z.string(), z.null()]).optional(),
-  }).strict().superRefine((value, ctx) => { if (value.kind === 'edge' && (value.source_node == null || value.source_port == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "edge additive channel adapters require source_node and source_port" }); if (value.kind === 'input' && (value.source_node != null || value.source_port != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "input additive channel adapters must not set source_node/source_port" }); })
-);
-
 export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing> = z.lazy(() =>
   z.object({
     "code": z.literal("address_names_nothing"),
@@ -10652,6 +10567,13 @@ export const AdmissionChangedSchema: z.ZodType<AdmissionChanged> = z.lazy(() =>
   }).strict()
 );
 
+export const AdmissionLostSchema: z.ZodType<AdmissionLost> = z.lazy(() =>
+  z.object({
+    "code": z.literal("admission_lost"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
 export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected> = z.lazy(() =>
   z.object({
     "code": z.literal("admission_rejected"),
@@ -10664,6 +10586,13 @@ export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected> = z.lazy(() =
 export const AdmittedByEarlierReleaseSchema: z.ZodType<AdmittedByEarlierRelease> = z.lazy(() =>
   z.object({
     "code": z.literal("admitted_by_earlier_release"),
+    "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const AdmittedElsewhereSchema: z.ZodType<AdmittedElsewhere> = z.lazy(() =>
+  z.object({
+    "code": z.literal("admitted_elsewhere"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
@@ -10877,8 +10806,8 @@ export const BackendExitedSchema: z.ZodType<BackendExited> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_exited"),
     "at": PlaceSchema.optional(),
-    "status": z.union([z.number().int().safe(), z.null()]).optional(),
-    "log": z.union([z.string(), z.null()]).optional(),
+    "status": z.number().int().safe(),
+    "log": z.string(),
   }).strict()
 );
 
@@ -10886,6 +10815,7 @@ export const BackendFailedSchema: z.ZodType<BackendFailed> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_failed"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -10939,18 +10869,6 @@ export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
     "line_width": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "showlegend": z.union([z.boolean(), z.null()]).optional(),
     "band_alpha": z.number().finite().min(0).max(1).optional(),
-  }).strict()
-);
-
-export const BarnacleSpecSchema: z.ZodType<BarnacleSpec> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "kind": z.union([z.literal("probe"), z.literal("intervention")]),
-    "timing": z.union([z.literal("input"), z.literal("output")]),
-    "label": z.string(),
-    "read_paths": z.array(z.string()).optional(),
-    "write_paths": z.array(z.string()).optional(),
-    "transform": z.string().optional(),
   }).strict()
 );
 
@@ -11081,6 +10999,14 @@ export const ChangeModelAttachmentSchema: z.ZodType<ChangeModelAttachment> = z.l
     "attachment": z.union([StoredDelayAttachmentSchema, StoredHoldAttachmentSchema, StoredInterventionAttachmentSchema, StoredProbeAttachmentSchema]),
     "after": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if (value.address.element.kind !== "attachment") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Expected an attachment address" }); })
+);
+
+export const CheckoutRemovedSchema: z.ZodType<CheckoutRemoved> = z.lazy(() =>
+  z.object({
+    "code": z.literal("checkout_removed"),
+    "at": PlaceSchema.optional(),
+    "path": z.string(),
+  }).strict()
 );
 
 export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches> = z.lazy(() =>
@@ -11238,8 +11164,6 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
     "identity": z.union([ComponentIdentitySchema, z.null()]).optional(),
     "owner": z.union([z.string(), z.null()]).optional(),
     "revision": z.number().int().safe().gt(0).optional(),
-    "supported_revisions": z.array(z.number().int().safe().gt(0)).optional(),
-    "migrations": z.array(ComponentMigrationInfoSchema).optional(),
     "trainable_by_default": z.boolean().optional(),
     "reset_outputs": z.array(z.string()).optional(),
     "representation": z.union([RepresentationSpecSchema, z.null()]).optional(),
@@ -11293,19 +11217,6 @@ export const ComponentListResponseSchema: z.ZodType<ComponentListResponse> = z.l
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
     "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
     "data": ComponentListPayloadSchema,
-  }).strict()
-);
-
-export const ComponentMigrationInfoSchema: z.ZodType<ComponentMigrationInfo> = z.lazy(() =>
-  z.object({
-    "migration_id": z.string(),
-    "owner": z.string(),
-    "source_type": z.string(),
-    "target_type": z.string(),
-    "source_revision": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "target_revision": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "source_token": z.union([z.string(), z.null()]).optional(),
-    "description": z.string().optional(),
   }).strict()
 );
 
@@ -11857,11 +11768,9 @@ export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(()
   z.object({
     "revision": Sha256Schema,
     "editable": z.boolean(),
-    "effective": z.array(z.union([AddModelAttachmentSchema, ChangeModelAttachmentSchema, RemoveModelAttachmentSchema])),
     "resolved_model": z.union([StoredModelDocumentSchema, z.null()]).optional(),
     "source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
-    "changed_from": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "problems": z.array(RefusalSchema).optional(),
     "ungroup": z.array(ModelUngroupEligibilitySchema).optional(),
   }).strict()
@@ -12133,7 +12042,6 @@ export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
 export const FigureLayoutMetaSchema: z.ZodType<FigureLayoutMeta> = z.lazy(() =>
   z.object({
     "panels": z.record(z.string(), FigurePanelMetaSchema),
-    "runs": z.record(z.string(), z.array(FigureRunSchema)),
   }).strict()
 );
 
@@ -12166,13 +12074,6 @@ export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
   }).strict()
 );
 
-export const FigureRunSchema: z.ZodType<FigureRun> = z.lazy(() =>
-  z.object({
-    "job_id": z.string(),
-    "request_id": z.string(),
-  }).strict()
-);
-
 export const FigureTemplateRefSchema: z.ZodType<FigureTemplateRef> = z.lazy(() =>
   z.object({
     "template": z.string(),
@@ -12202,29 +12103,6 @@ export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable> =
     "code": z.literal("file_revision_unavailable"),
     "at": PlaceSchema.optional(),
     "addresses": z.array(z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema])),
-  }).strict()
-);
-
-export const FolderBusySchema: z.ZodType<FolderBusy> = z.lazy(() =>
-  z.object({
-    "code": z.literal("folder_busy"),
-    "at": PlaceSchema.optional(),
-    "detail": z.string(),
-  }).strict()
-);
-
-export const FolderNotListedSchema: z.ZodType<FolderNotListed> = z.lazy(() =>
-  z.object({
-    "code": z.literal("folder_not_listed"),
-    "at": PlaceSchema.optional(),
-  }).strict()
-);
-
-export const FolderRefusedSchema: z.ZodType<FolderRefused> = z.lazy(() =>
-  z.object({
-    "code": z.literal("folder_refused"),
-    "at": PlaceSchema.optional(),
-    "detail": z.string(),
   }).strict()
 );
 
@@ -12312,20 +12190,16 @@ export const GraphSpecSchema: z.ZodType<GraphSpec> = z.lazy(() =>
     "step_seconds": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "nodes": z.record(z.string(), ComponentSpecSchema).optional(),
     "wires": z.array(WireSpecSchema).optional(),
-    "additive_channel_adapters": z.array(AdditiveGraphChannelAdapterSpecSchema).optional(),
     "input_ports": z.array(z.string()).optional(),
     "output_ports": z.array(z.string()).optional(),
     "input_bindings": z.record(z.string(), z.tuple([z.string(), z.string()])).optional(),
     "output_bindings": z.record(z.string(), z.tuple([z.string(), z.string()])).optional(),
     "subgraphs": z.union([z.record(z.string(), z.union([GraphSpecSchema, AcausalGraphSpecSchema])), z.null()]).optional(),
     "derived_dimensions": z.array(DerivedDimensionRuleSpecSchema).optional(),
-    "barnacles": z.union([z.record(z.string(), z.array(BarnacleSpecSchema)), z.null()]).optional(),
     "user_ports": z.union([z.record(z.string(), UserPortSpecSchema), z.null()]).optional(),
-    "taps": z.union([z.array(TapSpecSchema), z.null()]).optional(),
-    "retained_observables": z.union([z.array(RetainedObservableSpecSchema), z.null()]).optional(),
     "parameter_constraints": z.array(ParameterConstraintSpecSchema).optional(),
     "metadata": z.union([GraphMetadataSchema, z.null()]).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.graph", "schema_version": "feedbax.spec.graph.v6", "nodes": {}, "wires": [], "additive_channel_adapters": [], "input_ports": [], "output_ports": [], "input_bindings": {}, "output_bindings": {}, "derived_dimensions": [], "parameter_constraints": []}, ...input }; if (hasDuplicate((value.wires ?? []).flatMap((wire) => wire.id == null ? [] : [wire.id]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wire IDs must be unique within a graph" }); if (value.subgraphs != null && Object.values(value.subgraphs).some((subgraph) => subgraph.schema_id !== 'feedbax.spec.graph' && subgraph.schema_id !== 'feedbax.spec.acausal_graph')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "GraphSpec subgraphs must use a supported graph schema identity" }); })
+  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.graph", "schema_version": "feedbax.spec.graph.v6", "nodes": {}, "wires": [], "input_ports": [], "output_ports": [], "input_bindings": {}, "output_bindings": {}, "derived_dimensions": [], "parameter_constraints": []}, ...input }; if (hasDuplicate((value.wires ?? []).flatMap((wire) => wire.id == null ? [] : [wire.id]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wire IDs must be unique within a graph" }); if (value.subgraphs != null && Object.values(value.subgraphs).some((subgraph) => subgraph.schema_id !== 'feedbax.spec.graph' && subgraph.schema_id !== 'feedbax.spec.acausal_graph')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "GraphSpec subgraphs must use a supported graph schema identity" }); })
 );
 
 export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
@@ -12334,7 +12208,6 @@ export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
     "node_states": z.record(z.string(), NodeUIStateSchema).optional(),
     "edge_states": z.union([z.record(z.string(), EdgeUIStateSchema), z.null()]).optional(),
     "subgraph_states": z.union([z.record(z.string(), GraphUIStateSchema), z.null()]).optional(),
-    "tap_states": z.union([z.record(z.string(), TapUIStateSchema), z.null()]).optional(),
     "assembly_view": z.union([AssemblyViewUIStateSchema, z.null()]).optional(),
   }).strict()
 );
@@ -12422,14 +12295,7 @@ export const HostDidNotStartSchema: z.ZodType<HostDidNotStart> = z.lazy(() =>
   z.object({
     "code": z.literal("host_did_not_start"),
     "at": PlaceSchema.optional(),
-  }).strict()
-);
-
-export const HostDidNotStopSchema: z.ZodType<HostDidNotStop> = z.lazy(() =>
-  z.object({
-    "code": z.literal("host_did_not_stop"),
-    "at": PlaceSchema.optional(),
-    "seconds": z.union([z.number().int().safe(), z.number().finite()]),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -12437,6 +12303,7 @@ export const HostDisconnectedSchema: z.ZodType<HostDisconnected> = z.lazy(() =>
   z.object({
     "code": z.literal("host_disconnected"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -12463,6 +12330,7 @@ export const HostUnansweredSchema: z.ZodType<HostUnanswered> = z.lazy(() =>
   z.object({
     "code": z.literal("host_unanswered"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -12744,7 +12612,7 @@ export const JobReceiptSchema: z.ZodType<JobReceipt> = z.lazy(() =>
 );
 
 export const JobStatusSchema: z.ZodType<JobStatus> = z.lazy(() =>
-  z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt"), z.literal("removed")])
+  z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt"), z.literal("removed"), z.literal("not_known")])
 );
 
 export const JointDampingModeSchema: z.ZodType<JointDampingMode> = z.lazy(() =>
@@ -12769,8 +12637,9 @@ export const KeepOpenSchema: z.ZodType<KeepOpen> = z.lazy(() =>
 
 export const KeptOutputSchema: z.ZodType<KeptOutput> = z.lazy(() =>
   z.object({
-    "run": z.string(),
+    "at": PlaceSchema,
     "output": z.string(),
+    "label": z.union([z.string(), z.null()]).optional(),
     "size": z.number().int().safe().min(0),
   }).strict()
 );
@@ -12928,6 +12797,13 @@ export const LockStaleSchema: z.ZodType<LockStale> = z.lazy(() =>
   }).strict()
 );
 
+export const LongReasonSchema: z.ZodType<LongReason> = z.lazy(() =>
+  z.object({
+    "cause": z.union([z.literal("train"), z.literal("last_run"), z.literal("other_run"), z.literal("failed"), z.literal("interrupted")]),
+    "seconds": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+  }).strict()
+);
+
 export const MachineApprovalUnavailableSchema: z.ZodType<MachineApprovalUnavailable> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_approval_unavailable"),
@@ -12979,6 +12855,14 @@ export const MatrixCompositionDeltaSchema: z.ZodType<MatrixCompositionDelta> = z
     "acknowledges_ancestor_paths": z.array(z.string()).optional(),
     "schema_id": z.union([z.string(), z.null()]).optional(),
     "schema_version": z.union([z.string(), z.null()]).optional(),
+  }).strict()
+);
+
+export const MeanClockUnmatchedSchema: z.ZodType<MeanClockUnmatched> = z.lazy(() =>
+  z.object({
+    "code": z.literal("mean_clock_unmatched"),
+    "at": PlaceSchema.optional(),
+    "trial": z.string(),
   }).strict()
 );
 
@@ -13627,6 +13511,14 @@ export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume> = z.lazy(() =
   }).strict()
 );
 
+export const NoFailedOpeningSchema: z.ZodType<NoFailedOpening> = z.lazy(() =>
+  z.object({
+    "code": z.literal("no_failed_opening"),
+    "at": PlaceSchema.optional(),
+    "run": ModelProductKeySchema,
+  }).strict()
+);
+
 export const NoFeedbaxSchema: z.ZodType<NoFeedbax> = z.lazy(() =>
   z.object({
     "code": z.literal("no_feedbax"),
@@ -13702,7 +13594,6 @@ export const NotReproducibleSchema: z.ZodType<NotReproducible> = z.lazy(() =>
   z.object({
     "code": z.literal("not_reproducible"),
     "at": PlaceSchema.optional(),
-    "operation": z.string(),
     "output": z.string(),
   }).strict()
 );
@@ -13861,6 +13752,15 @@ export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd> = z.lazy(() =
   z.object({
     "owner": z.literal("outputs"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
+  }).strict()
+);
+
+export const OutputFormDifferenceSchema: z.ZodType<OutputFormDifference> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("output_form").optional(),
+    "role": z.string().min(1),
+    "before": z.string(),
+    "after": z.string(),
   }).strict()
 );
 
@@ -14393,7 +14293,7 @@ export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
 );
 
 export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
-  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NothingToRecomputeSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, ObjectInTrashSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, LockStaleSchema, SyncFailedSchema, NoFeedbaxSchema, FeedbaxDiffersSchema, RunningServiceDiffersSchema, ProjectFolderGoneSchema, BackendFailedSchema, BackendExitedSchema, ServiceStoppingSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, ProjectMissingSchema, ProjectFolderReplacedSchema, AuthoredFileMissingSchema, AuthoredFileExistsSchema, JobMissingSchema, FolderBusySchema, FolderRefusedSchema, FolderNotListedSchema, JobActivityStoppedSchema, ProviderNotAnsweringSchema, SessionRefusedSchema, MachineQuoteUnapprovedSchema, MachineApprovalUnavailableSchema, ReplayStartAfterBoundarySchema, PlanHasNoStepSchema, PlanHasNoRunSchema, ComponentMissingSchema, HelpNotEditableSchema, HelpEditRefusedSchema, ReplayRefusedSchema, AttemptNotOfRowSchema, CheckpointUnavailableSchema, DatasetFieldMissingSchema, ProducerEndedWithoutSchema, NoSpaceSchema, BackendUnavailableSchema, WindowMustReconnectSchema, DesktopUnauthorisedSchema, NoScriptedWindowsSchema, TicketNeedsOneChoiceSchema, PreferencesTooLargeSchema, LastSeenTooLargeSchema, ActivityReleaseDiffersSchema, StopModeUnknownSchema, ServiceAlreadyStoppingSchema, AdmittedByEarlierReleaseSchema, AdmissionChangedSchema, RunAlreadyResumedSchema, AttemptAlreadyRunningSchema, CollectedAttemptUnreadableSchema, StoreUnreadableSchema, CheckpointUnreadableSchema, RetainedAttemptElsewhereSchema, CollectionDiffersSchema, VenueExpiredSchema, VenueInitializedSchema, VenueUninitializedSchema, VenueFenceUnreadableSchema, VenueFencedSchema, VenueClosingSchema, VenueNotClosingSchema, VenueBusySchema, RuntimeStoppingSchema, RuntimeOwnedElsewhereSchema, AcceleratorUnavailableSchema, RootHeldSchema, ProtocolVersionDiffersSchema, RunRecordNewerSchema, RunRecordUnconvertibleSchema, RunRecordUnconvertedSchema, RunRecordDiskFullSchema, MessageTooLargeSchema, HostDidNotStartSchema, HostDisconnectedSchema, HostUnansweredSchema, HostClientClosedSchema, OutcomeUnknownSchema, HostDidNotStopSchema, HostSourceDiffersSchema, OutputNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
+  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NothingToRecomputeSchema, NotATrainRunSchema, NoAttemptToResumeSchema, NoFailedOpeningSchema, RunHasResultSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, ObjectInTrashSchema, RetiredBeforeConversionSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, LockStaleSchema, SyncFailedSchema, NoFeedbaxSchema, FeedbaxDiffersSchema, RunningServiceDiffersSchema, ProjectFolderGoneSchema, BackendFailedSchema, BackendExitedSchema, ServiceStoppingSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, MeanClockUnmatchedSchema, OutputUnreadableSchema, CheckoutRemovedSchema, ProjectMissingSchema, ProjectFolderReplacedSchema, AuthoredFileMissingSchema, AuthoredFileExistsSchema, JobMissingSchema, JobActivityStoppedSchema, ProviderNotAnsweringSchema, SessionRefusedSchema, AdmissionLostSchema, MachineQuoteUnapprovedSchema, MachineApprovalUnavailableSchema, PlanHasNoStepSchema, PlanHasNoRunSchema, ComponentMissingSchema, HelpNotEditableSchema, HelpEditRefusedSchema, ReplayRefusedSchema, AttemptNotOfRowSchema, CheckpointUnavailableSchema, DatasetFieldMissingSchema, ProducerEndedWithoutSchema, NoSpaceSchema, BackendUnavailableSchema, WindowMustReconnectSchema, DesktopUnauthorisedSchema, NoScriptedWindowsSchema, TicketNeedsOneChoiceSchema, PreferencesTooLargeSchema, LastSeenTooLargeSchema, ActivityReleaseDiffersSchema, StopModeUnknownSchema, ServiceAlreadyStoppingSchema, AdmittedByEarlierReleaseSchema, AdmittedElsewhereSchema, AdmissionChangedSchema, RunAlreadyResumedSchema, AttemptAlreadyRunningSchema, CollectedAttemptUnreadableSchema, StoreUnreadableSchema, CheckpointUnreadableSchema, RetainedAttemptElsewhereSchema, CollectionDiffersSchema, VenueExpiredSchema, VenueInitializedSchema, VenueUninitializedSchema, VenueFenceUnreadableSchema, VenueFencedSchema, VenueClosingSchema, VenueNotClosingSchema, VenueBusySchema, RuntimeStoppingSchema, RuntimeOwnedElsewhereSchema, AcceleratorUnavailableSchema, RootHeldSchema, ProtocolVersionDiffersSchema, RunRecordNewerSchema, RunRecordUnconvertibleSchema, RunRecordUnconvertedSchema, RunRecordDiskFullSchema, MessageTooLargeSchema, HostDidNotStartSchema, HostDisconnectedSchema, HostUnansweredSchema, HostClientClosedSchema, OutcomeUnknownSchema, HostSourceDiffersSchema, OutputNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
 );
 
 export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
@@ -14646,13 +14546,6 @@ export const ReplaySelectionSchema: z.ZodType<ReplaySelection> = z.lazy(() =>
   z.union([ReplayTrialSchema, ReplayTrialsSchema, ReplayAggregateSchema, ReplayMeanSchema])
 );
 
-export const ReplayStartAfterBoundarySchema: z.ZodType<ReplayStartAfterBoundary> = z.lazy(() =>
-  z.object({
-    "code": z.literal("replay_start_after_boundary"),
-    "at": PlaceSchema.optional(),
-  }).strict()
-);
-
 export const ReplayTrialSchema: z.ZodType<ReplayTrial> = z.lazy(() =>
   z.object({
     "kind": z.literal("trial"),
@@ -14889,38 +14782,11 @@ export const RetainedAttemptElsewhereSchema: z.ZodType<RetainedAttemptElsewhere>
   }).strict()
 );
 
-export const RetainedObservableSpecSchema: z.ZodType<RetainedObservableSpec> = z.lazy(() =>
+export const RetiredBeforeConversionSchema: z.ZodType<RetiredBeforeConversion> = z.lazy(() =>
   z.object({
-    "id": z.string().optional(),
-    "label": z.union([z.string(), z.null()]).optional(),
-    "selector": z.union([z.string(), z.null()]).optional(),
-    "target": z.union([RetainedObservableTargetSpecSchema, z.null()]).optional(),
-    "retention": RetentionPolicySpecSchema.optional(),
-    "value_schema": z.union([ValueSchemaSchema, z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const RetainedObservableTargetSpecSchema: z.ZodType<RetainedObservableTargetSpec> = z.lazy(() =>
-  z.object({
-    "kind": z.union([z.literal("port"), z.literal("edge"), z.literal("graph_output"), z.literal("recurrent_carry"), z.literal("state_path"), z.literal("task_data")]),
-    "selector": z.string(),
-    "node_id": z.union([z.string(), z.null()]).optional(),
-    "port": z.union([z.string(), z.null()]).optional(),
-    "edge_id": z.union([z.string(), z.null()]).optional(),
-    "path": z.union([z.string(), z.null()]).optional(),
-    "timing": z.union([z.union([z.literal("input"), z.literal("output"), z.literal("step"), z.literal("initial"), z.literal("final")]), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const RetentionPolicySpecSchema: z.ZodType<RetentionPolicySpec> = z.lazy(() =>
-  z.object({
-    "mode": z.union([z.literal("stream"), z.literal("window"), z.literal("trajectory")]).optional(),
-    "window_size": z.union([z.number().int().safe(), z.null()]).optional(),
-    "order": z.union([z.number().int().safe(), z.null()]).optional(),
-    "reason": z.union([z.string(), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
+    "code": z.literal("retired_before_conversion"),
+    "at": PlaceSchema.optional(),
+    "record": z.string(),
   }).strict()
 );
 
@@ -15025,6 +14891,14 @@ export const RunAlreadyResumedSchema: z.ZodType<RunAlreadyResumed> = z.lazy(() =
 export const RunBaseSchema: z.ZodType<RunBase> = z.lazy(() =>
   z.object({
     "run": z.string().min(1),
+  }).strict()
+);
+
+export const RunHasResultSchema: z.ZodType<RunHasResult> = z.lazy(() =>
+  z.object({
+    "code": z.literal("run_has_result"),
+    "at": PlaceSchema.optional(),
+    "run": ModelProductKeySchema,
   }).strict()
 );
 
@@ -15207,6 +15081,7 @@ export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed> = z.lazy(() =>
     "code": z.literal("runs_unconfirmed"),
     "at": PlaceSchema.optional(),
     "runs": z.array(ModelProductKeySchema),
+    "reasons": z.array(LongReasonSchema),
   }).strict()
 );
 
@@ -15682,6 +15557,7 @@ export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid> = z.lazy(() =>
   z.object({
     "code": z.literal("set_field_invalid"),
     "at": PlaceSchema.optional(),
+    "model": z.string(),
     "detail": z.string(),
   }).strict()
 );
@@ -16734,6 +16610,8 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
     "can_resume": z.boolean().optional(),
     "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])),
     "continues": z.union([z.string(), z.null()]).optional(),
+    "unpublished": z.boolean().optional(),
+    "admitted_over": z.union([ContentObjectRefSchema, z.null()]).optional(),
     "progress": z.union([JobProgressSchema, z.null()]).optional(),
     "running_since_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "outcome": z.union([JobOutcomeSchema, z.null()]).optional(),
@@ -17614,24 +17492,6 @@ export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioInterventionTransformSpecSchema: z.ZodType<StudioInterventionTransformSpec> = z.lazy(() =>
-  z.object({
-    "operation": z.string(),
-    "target_selector": z.union([StudioSelectorRefSchema, z.null()]).optional(),
-    "value": z.union([StudioValueSpecSchema, z.null()]).optional(),
-    "bounds": z.union([StudioInterventionValueBoundsSchema, z.null()]).optional(),
-    "parameters": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const StudioInterventionValueBoundsSchema: z.ZodType<StudioInterventionValueBounds> = z.lazy(() =>
-  z.object({
-    "min": z.union([jsonValueSchema, z.null()]).optional(),
-    "max": z.union([jsonValueSchema, z.null()]).optional(),
-  }).strict()
-);
-
 export const StudioJobEventSchema: z.ZodType<StudioJobEvent> = z.lazy(() =>
   z.object({
     "cursor": z.number().int().safe().min(1),
@@ -17643,13 +17503,6 @@ export const StudioJobEventSchema: z.ZodType<StudioJobEvent> = z.lazy(() =>
     "activity": z.union([StudioActivityJobSchema, z.null()]).optional(),
     "unreadable": z.union([StudioUnreadableJobSchema, z.null()]).optional(),
     "venue": z.union([StudioVenueStreamSchema, z.null()]).optional(),
-  }).strict()
-);
-
-export const StudioJobEventHistorySchema: z.ZodType<StudioJobEventHistory> = z.lazy(() =>
-  z.object({
-    "cursor": z.number().int().safe().min(0),
-    "events": z.array(StudioJobEventSchema),
   }).strict()
 );
 
@@ -17988,12 +17841,6 @@ export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValue
   }).strict()
 );
 
-export const StudioOpenedFolderSchema: z.ZodType<StudioOpenedFolder> = z.lazy(() =>
-  z.object({
-    "location": z.string(),
-  }).strict()
-);
-
 export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage> = z.lazy(() =>
   z.object({
     "field": NameSchema,
@@ -18216,6 +18063,17 @@ export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.l
   }).strict()
 );
 
+export const StudioPlanStepPartSchema: z.ZodType<StudioPlanStepPart> = z.lazy(() =>
+  z.object({
+    "variant": z.string(),
+    "step_id": z.string(),
+    "part": z.number().int().safe().min(1),
+    "since": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+    "rows": z.union([z.array(z.string()), z.null()]).optional(),
+    "same_edges": z.array(z.string()).optional(),
+  }).strict()
+);
+
 export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(() =>
   z.object({
     "revision": z.string(),
@@ -18223,6 +18081,7 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
     "window_map": StudioPlanMapSchema,
     "pending": z.array(StudioPlanStepAddressSchema).optional(),
     "order": z.array(StudioPlanStepAddressSchema).optional(),
+    "parts": z.array(StudioPlanStepPartSchema).optional(),
   }).strict()
 );
 
@@ -18324,7 +18183,6 @@ export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z
 export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
   z.object({
     "projects": z.array(z.union([StudioProjectListEntrySchema, StudioUnreadableProjectSchema])),
-    "open_folder": z.boolean(),
   }).strict()
 );
 
@@ -18335,8 +18193,6 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
     "folder": z.string(),
     "modified": z.string().datetime({ offset: true }),
     "step_count": z.number().int().safe().min(0),
-    "place": z.union([z.literal("home"), z.literal("opened")]),
-    "location": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -18825,6 +18681,15 @@ export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =
   }).strict()
 );
 
+export const StudioRunAttemptSchema: z.ZodType<StudioRunAttempt> = z.lazy(() =>
+  z.object({
+    "job_id": z.string(),
+    "status": JobStatusSchema,
+    "target": z.union([LocalTargetSchema, SessionTargetSchema]).optional(),
+    "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])).optional(),
+  }).strict()
+);
+
 export const StudioRunDetailSchema: z.ZodType<StudioRunDetail> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
@@ -19003,6 +18868,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
     "result": z.union([StudioSavedEvaluationResultSchema, z.null()]),
     "previous": z.union([StudioSavedEvaluationResultSchema, z.null()]).optional(),
     "checkpoint_attempt": z.union([StudioEvaluationCheckpointAttemptSchema, z.null()]).optional(),
+    "attempt": z.union([StudioRunAttemptSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -19029,6 +18895,7 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
     "revision": z.union([z.string().regex(new RegExp("^[a-f0-9]{64}$")), z.null()]).optional(),
     "receipt": JobReceiptSchema,
     "products": z.record(z.string(), z.string()),
+    "drawn_from": z.array(z.string()).optional(),
     "origin": z.union([ModelOriginSchema, z.null()]).optional(),
     "validity": z.union([ReceiptValiditySchema, z.null()]).optional(),
     "provenance": z.union([AttemptProvenanceSchema, z.null()]).optional(),
@@ -19051,6 +18918,8 @@ export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> =
   z.object({
     "job_id": z.string(),
     "status": JobStatusSchema,
+    "target": z.union([LocalTargetSchema, SessionTargetSchema]).optional(),
+    "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])).optional(),
     "reason": z.union([z.string(), z.null()]),
     "progress": z.union([JobProgressSchema, z.null()]),
     "successful_receipt": z.union([JobReceiptSchema, z.null()]),
@@ -19130,6 +18999,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
     "failed": z.array(StudioPlanStepFailureSchema).optional(),
     "started_check": z.union([z.number().int().safe(), z.null()]).optional(),
     "order": z.array(StudioPlanStepAddressSchema).optional(),
+    "parts": z.array(StudioPlanStepPartSchema).optional(),
   }).strict()
 );
 
@@ -19356,7 +19226,7 @@ export const StudioSetViewSchema: z.ZodType<StudioSetView> = z.lazy(() =>
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
     "variable_labels": z.array(z.string()),
-    "entries": z.array(StudioSetViewEntrySchema),
+    "models": z.array(StudioSetViewModelSchema),
     "placements": z.array(StudioSetFieldSchema).optional(),
   }).strict()
 );
@@ -19373,6 +19243,14 @@ export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry> = z.lazy(()
     "variables": z.array(StudioSetVariableSchema).optional(),
     "changes": z.array(StudioSetChangeSchema).optional(),
     "problems": z.array(z.string()).optional(),
+  }).strict()
+);
+
+export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel> = z.lazy(() =>
+  z.object({
+    "document": z.union([z.string(), z.null()]).optional(),
+    "label": z.union([z.string(), z.null()]).optional(),
+    "entries": z.array(StudioSetViewEntrySchema),
   }).strict()
 );
 
@@ -20120,8 +19998,6 @@ export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> =
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "folder": z.string(),
-    "place": z.union([z.literal("home"), z.literal("opened")]),
-    "location": z.union([z.string(), z.null()]).optional(),
     "unreadable": z.literal(true),
   }).strict()
 );
@@ -20342,38 +20218,6 @@ export const TableProductSchema: z.ZodType<TableProduct> = z.lazy(() =>
 
 export const TakesSchema: z.ZodType<Takes> = z.lazy(() =>
   z.union([z.union([z.literal("all"), z.literal("one")]), WholeDimensionsSchema])
-);
-
-export const TapPositionSpecSchema: z.ZodType<TapPositionSpec> = z.lazy(() =>
-  z.object({
-    "afterNode": z.string(),
-    "targetNode": z.union([z.string(), z.null()]).optional(),
-  }).strict()
-);
-
-export const TapSpecSchema: z.ZodType<TapSpec> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "type": z.union([z.literal("probe"), z.literal("intervention")]),
-    "position": TapPositionSpecSchema,
-    "paths": z.record(z.string(), z.string()).optional(),
-    "transform": z.union([TapTransformSchema, z.null()]).optional(),
-  }).strict()
-);
-
-export const TapTransformSchema: z.ZodType<TapTransform> = z.lazy(() =>
-  z.object({
-    "type": z.string(),
-    "params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema), z.null()])).optional(),
-    "intervention": z.union([StudioInterventionTransformSpecSchema, z.null()]).optional(),
-  }).strict()
-);
-
-export const TapUIStateSchema: z.ZodType<TapUIState> = z.lazy(() =>
-  z.object({
-    "position": CanvasPositionSpecSchema,
-    "selected": z.union([z.boolean(), z.null()]).optional(),
-  }).strict()
 );
 
 export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
@@ -21113,7 +20957,7 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
 );
 
 export const ValidityReasonSchema: z.ZodType<ValidityReason> = z.lazy(() =>
-  z.union([FileDifferenceSchema, InputDifferenceSchema])
+  z.union([FileDifferenceSchema, InputDifferenceSchema, OutputFormDifferenceSchema])
 );
 
 export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =>
@@ -21178,22 +21022,6 @@ export const ValueNotValidSchema: z.ZodType<ValueNotValid> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_valid"),
     "at": PlaceSchema.optional(),
-  }).strict()
-);
-
-export const ValueSchemaSchema: z.ZodType<ValueSchema> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "label": z.string(),
-    "kind": z.string(),
-    "dtype": z.union([z.string(), z.null()]).optional(),
-    "shape": z.union([z.array(jsonValueSchema), z.null()]).optional(),
-    "rank": z.union([z.number().int().safe(), z.null()]).optional(),
-    "quantity": z.union([z.string(), z.null()]).optional(),
-    "units": z.union([z.string(), z.null()]).optional(),
-    "frame": z.union([z.string(), z.null()]).optional(),
-    "origin": z.union([z.literal("declared"), z.literal("inferred_static"), z.literal("runtime_sample"), z.literal("curated_fallback"), z.literal("unknown")]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
   }).strict()
 );
 
@@ -21483,12 +21311,12 @@ export interface ContractTypeMap {
   AddValidationColumn: AddValidationColumn;
   AddValidationIndexValue: AddValidationIndexValue;
   AddValidationTrial: AddValidationTrial;
-  AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpec;
-  AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpec;
   AddressNamesNothing: AddressNamesNothing;
   AdmissionChanged: AdmissionChanged;
+  AdmissionLost: AdmissionLost;
   AdmissionRejected: AdmissionRejected;
   AdmittedByEarlierRelease: AdmittedByEarlierRelease;
+  AdmittedElsewhere: AdmittedElsewhere;
   AgainWithoutRuns: AgainWithoutRuns;
   AmbiguousRun: AmbiguousRun;
   AnalysisDocument: AnalysisDocument;
@@ -21527,7 +21355,6 @@ export interface ContractTypeMap {
   BadReference: BadReference;
   BandEncodings: BandEncodings;
   BandStyle: BandStyle;
-  BarnacleSpec: BarnacleSpec;
   BarrierCheckpoint: BarrierCheckpoint;
   Base: Base;
   BaseRuns: BaseRuns;
@@ -21545,6 +21372,7 @@ export interface ContractTypeMap {
   CanvasViewportSpec: CanvasViewportSpec;
   Cell: Cell;
   ChangeModelAttachment: ChangeModelAttachment;
+  CheckoutRemoved: CheckoutRemoved;
   CheckpointBatches: CheckpointBatches;
   CheckpointCadence: CheckpointCadence;
   CheckpointMethodNeeded: CheckpointMethodNeeded;
@@ -21570,7 +21398,6 @@ export interface ContractTypeMap {
   ComponentIdentity: ComponentIdentity;
   ComponentListPayload: ComponentListPayload;
   ComponentListResponse: ComponentListResponse;
-  ComponentMigrationInfo: ComponentMigrationInfo;
   ComponentMissing: ComponentMissing;
   ComponentPortAddress: ComponentPortAddress;
   ComponentPortEnd: ComponentPortEnd;
@@ -21679,14 +21506,10 @@ export interface ContractTypeMap {
   FigureMarginParams: FigureMarginParams;
   FigurePanelMeta: FigurePanelMeta;
   FigureProduct: FigureProduct;
-  FigureRun: FigureRun;
   FigureTemplateRef: FigureTemplateRef;
   FigureTraceMeta: FigureTraceMeta;
   FileDifference: FileDifference;
   FileRevisionUnavailable: FileRevisionUnavailable;
-  FolderBusy: FolderBusy;
-  FolderNotListed: FolderNotListed;
-  FolderRefused: FolderRefused;
   FollowedReference: FollowedReference;
   FollowedValue: FollowedValue;
   FunctionClass: FunctionClass;
@@ -21708,7 +21531,6 @@ export interface ContractTypeMap {
   HoldAttachment: HoldAttachment;
   HostClientClosed: HostClientClosed;
   HostDidNotStart: HostDidNotStart;
-  HostDidNotStop: HostDidNotStop;
   HostDisconnected: HostDisconnected;
   HostRuntime: HostRuntime;
   HostSourceDiffers: HostSourceDiffers;
@@ -21774,6 +21596,7 @@ export interface ContractTypeMap {
   LocalTargetProfile: LocalTargetProfile;
   LocatedSpan: LocatedSpan;
   LockStale: LockStale;
+  LongReason: LongReason;
   MachineApprovalUnavailable: MachineApprovalUnavailable;
   MachineQuoteUnapproved: MachineQuoteUnapproved;
   MakeAbsent: MakeAbsent;
@@ -21781,6 +21604,7 @@ export interface ContractTypeMap {
   ManualCombination: ManualCombination;
   Marker: Marker;
   MatrixCompositionDelta: MatrixCompositionDelta;
+  MeanClockUnmatched: MeanClockUnmatched;
   Member: Member;
   MemberExposed: MemberExposed;
   MemberFamily: MemberFamily;
@@ -21858,6 +21682,7 @@ export interface ContractTypeMap {
   NewSet: NewSet;
   NoAccountTarget: NoAccountTarget;
   NoAttemptToResume: NoAttemptToResume;
+  NoFailedOpening: NoFailedOpening;
   NoFeedbax: NoFeedbax;
   NoScriptedWindows: NoScriptedWindows;
   NoSpace: NoSpace;
@@ -21887,6 +21712,7 @@ export interface ContractTypeMap {
   OrdinalColorScale: OrdinalColorScale;
   OutcomeUnknown: OutcomeUnknown;
   OutputBoundaryEnd: OutputBoundaryEnd;
+  OutputFormDifference: OutputFormDifference;
   OutputNotKept: OutputNotKept;
   OutputUnreadable: OutputUnreadable;
   OutputsElement: OutputsElement;
@@ -21987,7 +21813,6 @@ export interface ContractTypeMap {
   ReplayMean: ReplayMean;
   ReplayRefused: ReplayRefused;
   ReplaySelection: ReplaySelection;
-  ReplayStartAfterBoundary: ReplayStartAfterBoundary;
   ReplayTrial: ReplayTrial;
   ReplayTrials: ReplayTrials;
   ReportBlock: ReportBlock;
@@ -22015,9 +21840,7 @@ export interface ContractTypeMap {
   Rest: Rest;
   ResultsUnread: ResultsUnread;
   RetainedAttemptElsewhere: RetainedAttemptElsewhere;
-  RetainedObservableSpec: RetainedObservableSpec;
-  RetainedObservableTargetSpec: RetainedObservableTargetSpec;
-  RetentionPolicySpec: RetentionPolicySpec;
+  RetiredBeforeConversion: RetiredBeforeConversion;
   RetirementOfKept: RetirementOfKept;
   RetirementRefused: RetirementRefused;
   RevisionChanged: RevisionChanged;
@@ -22032,6 +21855,7 @@ export interface ContractTypeMap {
   RunAction: RunAction;
   RunAlreadyResumed: RunAlreadyResumed;
   RunBase: RunBase;
+  RunHasResult: RunHasResult;
   RunMemory: RunMemory;
   RunMemoryChange: RunMemoryChange;
   RunPodAccountCandidate: RunPodAccountCandidate;
@@ -22346,10 +22170,7 @@ export interface ContractTypeMap {
   StudioInputBindingEdit: StudioInputBindingEdit;
   StudioInputBindingRequest: StudioInputBindingRequest;
   StudioInputPlace: StudioInputPlace;
-  StudioInterventionTransformSpec: StudioInterventionTransformSpec;
-  StudioInterventionValueBounds: StudioInterventionValueBounds;
   StudioJobEvent: StudioJobEvent;
-  StudioJobEventHistory: StudioJobEventHistory;
   StudioJobFrame: StudioJobFrame;
   StudioJobLog: StudioJobLog;
   StudioJobResumeRequest: StudioJobResumeRequest;
@@ -22392,7 +22213,6 @@ export interface ContractTypeMap {
   StudioObjectivePlace: StudioObjectivePlace;
   StudioObjectiveTerm: StudioObjectiveTerm;
   StudioObjectiveTermValues: StudioObjectiveTermValues;
-  StudioOpenedFolder: StudioOpenedFolder;
   StudioOperationDatasetPage: StudioOperationDatasetPage;
   StudioPlanCheckFailed: StudioPlanCheckFailed;
   StudioPlanEdge: StudioPlanEdge;
@@ -22413,6 +22233,7 @@ export interface ContractTypeMap {
   StudioPlanStepChecked: StudioPlanStepChecked;
   StudioPlanStepCompiled: StudioPlanStepCompiled;
   StudioPlanStepFailure: StudioPlanStepFailure;
+  StudioPlanStepPart: StudioPlanStepPart;
   StudioPlanStructure: StudioPlanStructure;
   StudioPlanSubset: StudioPlanSubset;
   StudioPlanTrainRow: StudioPlanTrainRow;
@@ -22476,6 +22297,7 @@ export interface ContractTypeMap {
   StudioResultRecomputeRequest: StudioResultRecomputeRequest;
   StudioResultRecomputed: StudioResultRecomputed;
   StudioResultsKept: StudioResultsKept;
+  StudioRunAttempt: StudioRunAttempt;
   StudioRunDetail: StudioRunDetail;
   StudioRunDetails: StudioRunDetails;
   StudioRunDetailsRead: StudioRunDetailsRead;
@@ -22533,6 +22355,7 @@ export interface ContractTypeMap {
   StudioSetVariableOrigin: StudioSetVariableOrigin;
   StudioSetView: StudioSetView;
   StudioSetViewEntry: StudioSetViewEntry;
+  StudioSetViewModel: StudioSetViewModel;
   StudioSetViewRequest: StudioSetViewRequest;
   StudioSetsOffered: StudioSetsOffered;
   StudioSetsOfferedRequest: StudioSetsOfferedRequest;
@@ -22640,10 +22463,6 @@ export interface ContractTypeMap {
   TableElement: TableElement;
   TableProduct: TableProduct;
   Takes: Takes;
-  TapPositionSpec: TapPositionSpec;
-  TapSpec: TapSpec;
-  TapTransform: TapTransform;
-  TapUIState: TapUIState;
   TargetOption: TargetOption;
   TargetRealization: TargetRealization;
   TaskDocument: TaskDocument;
@@ -22742,7 +22561,6 @@ export interface ContractTypeMap {
   ValueNotExpected: ValueNotExpected;
   ValueNotOneOf: ValueNotOneOf;
   ValueNotValid: ValueNotValid;
-  ValueSchema: ValueSchema;
   ValueType: ValueType;
   ValueWrongType: ValueWrongType;
   Variable: Variable;
@@ -22796,12 +22614,12 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AddValidationColumn: AddValidationColumnSchema,
   AddValidationIndexValue: AddValidationIndexValueSchema,
   AddValidationTrial: AddValidationTrialSchema,
-  AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpecSchema,
-  AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpecSchema,
   AddressNamesNothing: AddressNamesNothingSchema,
   AdmissionChanged: AdmissionChangedSchema,
+  AdmissionLost: AdmissionLostSchema,
   AdmissionRejected: AdmissionRejectedSchema,
   AdmittedByEarlierRelease: AdmittedByEarlierReleaseSchema,
+  AdmittedElsewhere: AdmittedElsewhereSchema,
   AgainWithoutRuns: AgainWithoutRunsSchema,
   AmbiguousRun: AmbiguousRunSchema,
   AnalysisDocument: AnalysisDocumentSchema,
@@ -22840,7 +22658,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   BadReference: BadReferenceSchema,
   BandEncodings: BandEncodingsSchema,
   BandStyle: BandStyleSchema,
-  BarnacleSpec: BarnacleSpecSchema,
   BarrierCheckpoint: BarrierCheckpointSchema,
   Base: BaseSchema,
   BaseRuns: BaseRunsSchema,
@@ -22858,6 +22675,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   CanvasViewportSpec: CanvasViewportSpecSchema,
   Cell: CellSchema,
   ChangeModelAttachment: ChangeModelAttachmentSchema,
+  CheckoutRemoved: CheckoutRemovedSchema,
   CheckpointBatches: CheckpointBatchesSchema,
   CheckpointCadence: CheckpointCadenceSchema,
   CheckpointMethodNeeded: CheckpointMethodNeededSchema,
@@ -22883,7 +22701,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentIdentity: ComponentIdentitySchema,
   ComponentListPayload: ComponentListPayloadSchema,
   ComponentListResponse: ComponentListResponseSchema,
-  ComponentMigrationInfo: ComponentMigrationInfoSchema,
   ComponentMissing: ComponentMissingSchema,
   ComponentPortAddress: ComponentPortAddressSchema,
   ComponentPortEnd: ComponentPortEndSchema,
@@ -22992,14 +22809,10 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FigureMarginParams: FigureMarginParamsSchema,
   FigurePanelMeta: FigurePanelMetaSchema,
   FigureProduct: FigureProductSchema,
-  FigureRun: FigureRunSchema,
   FigureTemplateRef: FigureTemplateRefSchema,
   FigureTraceMeta: FigureTraceMetaSchema,
   FileDifference: FileDifferenceSchema,
   FileRevisionUnavailable: FileRevisionUnavailableSchema,
-  FolderBusy: FolderBusySchema,
-  FolderNotListed: FolderNotListedSchema,
-  FolderRefused: FolderRefusedSchema,
   FollowedReference: FollowedReferenceSchema,
   FollowedValue: FollowedValueSchema,
   FunctionClass: FunctionClassSchema,
@@ -23021,7 +22834,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   HoldAttachment: HoldAttachmentSchema,
   HostClientClosed: HostClientClosedSchema,
   HostDidNotStart: HostDidNotStartSchema,
-  HostDidNotStop: HostDidNotStopSchema,
   HostDisconnected: HostDisconnectedSchema,
   HostRuntime: HostRuntimeSchema,
   HostSourceDiffers: HostSourceDiffersSchema,
@@ -23087,6 +22899,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   LocalTargetProfile: LocalTargetProfileSchema,
   LocatedSpan: LocatedSpanSchema,
   LockStale: LockStaleSchema,
+  LongReason: LongReasonSchema,
   MachineApprovalUnavailable: MachineApprovalUnavailableSchema,
   MachineQuoteUnapproved: MachineQuoteUnapprovedSchema,
   MakeAbsent: MakeAbsentSchema,
@@ -23094,6 +22907,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ManualCombination: ManualCombinationSchema,
   Marker: MarkerSchema,
   MatrixCompositionDelta: MatrixCompositionDeltaSchema,
+  MeanClockUnmatched: MeanClockUnmatchedSchema,
   Member: MemberSchema,
   MemberExposed: MemberExposedSchema,
   MemberFamily: MemberFamilySchema,
@@ -23171,6 +22985,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NewSet: NewSetSchema,
   NoAccountTarget: NoAccountTargetSchema,
   NoAttemptToResume: NoAttemptToResumeSchema,
+  NoFailedOpening: NoFailedOpeningSchema,
   NoFeedbax: NoFeedbaxSchema,
   NoScriptedWindows: NoScriptedWindowsSchema,
   NoSpace: NoSpaceSchema,
@@ -23200,6 +23015,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   OrdinalColorScale: OrdinalColorScaleSchema,
   OutcomeUnknown: OutcomeUnknownSchema,
   OutputBoundaryEnd: OutputBoundaryEndSchema,
+  OutputFormDifference: OutputFormDifferenceSchema,
   OutputNotKept: OutputNotKeptSchema,
   OutputUnreadable: OutputUnreadableSchema,
   OutputsElement: OutputsElementSchema,
@@ -23300,7 +23116,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ReplayMean: ReplayMeanSchema,
   ReplayRefused: ReplayRefusedSchema,
   ReplaySelection: ReplaySelectionSchema,
-  ReplayStartAfterBoundary: ReplayStartAfterBoundarySchema,
   ReplayTrial: ReplayTrialSchema,
   ReplayTrials: ReplayTrialsSchema,
   ReportBlock: ReportBlockSchema,
@@ -23328,9 +23143,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Rest: RestSchema,
   ResultsUnread: ResultsUnreadSchema,
   RetainedAttemptElsewhere: RetainedAttemptElsewhereSchema,
-  RetainedObservableSpec: RetainedObservableSpecSchema,
-  RetainedObservableTargetSpec: RetainedObservableTargetSpecSchema,
-  RetentionPolicySpec: RetentionPolicySpecSchema,
+  RetiredBeforeConversion: RetiredBeforeConversionSchema,
   RetirementOfKept: RetirementOfKeptSchema,
   RetirementRefused: RetirementRefusedSchema,
   RevisionChanged: RevisionChangedSchema,
@@ -23345,6 +23158,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   RunAction: RunActionSchema,
   RunAlreadyResumed: RunAlreadyResumedSchema,
   RunBase: RunBaseSchema,
+  RunHasResult: RunHasResultSchema,
   RunMemory: RunMemorySchema,
   RunMemoryChange: RunMemoryChangeSchema,
   RunPodAccountCandidate: RunPodAccountCandidateSchema,
@@ -23659,10 +23473,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInputBindingEdit: StudioInputBindingEditSchema,
   StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioInputPlace: StudioInputPlaceSchema,
-  StudioInterventionTransformSpec: StudioInterventionTransformSpecSchema,
-  StudioInterventionValueBounds: StudioInterventionValueBoundsSchema,
   StudioJobEvent: StudioJobEventSchema,
-  StudioJobEventHistory: StudioJobEventHistorySchema,
   StudioJobFrame: StudioJobFrameSchema,
   StudioJobLog: StudioJobLogSchema,
   StudioJobResumeRequest: StudioJobResumeRequestSchema,
@@ -23705,7 +23516,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioObjectivePlace: StudioObjectivePlaceSchema,
   StudioObjectiveTerm: StudioObjectiveTermSchema,
   StudioObjectiveTermValues: StudioObjectiveTermValuesSchema,
-  StudioOpenedFolder: StudioOpenedFolderSchema,
   StudioOperationDatasetPage: StudioOperationDatasetPageSchema,
   StudioPlanCheckFailed: StudioPlanCheckFailedSchema,
   StudioPlanEdge: StudioPlanEdgeSchema,
@@ -23726,6 +23536,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioPlanStepChecked: StudioPlanStepCheckedSchema,
   StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
   StudioPlanStepFailure: StudioPlanStepFailureSchema,
+  StudioPlanStepPart: StudioPlanStepPartSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
   StudioPlanSubset: StudioPlanSubsetSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,
@@ -23789,6 +23600,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
   StudioResultRecomputed: StudioResultRecomputedSchema,
   StudioResultsKept: StudioResultsKeptSchema,
+  StudioRunAttempt: StudioRunAttemptSchema,
   StudioRunDetail: StudioRunDetailSchema,
   StudioRunDetails: StudioRunDetailsSchema,
   StudioRunDetailsRead: StudioRunDetailsReadSchema,
@@ -23846,6 +23658,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,
   StudioSetView: StudioSetViewSchema,
   StudioSetViewEntry: StudioSetViewEntrySchema,
+  StudioSetViewModel: StudioSetViewModelSchema,
   StudioSetViewRequest: StudioSetViewRequestSchema,
   StudioSetsOffered: StudioSetsOfferedSchema,
   StudioSetsOfferedRequest: StudioSetsOfferedRequestSchema,
@@ -23953,10 +23766,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   TableElement: TableElementSchema,
   TableProduct: TableProductSchema,
   Takes: TakesSchema,
-  TapPositionSpec: TapPositionSpecSchema,
-  TapSpec: TapSpecSchema,
-  TapTransform: TapTransformSchema,
-  TapUIState: TapUIStateSchema,
   TargetOption: TargetOptionSchema,
   TargetRealization: TargetRealizationSchema,
   TaskDocument: TaskDocumentSchema,
@@ -24055,7 +23864,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ValueNotExpected: ValueNotExpectedSchema,
   ValueNotOneOf: ValueNotOneOfSchema,
   ValueNotValid: ValueNotValidSchema,
-  ValueSchema: ValueSchemaSchema,
   ValueType: ValueTypeSchema,
   ValueWrongType: ValueWrongTypeSchema,
   Variable: VariableSchema,

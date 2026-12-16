@@ -53,7 +53,8 @@ import {
 } from './followedBindings';
 import { ProjectEditConflictError, type ProjectEditController, type ProjectEditSnapshot } from './projectEditController';
 import type { ChangeMark, FieldModel } from '@/components/values/fieldModel';
-import { savedRunId, savedRunKey, stepSourceRows } from './projectWindowPlan';
+import { savedRunKey, stepSourceRows } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
@@ -829,7 +830,7 @@ export function useManagedAnalyze({
       {shownStatus.status === 'failed' && shownStatus.reason
         && <span className="block text-shell-muted">{shownStatus.reason}</span>}
     </p>}
-    {operation && selected && <KeepRow command={keepElement(selected)} keeps={keeps(selected)}
+    {operation && selected && <KeepRow field="keep" command={keepElement(selected)} keeps={keeps(selected)}
       size={selectedPlan?.result ? resultSize(selectedPlan.result) : undefined} />}
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}

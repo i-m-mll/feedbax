@@ -20,6 +20,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
 from feedbax.contracts.refusal import Refused
 from feedbax.web.services.side_runs import SideRuns, side_run_address
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.host import ended, token
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.inline_host import deliveries_held
@@ -52,7 +53,7 @@ def setup(inline_host, tmp_path, monkeypatch):
         "revision": snapshot.revision, "files": [{"kind": "step", "id": "train", "step": _train_step()}],
     }))
     jobs = JobService(inline_host, registries)
-    return inline_host, folders, jobs, SideRuns(folders, jobs), snapshot.project_id
+    return inline_host, folders, jobs, SideRuns(folders, jobs, lambda: LONG_RUN_THRESHOLD), snapshot.project_id
 
 
 def _refs(folders, project) -> list[str]:

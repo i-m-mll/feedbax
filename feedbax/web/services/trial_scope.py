@@ -18,10 +18,10 @@ from feedbax.contracts.project import (
     BasedDocument, Differences, Document, DocumentBase, DocumentEdit, DocumentReference, InlineBase, Payload, Project,
     DifferenceNotApplied, KeyedCollectionPath, OrderDocumentMembers, OrderProjectValue,
     RemoveDocumentValue, RemoveProjectValue,
-    SetDocumentValue, SetProjectValue, StepBase,
+    SetDocumentValue, SetProjectValue,
     apply_differences,
     apply_document_edit, based_on, diff,
-    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields, value_at,
+    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_lineage, step_set_fields, value_at,
 )
 from feedbax.contracts.project_inputs import ObjectiveDocumentReference, SweepExceptionTerms, TaskDocumentReference
 from feedbax.planner.project_plan import RunKey
@@ -46,7 +46,8 @@ from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
 from feedbax.web.services.axis_values import axis_values, values_rule
 from feedbax.web.services.authored_scope import preview_plan
-from feedbax.web.services.project_folder import ProjectFolderInvalid, preview_authored_files
+from feedbax.web.services.project_folder import preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 
 
 _SWEEP_WRITE = TypeAdapter(SetValue | RemoveValue)
@@ -294,13 +295,11 @@ def _exception_file(address, raw, where, writes):
 
 def base_descendants(project: Project, steps: Collection[str]) -> frozenset[str]:
     """The steps based, through ``base: {step}`` at any depth, on one of ``steps``; they read everything stored there."""
-    found = set(steps)
-    while added := {
-        name for name, step in project.steps.items()
-        if name not in found and isinstance(step.base, StepBase) and step.base.step in found
-    }:
-        found |= added
-    return frozenset(found - set(steps))
+    chosen = frozenset(steps)
+    return frozenset(
+        name for name in project.steps
+        if name not in chosen and not chosen.isdisjoint(step_lineage(project.steps, name)[1:])
+    )
 
 
 def reached_steps(project: Project, chosen: Collection[str]) -> frozenset[str]:
@@ -516,15 +515,6 @@ def _step_references(
     return dict(_references(payload)) if payload is not None else {}
 
 
-def _step_chain(project: Project, step: str) -> int:
-    depth, seen = 0, {step}
-    while isinstance(base := project.steps[step].base, StepBase) and base.step in project.steps and base.step not in seen:
-        step = base.step
-        seen.add(step)
-        depth += 1
-    return depth
-
-
 def _slot_write(payload: Any, slot: str, document: str) -> OverridePatch:
     """The write that gives a step whose payload is ``payload`` a reference of its own to ``document`` in ``slot``."""
     reference = {"document": document}
@@ -677,7 +667,7 @@ class _Store:
                 raise ProjectFolderInvalid(f"{member_name(before.steps, next(iter(missing)))} reads the document only through its sweep.")
             names = ", ".join(member_name(before.steps, step) for step in sorted(missing))
             raise ProjectFolderInvalid(f"{names} read the document only through their sweeps.")
-        for step in sorted(desired.keys() | slots.keys(), key=lambda name: (_step_chain(before, name), name)):
+        for step in sorted(desired.keys() | slots.keys(), key=lambda name: (len(step_lineage(before.steps, name)), name)):
             composed = _step_references(self.view, step, regions=self.regions)
             writes = [
                 OverridePatch(path=".".join(path), op="replace" if path in composed else "add",

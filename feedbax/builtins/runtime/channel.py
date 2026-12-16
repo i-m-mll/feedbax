@@ -20,7 +20,6 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue
 from feedbax.contracts.portable import ComponentOptions, PassedSignal, Ports
@@ -438,7 +437,7 @@ class SignalChannel(GraphNode):
 class Channel(SignalChannel, Component):
     """Delay a signal by a fixed number of steps, optionally adding noise."""
 
-    component_history = History(Change(2, identity=True))
+    component_revision = 2
     model_facts = ModelFacts(states=(
         StateValue("output", ("output",), "1", "unit", ("output",), reset=StateReset(), subtree=True),
         StateValue("queue", ("queue",), "1", "unit", ("output",), subtree=True),

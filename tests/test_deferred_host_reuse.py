@@ -55,11 +55,11 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                     "encode": {"x": "time", "y": "value"}}],
     })
     plot = store_request(blobs, encode_request(RenderRequestSpec(document=figures), {
-        "series": (InputMember(key="data", reference=ProductRef(request_id=series.id, role="series")),),
+        "series": (InputMember(reference=ProductRef(request_id=series.id, role="series")),),
     }))
     report = store_request(blobs, encode_request(
         ReportRequestSpec(document=ReportDocument(title="Report", blocks=(ReportFigure(figure="plot"),))),
-        {"plot": (InputMember(key="figure", reference=ProductRef(request_id=plot.id, role="figure")),)},
+        {"plot": (InputMember(reference=ProductRef(request_id=plot.id, role="figure")),)},
     ))
     data = publish_dataset(blobs, Dataset.from_arrays(
         {"value": Variable(np.array([2.0, 3.0]), ("time",))},
@@ -167,27 +167,36 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert reserved["state"] == "reused"
         assert json.loads(reserved["outcome"])["retained_attempt"] == old_plot.id
         assert [row["id"] for row in store.ready()] == [dependent.id]
-        assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
+        reader = store.get(dependent.id)
+        assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
         if action == "reuse":
             # An earlier release made the retained attempt's row as one collected from another Host; step 9 deletes
-            # it, and its reader binds to the reservation's receipt.
+            # it, and its reader binds to the reservation's receipt. Version 8 keyed a job by the Store's own id;
+            # step 13 joins that to the path.
             with store.db:
                 store.db.execute(
                     "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
                 )
+                store.db.execute("DROP TABLE conversions")
+                store.db.execute("ALTER TABLE jobs DROP COLUMN before_conversion")
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
                 store.db.execute("DROP INDEX jobs_by_store_state")
+                store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
+                store.db.execute("DROP TABLE job_reads")
+                store.db.execute("ALTER TABLE jobs DROP COLUMN resumable")
                 store.db.execute("PRAGMA user_version=8")
+                store.db.execute("UPDATE jobs SET store_id=? WHERE store_id IS NOT NULL", (blobs.read_stored_id(),))
             store.db.close()
             store = Store(path)
             assert store.get(old_plot.id) is None and store.get(new_plot.id)["state"] == "reused"
-            assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
+            reader = store.get(dependent.id)
+            assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
     elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:
         assert reserved["state"] == ("stopped" if action == "stop" else "blocked")
         if action == "product_missing":
-            assert json.loads(reserved["outcome"])["error"]["code"] == "dependency_corrupt"
+            assert json.loads(reserved["outcome"])["error"]["code"] == "output_unreadable"
         assert store.get(dependent.id)["state"] == "blocked"
         assert store.ready() == []
     store.db.close()

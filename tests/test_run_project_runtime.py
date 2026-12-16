@@ -18,7 +18,7 @@ import pytest
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.plan_history import plan_run_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -30,6 +30,7 @@ from tests.support.device_number import boot
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, environment_project, rollout_project
 from tests.support.saved_project import save_project
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import ended
 from tests.support.run_project_runtime import REPO, STUDIO, _fake_uv, install_package, _interpreter, uv_project
 
@@ -220,7 +221,8 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
     home = tmp_path / "home"
-    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
+    paths = AppPaths.resolve(instance_root=home)
+    host = HostClient(paths.host, interpreter=None)
 
     try:
         for current in (1, 2):
@@ -251,4 +253,5 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
             (recorded,) = [entry for entry in evidence.trace.sources if entry.path.path == source.name]
             assert recorded.content.sha256 == sha256(data).hexdigest()
     finally:
+        end_service(paths)
         host.shutdown()

@@ -92,9 +92,9 @@ os.chdir({str(login)!r})
 os.environ["UV_OFFLINE"] = "true"
 os.environ.pop("PYTHONPATH", None)
 os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
-if "feedbax.orchestration.venue_jobs" in forwarded and Path({str(lost_reply)!r}).exists():
+if "feedbax.orchestration.venue_admissions" in forwarded and "--" in forwarded and Path({str(lost_reply)!r}).exists():
     result = subprocess.run(forwarded, input=sys.stdin.buffer.read(), capture_output=True, check=True)
-    assert b'"value"' in result.stdout
+    assert b'"running"' in result.stdout
     Path({str(lost_reply)!r}).unlink()
     sys.exit(74)
 os.execvp(forwarded[0], forwarded)
@@ -407,7 +407,7 @@ def observe(state, ctx):
                 return terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
             settled = wait_until(terminal)
-            assert [row[1] for row in settled] == ["succeeded"], settled
+            assert [row[1] for row in settled] == ["succeeded"], str(settled)
             record = run.driver.record(request.id)
             assert record.realization.probe["project"] == request.project.model_dump(mode="json")
             installed = subprocess.check_output([
@@ -495,7 +495,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
     gate.touch()
     rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
-    assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
+    assert [row[1] for row in rows] == ["succeeded", "succeeded"], str(rows)
     gate.unlink()
 
     reconnected = provider.jobs(driver, request.id)

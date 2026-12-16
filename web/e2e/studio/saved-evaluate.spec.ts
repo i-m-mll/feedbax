@@ -7,7 +7,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
-import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
+import { savedRunId } from '../../src/features/projectFolder/planShares';
 import { studioBytes, studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';
@@ -447,23 +447,42 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   await expect(mass).toHaveValue('2');
   await model.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } });
   await expect(stepField).toBeEditable();
+  const changedId = row(changed, selectedKey)?.request_id;
   const clock = await stepField.inputValue();
   await enter(stepField, '0.03 s');
   await expect(stepField).toBeEditable();
   await expect(stepField).toHaveValue('0.03 s');
+  // The Evaluate runs the Model it names at that Model's clock.
+  await expect.poll(async () => row(await plan(), selectedKey)?.request_id ?? changedId).not.toBe(changedId);
+  expect(row(await plan(), selectedKey)?.can_run).toBe(true);
+  expect(await selectedProblem()).toBeUndefined();
+  await enter(stepField, clock);
+  await expect.poll(async () => row(await plan(), selectedKey)?.request_id).toBe(changedId);
+
+  await model.locator('[data-id="cell"] header').click();
+  const hidden = inspector.getByRole('textbox', { name: 'Hidden size', exact: true });
+  const trainedSize = await hidden.inputValue();
+  const refusal = 'The values of Recurrent controller have other shapes here.';
+  await enter(hidden, String(Number(trainedSize) + 1));
   await expect.poll(selectedProblem).toMatchObject({
-    detail: 'This Model field changes the trained graph interface or clock',
+    detail: refusal,
     at: {
-      part: { part: 'model', document: 'point-mass', member: { element: { kind: 'field', path: ['step_seconds'] } } },
+      part: { part: 'model', document: 'point-mass', member: { element: {
+        kind: 'field', parent: { kind: 'component', id: 'cell' }, path: ['fields', 'hidden_size'],
+      } } },
     },
   });
+  await expect(hidden).toHaveAccessibleDescription(new RegExp(refusal));
   await tab(page, 'runs').click();
   await expect(runsTable(page).getByText(studioRunStatus('cannot_run'), { exact: true })).toBeVisible();
-  await expect(inspector).toContainText('Model · This Model field changes the trained graph interface or clock');
+  await expect(inspector).toContainText(`Model · ${refusal}`);
   await tab(page, 'model').click();
-  await expect(stepField).toBeEditable();
-  await enter(stepField, clock);
-  await expect.poll(async () => row(await plan(), selectedKey)?.request_id).toBe(row(changed, selectedKey)?.request_id);
+  await model.focus();
+  await page.keyboard.press('Meta+Z');
+  await expect.poll(async () => row(await plan(), selectedKey)?.request_id).toBe(changedId);
+  expect(await selectedProblem()).toBeUndefined();
+  await model.locator('[data-id="cell"] header').click();
+  await expect(hidden).toHaveValue(trainedSize);
   await tab(page, 'runs').click();
   await chooseRow();
   const [evaluation] = await submit(page, path, selectedKey.step);

@@ -319,9 +319,8 @@ def test_thelen_model_slot_rebuilds_owner_from_restored_source_values(tmp_path, 
         step_inputs, template.init_state(key=key), key=key, n_steps=4,
     )[0]["force"])
     np.testing.assert_allclose(actual["force"], expected["force"], rtol=2e-7)
-    variables, coordinates = capture.dataset_fields(
-        [history], axes=("checkpoint", "condition", "trial"),
-    )
+    variables = capture.dataset_fields([history], axes=("checkpoint", "condition", "trial"))
+    coordinates = {}
     coordinates["state_time"] = Variable(np.arange(5) * muscle.dt, ("state_time",), units="s")
     coordinates["trial"] = Variable(np.array(["thelen"]), ("trial",))
     dataset = Dataset.from_arrays(variables, coords=coordinates)

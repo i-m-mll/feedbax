@@ -293,19 +293,37 @@ def reference_model(subject: _Selection, read_document: Callable[[str], Document
     return (name, root.payload) if isinstance(root.payload, dict) else None
 
 
-def shared_model(models: Iterable[StepModel | None], path: str = "inputs.subject") -> StepModel | None:
-    """The one Model document, by key, that every member reads; None when a member reads none.
-
-    Raises ModelsDiffer at ``path`` when members read different Models.
-    """
+def _distinct(models: Iterable[StepModel | None]) -> tuple[StepModel, ...]:
+    """The distinct Model documents, by key, of ``models``; empty when one of them is None."""
     found: dict[str, StepModel] = {}
     for model in models:
         if model is None:
-            return None
+            return ()
         found.setdefault(model[0], model)
-    if len(found) > 1:
+    return tuple(found.values())
+
+
+def _one(models: tuple[StepModel, ...], path: str) -> StepModel | None:
+    if len(models) > 1:
         raise ModelsDiffer(path)
-    return next(iter(found.values()), None)
+    return models[0] if models else None
+
+
+def document_subject_models(
+    resolved: ResolvedStep, read_document: Callable[[str], Document | None],
+) -> tuple[StepModel, ...]:
+    """Each Model document the members of an Evaluate's document subject read; empty for a subject of steps, or
+    when a member reads none."""
+    subject = resolved.inputs.get("subject")
+    selections = subject if isinstance(subject, list) else [subject]
+    if not selections or not all(isinstance(item, InitialModelReference | LoadedModelReference) for item in selections):
+        return ()
+    models: dict[tuple[str, str], StepModel | None] = {}
+    for item in selections:
+        at = (item.kind, item.source.document)
+        if at not in models:
+            models[at] = reference_model(item, read_document)
+    return _distinct(models.values())
 
 
 def document_subject_model(
@@ -315,50 +333,37 @@ def document_subject_model(
 
     Raises ModelsDiffer at ``path`` when its members read different Models.
     """
-    subject = resolved.inputs.get("subject")
-    selections = subject if isinstance(subject, list) else [subject]
-    if not selections or not all(isinstance(item, InitialModelReference | LoadedModelReference) for item in selections):
-        return None
-    models: dict[tuple[str, str], StepModel | None] = {}
-    for item in selections:
-        at = (item.kind, item.source.document)
-        if at not in models:
-            models[at] = reference_model(item, read_document)
-    return shared_model(models.values(), path)
+    return _one(document_subject_models(resolved, read_document), path)
 
 
-def step_model(project: Project, step: str, _active: frozenset[str] = frozenset()) -> StepModel | None:
-    """The Model document every run of a Train or Evaluate step reads: the one it names itself, else the one every
-    selection of its subject reads; None when there is none.
-
-    Raises ModelsDiffer when the selections of its subject read different Models.
-    """
+def step_models(project: Project, step: str, _active: frozenset[str] = frozenset()) -> tuple[StepModel, ...]:
+    """Each Model document the runs of a Train or Evaluate step read: the one it names itself, else those the
+    selections of its subject read; empty when a run reads none."""
     authored = project.steps.get(step)
     if step in _active or authored is None or authored.kind not in ("train", "evaluate"):
-        return None
+        return ()
     template = compose_step(project, step)
     resolved = template if isinstance(template, ProjectDiagnostic) else template.resolve()
     if isinstance(resolved, ProjectDiagnostic):
-        return None
+        return ()
     model = model_slot(resolved.payload, resolved.document_ids, resolved.document_pointers)
     if model is not None or authored.kind != "evaluate":
-        return model
+        return (model,) if model is not None else ()
     subject = resolved.inputs.get("subject")
-    if not isinstance(subject, StepReference | list):
-        return document_subject_model(resolved, project.documents.get)
-    selections = step_selections(subject)
+    selections = step_selections(subject) if isinstance(subject, StepReference | list) else ()
     if not selections:
-        return document_subject_model(resolved, project.documents.get)
+        return document_subject_models(resolved, project.documents.get)
     active = _active | {step}
-    return shared_model(step_model(project, name, active) for name in dict.fromkeys(item.step for item in selections))
+    read = [step_models(project, name, active) for name in dict.fromkeys(item.step for item in selections)]
+    return () if not all(read) else _distinct(model for models in read for model in models)
 
 
-def readable_step_model(project: Project, step: str) -> StepModel | None:
-    """The step's Model, or None when the members of its subject read different Models."""
-    try:
-        return step_model(project, step)
-    except ModelsDiffer:
-        return None
+def step_model(project: Project, step: str) -> StepModel | None:
+    """The one Model document every run of a Train or Evaluate step reads; None when there is none.
+
+    Raises ModelsDiffer when the selections of its subject read different Models.
+    """
+    return _one(step_models(project, step), "inputs.subject")
 
 
 def step_training(project: Project, step: str) -> Payload | None:
@@ -389,17 +394,18 @@ def trial_model_path(payload: Payload) -> tuple[str, ...]:
 
 
 def sets_offered(project: Project, step: str) -> tuple[str, ...]:
-    """The Sets that fit a Train, Evaluate or Synthesize step: every change of every entry applies to its Model."""
+    """The Sets that fit a Train, Evaluate or Synthesize step: every change of every entry applies to each Model
+    its runs read."""
     if not STEP_KINDS[project.steps[step].kind].sets_across_runs:
         return ()
-    model = readable_step_model(project, step)
+    models = step_models(project, step)
     offered = []
     for name, document in project.documents.items():
         if document.schema_id != SET_DOCUMENT_SCHEMA_ID:
             continue
         try:
-            if model is not None:
-                check_fit(read_set(project.documents.get, name), model[1])
+            for _, payload in models:
+                check_fit(read_set(project.documents.get, name), payload)
         except ValueError:
             continue
         offered.append(name)

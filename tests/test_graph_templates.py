@@ -6,9 +6,7 @@ import equinox as eqx
 import pytest
 
 from feedbax.builtins.runtime.channel import Channel
-from feedbax.builtins.runtime.components import DelayLine, Linear
-from feedbax.builtins.runtime.filters import FirstOrderFilter
-from feedbax.runtime.graph import Graph, GraphTraceRequest, Wire, init_state_from_component
+from feedbax.runtime.graph import Graph, GraphTraceRequest, init_state_from_component
 from feedbax.builtins.templates.templates import (
     network_template_graph,
     recurrent_graph_input_initializer,
@@ -19,10 +17,8 @@ from feedbax.builtins.templates.templates import (
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
 from feedbax.compiler.normalization import normalize_graph_for_studio_authoring
 from feedbax.builtins.models.networks import LeakyRNNCell, VanillaRNN
-from feedbax.models.controllers import recurrent_controller
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.compiler.prototypes import infer_node_input_prototypes
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.component_registry import ComponentParamValidationError
@@ -85,11 +81,6 @@ def test_vanilla_rnn_network_subgraph_runs_and_serializes_roundtrip() -> None:
     assert outputs["output"].shape == (3, 2)
     assert outputs["hidden"].shape == (3, 4)
 
-    serialized = graph_to_spec(graph, application_registries().components)
-    runtime_roundtrip = GraphSpec.model_validate_json(serialized.model_dump_json())
-    assert runtime_roundtrip.nodes["cell"].type == "feedbax.VanillaRNN"
-    assert runtime_roundtrip.nodes["cell"].params["activation"] == "tanh"
-
 
 def test_noisy_vanilla_rnn_rollout_preserves_float32_under_x64(enable_jax_x64) -> None:
     spec = recurrent_controller_template_graph(
@@ -121,7 +112,7 @@ def test_noisy_vanilla_rnn_rollout_preserves_float32_under_x64(enable_jax_x64) -
     ("cell_use_bias", "readout_use_bias"),
     [(False, False), (True, True)],
 )
-def test_vanilla_rnn_bias_configuration_survives_runtime_roundtrip(
+def test_vanilla_rnn_bias_configuration_reaches_runtime(
     cell_use_bias: bool,
     readout_use_bias: bool,
 ) -> None:
@@ -138,18 +129,11 @@ def test_vanilla_rnn_bias_configuration_survives_runtime_roundtrip(
     }})
 
     graph = spec_to_graph(authored, installed_component_registry())
-    serialized = graph_to_spec(graph, application_registries().components)
-    restored_spec = GraphSpec.model_validate_json(serialized.model_dump_json())
-    restored_graph = spec_to_graph(restored_spec, installed_component_registry())
-    canonical = graph_to_spec(restored_graph, application_registries().components)
 
-    assert serialized.nodes["cell"].params["use_bias"] is cell_use_bias
-    assert serialized.nodes["readout"].params["use_bias"] is readout_use_bias
-    assert restored_graph.nodes["cell"].cell.use_bias is cell_use_bias
-    assert restored_graph.nodes["readout"].use_bias is readout_use_bias
-    assert (restored_graph.nodes["cell"].cell.bias is not None) is cell_use_bias
-    assert (restored_graph.nodes["readout"].layer.bias is not None) is readout_use_bias
-    assert canonical.model_dump(mode="json") == serialized.model_dump(mode="json")
+    assert graph.nodes["cell"].cell.use_bias is cell_use_bias
+    assert graph.nodes["readout"].use_bias is readout_use_bias
+    assert (graph.nodes["cell"].cell.bias is not None) is cell_use_bias
+    assert (graph.nodes["readout"].layer.bias is not None) is readout_use_bias
 
 
 def test_vanilla_rnn_omitted_bias_configuration_keeps_enabled_default() -> None:
@@ -168,12 +152,9 @@ def test_vanilla_rnn_omitted_bias_configuration_keeps_enabled_default() -> None:
     }})
 
     graph = spec_to_graph(authored, installed_component_registry())
-    serialized = graph_to_spec(graph, application_registries().components)
 
     assert graph.nodes["cell"].cell.use_bias is True
     assert graph.nodes["readout"].use_bias is True
-    assert serialized.nodes["cell"].params["use_bias"] is True
-    assert serialized.nodes["readout"].params["use_bias"] is True
 
 
 def test_network_hidden_type_normalization_preserves_vanilla_and_rejects_unknown() -> None:
@@ -419,55 +400,6 @@ def test_compiled_nested_recurrent_rollout_seeds_from_parent_wire() -> None:
     assert jnp.array_equal(trace[state_selector], history.nested.delay.output[1:])
 
 
-def _constant_recurrent_spec() -> GraphSpec:
-    return GraphSpec(
-        nodes={
-            "gain": ComponentSpec(
-                type="feedbax.Gain",
-                params={"gain": 0.5},
-                input_ports=["input"],
-                output_ports=["output"],
-            )
-        },
-        wires=[
-            WireSpec(
-                source_node="gain",
-                source_port="output",
-                target_node="gain",
-                target_port="input",
-                recurrent_initializer={
-                    "kind": "constant",
-                    "scope": "trial",
-                    "value": [8.0, 10.0],
-                    "dtype": "float32",
-                    "state_slot": "input",
-                },
-            )
-        ],
-        input_ports=[],
-        output_ports=["out"],
-        output_bindings={"out": ("gain", "output")},
-    )
-
-
-@pytest.mark.parametrize(
-    ("spec", "seed"),
-    [
-        (_graph_input_recurrent_spec, ("__graph__", "seed")),
-        (_node_output_recurrent_spec, ("__graph__", "context")),
-        (_constant_recurrent_spec, None),
-    ],
-    ids=["graph-input", "node-output", "constant"],
-)
-def test_recurrent_initializer_survives_runtime_roundtrip_verbatim(spec, seed) -> None:
-    authored = spec()
-    prototypes = {} if seed is None else {seed: jnp.zeros((2,))}
-
-    restored = graph_to_spec(spec_to_graph(authored, installed_component_registry(), input_prototypes=prototypes), application_registries().components)
-
-    assert restored.wires[0].recurrent_initializer == authored.wires[0].recurrent_initializer
-
-
 @pytest.mark.parametrize(
     ("spec", "seed"),
     [(_graph_input_recurrent_spec, "seed"), (_node_output_recurrent_spec, "context")],
@@ -538,31 +470,6 @@ def test_authoring_normalization_does_not_turn_unsupported_runtime_params_into_p
     assert normalized.subgraphs is None
     assert normalized.nodes["network"].type == "feedbax.RecurrentController"
     assert "modulator_input" not in normalized.nodes["network"].params
-
-
-def test_nested_recurrent_graph_serialization_requires_authored_subgraph_identity() -> None:
-    network = recurrent_controller(
-        input_size=4,
-        hidden_size=3,
-        out_size=2,
-        key=jax.random.PRNGKey(5),
-        components=application_registries().components,
-    )
-    with pytest.raises(ValueError):
-        graph_to_spec(
-            Graph(
-                nodes={"network": network},
-                input_ports=["input", "feedback"],
-                output_ports=["output", "hidden"],
-                input_bindings={
-                    "input": ("network", "input"),
-                    "feedback": ("network", "feedback"),
-                },
-                output_bindings={
-                    "output": ("network", "output"),
-                    "hidden": ("network", "hidden"),
-                },
-            ), application_registries().components)
 
 
 def test_linear_activation_from_graph_spec_is_honored() -> None:
@@ -733,60 +640,6 @@ def test_simple_feedback_template_infers_feedback_motor_and_force_filter_shapes(
     )
 
     assert outputs["effector"].pos.shape == (4, 2)
-
-
-def test_stateful_input_shape_fields_round_trip() -> None:
-    graph = Graph(
-        nodes={
-            "source": Linear(2, 3, key=jax.random.PRNGKey(0)),
-            "channel": Channel(delay=1, add_noise=False, input_proto=jnp.zeros(3)),
-            "delay": DelayLine(delay=1, input_proto=jnp.zeros(3)),
-            "filter": FirstOrderFilter(input_proto=jnp.zeros(3)),
-        },
-        wires=(
-            Wire("source", "output", "channel", "input"),
-            Wire("channel", "output", "delay", "input"),
-            Wire("delay", "output", "filter", "input"),
-        ),
-        input_ports=("input",),
-        output_ports=("output",),
-        input_bindings={"input": ("source", "input")},
-        output_bindings={"output": ("filter", "output")},
-    )
-
-    spec = graph_to_spec(graph, application_registries().components)
-    assert spec.nodes["channel"].params["input_shape"] == [3]
-    assert spec.nodes["delay"].params["input_shape"] == [3]
-    assert spec.nodes["filter"].params["input_shape"] == [3]
-
-    restored = spec_to_graph(spec, installed_component_registry())
-    assert restored.nodes["channel"].input_proto.shape == (3,)
-    assert restored.nodes["delay"].input_proto.shape == (3,)
-    assert restored.nodes["filter"].input_proto.shape == (3,)
-
-
-def test_spec_to_graph_round_trips_external_boundary_verbatim() -> None:
-    spec = GraphSpec(
-        nodes={
-            "gain": ComponentSpec(
-                type="feedbax.Gain",
-                params={"gain": 2.0},
-                input_ports=["input"],
-                output_ports=["output"],
-            )
-        },
-        input_ports=["target"],
-        output_ports=["readout"],
-        input_bindings={"target": ("gain", "input")},
-        output_bindings={"readout": ("gain", "output")},
-    )
-
-    round_tripped = graph_to_spec(spec_to_graph(spec, installed_component_registry()), application_registries().components)
-
-    assert round_tripped.input_ports == spec.input_ports
-    assert round_tripped.output_ports == spec.output_ports
-    assert round_tripped.input_bindings == spec.input_bindings
-    assert round_tripped.output_bindings == spec.output_bindings
 
 
 def test_stateful_prototype_preflight_error_includes_node_and_port() -> None:

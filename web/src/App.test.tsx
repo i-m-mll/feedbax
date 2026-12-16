@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { StrictMode, type PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openProjectFolder } from '@/api/projectFolders';
+import { ApiRequestError } from '@/api/request';
 import App from './App';
 import { studioName } from '@/components/activity/studioVocabulary';
 
@@ -56,7 +57,7 @@ it('opens once through an alias and binds the window to the returned project', a
   expect(new Set(bindJobs.mock.calls.flat())).toEqual(new Set(['opened-project']));
 });
 
-it('keeps a palette opened while the project loads open once the project window replaces the loading one', async () => {
+it('keeps Settings and a palette opened while the project loads open once the project window replaces the loading one', async () => {
   let release!: () => void;
   vi.mocked(openProjectFolder).mockReturnValue(new Promise((resolve) => {
     release = () => resolve(opened('Reaching', 'held-project'));
@@ -66,9 +67,31 @@ it('keeps a palette opened while the project loads open once the project window 
       <App projectId="held-project" />
     </QueryClientProvider>,
   );
+  fireEvent.click(screen.getByRole('button', { name: studioName('settings') }));
   fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
   expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
   release();
   expect(await screen.findByRole('heading', { name: 'Reaching', level: 1 })).toBeTruthy();
   expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
+  expect(screen.getByRole('region', { name: studioName('settings') })).toBeTruthy();
+});
+
+// Catches a title bar left as the window's ticket had it: a page that is loaded, or opens at last, asks for it once.
+it('has the native host find the represented document once the project is read or refused', async () => {
+  const windowAction = vi.fn(async () => {});
+  vi.stubGlobal('__FEEDBAX_STUDIO_MENU__', { publish: async () => {}, windowAction });
+  const replaced = new ApiRequestError('http', '/open', 'Replaced', { status: 422, refusals: [{ code: 'project_folder_replaced' }] });
+  vi.mocked(openProjectFolder).mockRejectedValueOnce(replaced).mockResolvedValueOnce(opened('Reaching', 'reach'));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <App projectId="reach" />
+    </QueryClientProvider>,
+  );
+  // While it loads, the window may offer another Retry, for a Service that does not answer.
+  await screen.findByText('Replaced');
+  const retry = screen.getByRole('button', { name: studioName('retry') });
+  await waitFor(() => expect(windowAction.mock.calls).toEqual([[{ kind: 'representedDocument' }]]));
+  fireEvent.click(retry);
+  await screen.findByText('Reaching');
+  await waitFor(() => expect(windowAction).toHaveBeenCalledTimes(2));
 });

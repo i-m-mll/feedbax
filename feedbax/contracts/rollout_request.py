@@ -1,9 +1,10 @@
 """What a rollout Evaluate request must hold to run: the checks the compiler states as a row's Problem and admission
 and the workers apply to the request they decode."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.base import validation_failures
@@ -34,7 +35,8 @@ def evaluation_checkpoint_coordinates(subject: EvaluationSubject) -> tuple[int, 
 
 
 def check_rollout_request(
-    spec: EvaluationRequestSpec, inputs: Mapping[str, Sequence[InputMember]],
+    spec: EvaluationRequestSpec, inputs: Mapping[str, Sequence[InputMember]], *,
+    read: Callable[[JsonValue], RolloutParameters] = partial(read_payload, RolloutParameters),
 ) -> tuple[RolloutParameters, EvaluationSubject]:
     """The parameters and subject of a rollout of ``spec`` reading ``inputs``, or ``CannotRun`` with why it cannot run.
     The compiler states it as the row's Problem; admission and the workers apply it to the request they decode."""
@@ -66,14 +68,14 @@ def check_rollout_request(
     except ValueError as error:
         raise CannotRun("/inputs/subject/checkpoint", str(error)) from error
     try:
-        params = read_payload(RolloutParameters, spec.params)
+        params = read(spec.params)
     except ValidationError as error:
         failure = validation_failures(error, "params")[0]
         path = pointer(tuple(map(str, failure.loc)))
         raise CannotRun(path, failure.message) from error
     if params.best_variant_tasks and (
         not isinstance(subject, BestRank)
-        or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}
+        or params.best_variant_tasks.keys() - {candidate.request_id for candidate in subject.candidates}
     ):
         raise CannotRun("/params/best_variant_tasks", "Task variants must name candidates of the ranked subject")
     for path, patch in authored_variation(params.variation):

@@ -9,7 +9,8 @@ import type {
 } from '@/generated/studioContracts';
 import type { StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
-import { ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
+import { withParts } from '@/test/planReplies';
+import { ProjectWindowPage } from '@/features/projectWindow/ProjectWindow';
 
 const ports = vi.hoisted(() => [] as StudioJobPort[]);
 vi.mock('@/jobs/studioJobStream', () => ({
@@ -91,14 +92,14 @@ async function checkOneStep(count: number) {
     const { pathname } = new URL(String(input), 'http://localhost');
     requests.push(pathname);
     const body = pathname.endsWith('/plan-structure') ? project.structure : pathname.endsWith('/train-runs') ? project.full : undefined;
-    return body ? Response.json(body) : new Response(null, { status: 404 });
+    return body ? Response.json(withParts(body)) : new Response(null, { status: 404 });
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
     <QueryClientProvider client={client}>
-      <ProjectWindowPalette>
+      <ProjectWindowPage>
         <StudioJobsProvider projectId="reach"><StudioProjectWorkspace document={project.document} /></StudioJobsProvider>
-      </ProjectWindowPalette>
+      </ProjectWindowPage>
     </QueryClientProvider>,
   );
   const done = () => container.querySelectorAll('[data-map-card] [data-status-mark="succeeded"]').length;
@@ -111,7 +112,7 @@ async function checkOneStep(count: number) {
 
   const step = project.steps[3];
   const checked: StudioPlanStepChecked = {
-    project_id: 'reach', revision, step: { variant: 'base', step_id: step }, check: 1, runs: project.reply([step], 'succeeded'),
+    project_id: 'reach', revision, step: { variant: 'base', step_id: step }, check: 1, runs: withParts(project.reply([step], 'succeeded')),
   };
   const before = requests.length;
   cards.renders = 0;
@@ -132,8 +133,8 @@ it('a checked step is drawn Done on its card from its event alone', async () => 
 }, 60_000);
 
 // The page draws what it is sent ([issue:3274399]): one step's check renders that step's card and no other, at any size
-// of project. Today every card renders several times over (444 renders at 111 steps); design B removes the mark.
-it.fails('one checked step renders one card, at 111 steps and at three times as many', async () => {
+// of project.
+it('one checked step renders one card, at 111 steps and at three times as many', async () => {
   const small = await checkOneStep(111);
   cleanup();
   const large = await checkOneStep(333);

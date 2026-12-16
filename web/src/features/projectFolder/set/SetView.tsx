@@ -42,7 +42,7 @@ import { stepRead } from '../stepReads';
 import { Initializes } from '../task/TaskVariables';
 import { fits, sameType, startOf, typeName } from '../task/trialTask';
 import type { EntryScope, SetShown } from './setShown';
-import { projectSets, setSteps, stepSetUses, type SetUse } from './setReads';
+import { entryOnModels, problemsByModel, projectSets, setSteps, stepSetUses, type SetUse } from './setReads';
 
 type EntryCommand<K extends SetCommand['kind']> = Omit<Extract<SetCommand, { kind: K }>, 'step' | 'set' | 'entry' | 'kind'>;
 /** A refusal's reason, or nothing once the edit is stored or kept. */
@@ -195,7 +195,7 @@ function columnLabels(view: StudioSetView, added: readonly string[]) {
 }
 
 /** The entries table: Name, Over, a column per variable label, then Alters, with a family's members beneath it. */
-function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView }) {
+function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioSetView; entries: readonly StudioSetViewEntry[] }) {
   const edits = setEdits(model);
   const { marks } = model;
   const [added, setAdded] = useState<readonly string[]>([]);
@@ -252,11 +252,11 @@ function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView })
       <TableAddColumn />
     </TableHeaderRow></thead>
     <tbody>
-      {view.entries.map((entry, index) => {
+      {entries.map((entry, index) => {
         const open = opened.has(entry.key);
         const chosen = marks.scope?.entry === entry.key;
         return <Fragment key={entry.key}>
-          <EntryRow entry={entry} index={index} count={view.entries.length} labels={labels} adding={addingColumn}
+          <EntryRow entry={entry} index={index} count={entries.length} labels={labels} adding={addingColumn}
             open={open} toggle={() => toggle(entry.key)} chosen={chosen}
             related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
             renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
@@ -458,11 +458,15 @@ function NewEntry({ add, done, cells }: { add(label: string): Promise<string | u
   </TableRow>;
 }
 
-/** The Set view's body: the entries table of the shown Set on the step's Model. */
+/** The Set view's body: the entries table of the shown Set on each Model the step's runs read, named when they are several. */
 function SetBody({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
-  return <StudioRegion state={studioReadState('set', read.data, read.error, () => { void read.refetch(); })}>
-    {read.data && <SetTable model={model} view={read.data} />}
+  const view = read.data;
+  return <StudioRegion state={studioReadState('set', view, read.error, () => { void read.refetch(); })}>
+    {view?.models.map((drawn, index) => <section key={drawn.label ?? index} className="space-y-1">
+      {drawn.label != null && <h2 className="font-medium">{drawn.label}</h2>}
+      <SetTable model={model} view={view} entries={drawn.entries} />
+    </section>)}
   </StudioRegion>;
 }
 
@@ -514,8 +518,10 @@ function SetInspector({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const label = labelOf(project.documents, shown.set);
   const steps = setSteps(model.steps, shown.set);
-  const entries = read.data?.entries ?? [];
-  const placed = entries.filter(({ changes }) => !changes?.some(({ between_runs }) => between_runs)).length;
+  const models = read.data?.models ?? [];
+  const entries = models[0]?.entries ?? [];
+  const placed = entries.filter(({ key }) => models.every((drawn) =>
+    !drawn.entries.find((entry) => entry.key === key)?.changes?.some(({ between_runs }) => between_runs))).length;
   return <Inspector name={label} type={studioName('set')}>
     {steps.length > 0 && <FieldRow {...studioLabel('steps')}>
       <ul className="grid gap-0.5">
@@ -569,7 +575,9 @@ function AddName({ name: id, subject, add }: { name: StudioNameId; subject?: str
  * named values, and its variables. An index added by name and not yet given a rule or a value is held here until it
  * is, as Frame 10 draws it.
  */
-function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSetViewEntry }) {
+function EntryInspector({ model, drawn }: { model: SetViewModel; drawn: ReturnType<typeof entryOnModels> }) {
+  const [{ entry }] = drawn;
+  const problems = problemsByModel(drawn);
   const edits = setEdits(model);
   const applies = model.sets.applies;
   const [pending, setPending] = useState<readonly string[]>([]);
@@ -592,7 +600,11 @@ function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSe
   </InlineEdit>}
   type={<span className="flex items-center gap-1"><StudioName id="entry" /><FamilyCount count={entry.member_count} /></span>}>
     {refusal && <p role="alert">{refusal}</p>}
-    {entry.problems?.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    {problems.every.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    {problems.models.map(({ label, problems }) => <section key={label} className="space-y-1">
+      <h2 className="font-medium">{label}</h2>
+      {problems.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    </section>)}
     {family && <ValueField model={{
       ...rawField({ id: `${entry.key}:member-names`, ...studioLabel('memberNames'), type: { kind: 'string' }, value: entry.member_names ?? '',
         change: applies ? (template) => write(studioName('memberNames'), 'set_entry_member_names',
@@ -706,8 +718,8 @@ function VariableTask({ model, entry, variable: key }: { model: SetViewModel; en
 function SetViewInspector({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const scope = model.marks.scope;
-  const entry = scope && read.data?.entries.find(({ key }) => key === scope.entry);
-  return entry ? <EntryInspector key={entry.key} model={model} entry={entry} /> : <SetInspector model={model} />;
+  const drawn = scope ? entryOnModels(read.data?.models ?? [], scope.entry) : [];
+  return drawn.length > 0 ? <EntryInspector key={scope!.entry} model={model} drawn={drawn} /> : <SetInspector model={model} />;
 }
 
 /** The Set view of the step: its header, the entries table, the drawer's Sets and the Inspector. */

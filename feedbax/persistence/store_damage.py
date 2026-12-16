@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.refusal import OutputUnreadable
 from feedbax.contracts.request_refs import Sha256
 from feedbax._atomic import sync_directory
 from feedbax.persistence._store_metadata import write_store_metadata
@@ -49,6 +50,32 @@ class KnownDamage(ArtifactBlobIntegrityError):
 
 READ_FAILURES = (OSError, ObjectVerificationError, KnownDamage)
 """Failures of a Store read, rather than of the code reading the bytes it returned."""
+
+
+class Unreadable(OSError):
+    """A read of a job's input that failed because the Store's bytes of it are gone or damaged, naming the output.
+    It is a Store read failure to every reader that handles one; a job ends with its refusal."""
+
+    def __init__(self, refusal: OutputUnreadable) -> None:
+        super().__init__(refusal.text())
+        self.refusal = refusal
+
+
+@contextmanager
+def opening(producer: str, output: str) -> Iterator[None]:
+    """Read ``producer``'s ``output`` as an input: a Store read that fails, or a failure raised for one, is
+    `Unreadable`. One already raised for a narrower read passes unchanged."""
+    try:
+        yield
+    except Unreadable:
+        raise
+    except Exception as error:
+        cause: BaseException | None = error
+        while cause is not None and not isinstance(cause, READ_FAILURES):
+            cause = cause.__cause__
+        if cause is None:
+            raise
+        raise Unreadable(OutputUnreadable(producer=producer, output=output)) from error
 
 
 @contextmanager
@@ -260,7 +287,7 @@ def observe_failure(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, before: tuple[int, ...] | None,
     error: Exception, *, verifier: str, descriptor_sha256: str | None = None,
 ) -> None:
-    if _quiet_reads.get():
+    if _quiet_reads.get() or store.recorded:
         return
     if before is None and removed_missing(store, (ref.sha256,)):
         return
@@ -273,8 +300,10 @@ def observe_unreadable(store: ImmutableArtifactBlobProvider, ref: ContentObjectR
     """Record that the sound bytes of ``ref`` cannot be read as an Evaluate's detail.
 
     Every read the failure made succeeded, so it does not depend on a writer racing the reader, and a read outside
-    the Store lock records it too.
+    the Store lock records it too. A Store reached through a record records nothing.
     """
+    if store.recorded:
+        return
     with store._exclusive_lock(create=False):
         if occurrence(store, ref) is not None:
             record_damage(store, ref, error, verifier=EVALUATION_DETAIL)

@@ -26,7 +26,8 @@ from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host import Job, Launch
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.job_completion import verify_bound_training_completion, verify_training_model_product
-from feedbax.jobs import JobConflict, JobService
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
@@ -467,7 +468,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
     prefix_resume = resume(jobs, reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
-    attempts = {job.job_id: job for job in jobs.activity_snapshot(project=project).rows}
+    attempts = {job.job_id: job for job in jobs.activity_snapshot().rows}
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]

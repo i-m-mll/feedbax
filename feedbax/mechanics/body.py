@@ -1,7 +1,7 @@
 """Body parameterization (phi) for configurable N-DOF planar chains.
 
 Provides BodyPreset for specifying physical parameters of articulated bodies,
-with support for random sampling and flat vector conversion for neural conditioning.
+with support for random sampling.
 """
 
 from __future__ import annotations
@@ -185,81 +185,6 @@ def default_2link_preset(tau_act: float = 0.01, tau_deact: float = 0.04) -> Body
         tau_act=tau_act,
         tau_deact=tau_deact,
     )
-
-
-def to_flat(preset: BodyPreset) -> Float[Array, " n_phi"]:
-    """Concatenate all BodyPreset fields into a flat vector for neural conditioning.
-
-    Args:
-        preset: The body preset to flatten.
-
-    Returns:
-        A 1D array of shape ``(n_phi,)``.
-    """
-    return jnp.concatenate([
-        preset.segment_lengths,
-        preset.segment_masses,
-        preset.joint_damping,
-        preset.joint_stiffness,
-        preset.muscle_pcsa,
-        preset.muscle_optimal_fiber_length,
-        preset.muscle_tendon_slack_length,
-        preset.muscle_moment_arm_magnitudes.ravel(),
-        jnp.array([preset.tau_act, preset.tau_deact]),
-    ])
-
-
-def from_flat(
-    arr: Float[Array, " n_phi"],
-    n_joints: int = 3,
-    n_muscles: int = 6,
-) -> BodyPreset:
-    """Reconstruct a BodyPreset from a flat vector.
-
-    Args:
-        arr: Flat array of shape ``(n_phi,)``.
-        n_joints: Number of joints (default 3).
-        n_muscles: Number of muscles (default 6).
-
-    Returns:
-        Reconstructed BodyPreset.
-    """
-    idx = 0
-
-    def take(n: int) -> Array:
-        nonlocal idx
-        result = arr[idx : idx + n]
-        idx += n
-        return result
-
-    return BodyPreset(
-        segment_lengths=take(n_joints),
-        segment_masses=take(n_joints),
-        joint_damping=take(n_joints),
-        joint_stiffness=take(n_joints),
-        muscle_pcsa=take(n_muscles),
-        muscle_optimal_fiber_length=take(n_muscles),
-        muscle_tendon_slack_length=take(n_muscles),
-        muscle_moment_arm_magnitudes=take(n_muscles * n_joints).reshape(
-            n_muscles, n_joints,
-        ),
-        tau_act=float(take(1)[0]),
-        tau_deact=float(take(1)[0]),
-    )
-
-
-def flat_dim(n_joints: int = 3, n_muscles: int = 6) -> int:
-    """Total number of parameters in the flat phi vector.
-
-    Args:
-        n_joints: Number of joints.
-        n_muscles: Number of muscles.
-
-    Returns:
-        Dimension of the flat vector.
-    """
-    # 4 per-joint fields + 3 per-muscle fields + n_muscles*n_joints magnitudes + 2 tau
-    return 4 * n_joints + 3 * n_muscles + n_muscles * n_joints + 2
 
 
 def sample_preset(bounds: BodyPresetBounds, key: PRNGKeyArray) -> BodyPreset:

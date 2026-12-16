@@ -32,7 +32,6 @@ MODULE_ROLES = {
     "feedbax.host": "Host",
     "feedbax.web.serve": "Studio server",
     "feedbax.desktop.serve": "Studio server",
-    "scripts.studio_dev": "Studio server",
     "pytest": "pytest",
 }
 HOST_CLIENT_COMMANDS = {"attach", "init-session"}

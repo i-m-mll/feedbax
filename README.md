@@ -1,5 +1,5 @@
 > [!NOTE]
-> **Feedbax is under active development.** Feel free to explore, but know that things are unstable and likely to change, and that the documentation is deprecated.
+> **Feedbax is under active development.** Feel free to explore, but know that things are unstable and likely to change.
 
 <p align="center">
   <img src="docs/assets/feedbax-studio.png" alt="Feedbax Studio logo" width="100" height="100">
@@ -11,15 +11,15 @@ Feedbax is a [JAX](https://jax.readthedocs.io/en/latest/beginner_guide.html#begi
 
 Feedbax makes it easy to:
 
-- [train](https://docs.lprt.ca/feedbax/examples/0_train_simple) a neural network to control a simulated limb (biomechanical model) to perform movement tasks;
-- [intervene](https://docs.lprt.ca/feedbax/examples/3_intervening) on existing models and tasks—for example, to:
+- train a neural network to control a simulated limb (biomechanical model) to perform movement tasks;
+- intervene on existing models and tasks—for example, to:
     - add force fields that disturb a limb;
     - alter the activity of a single unit in a neural network;
     - perturb the sensory feedback received by a network;
     - add any kind of noise to any part of a model's state;
 - schedule an intervention to occur on only a subset of task trials or time steps;
-- specify which parts of the model are [trainable](https://docs.lprt.ca/feedbax/examples/1_train/#selecting-part-of-the-model-to-train), and which states are available as sensory feedback;
-- train [multiple replicates](https://docs.lprt.ca/feedbax/examples/4_vmap) of a model at once;
+- specify which parts of the model are trainable, and which states are available as sensory feedback;
+- train multiple replicates of a model at once;
 - swap out components of models, and write new components.
 <!-- - track the progress of a training run in Tensorboard. -->
 
@@ -28,8 +28,6 @@ Feedbax is in active [development](#development). Expect some changes in the nea
 ## Feedbax is a JAX library
 
 Feedbax uses JAX and [Equinox](https://docs.kidger.site/equinox/).
-
-[Never used JAX before](https://docs.lprt.ca/feedbax/examples/pytrees/)?
 
 Please also check out:
 
@@ -43,10 +41,6 @@ Please also check out:
 Currently requires Python>=3.11.
 
 For best performance, [install JAX](https://jax.readthedocs.io/en/latest/installation.html) with GPU support.
-
-## Documentation
-
-Documentation is available [here](https://docs.lprt.ca/feedbax).
 
 ## Web UI
 
@@ -81,13 +75,13 @@ my_project = "my_project.declarations"
 
 Feedbax imports the named package and its submodules and collects concrete component and Python task classes and functions decorated with `@operation`, `@training_method`, or `@figure_template`. Define declarations inside the scanned package. Keep optional imports inside the functions that use them so every declaration can load with the package's base dependencies.
 
-The default key is the top-level import package followed by the class or function name, such as `my_project.Scale`. Declare any custom key, settings and current rename history on the class or decorator. The catalog records the installed distribution's name and version. Run `feedbax describe` to see the declarations available in the active environment.
+The default key is the top-level import package followed by the class or function name, such as `my_project.Scale`. Declare any custom key, settings and current rename history on the class or decorator. The catalog records the installed distribution's name and version. Run `feedbax describe` in a project to see the declarations available in its environment.
 
 ## Development
 
 I started to develop Feedbax while learning JAX. My short-term objective has been to support my own use cases—graduate research in the neuroscience of motor control—but I've also tried to design something reusable and general.
 
-I've added GitHub [issues](https://github.com/i-m-mll/feedbax/issues) to document some of my choices and uncertainties. For an overview of major issues in different categories, check out [this GitHub conversation](https://github.com/i-m-mll/feedbax/discussions/27). Refer also to [this page](https://docs.lprt.ca/feedbax/structure) of the docs, for an informal overview of how Feedbax objects relate to each other.
+I've added GitHub [issues](https://github.com/i-m-mll/feedbax/issues) to document some of my choices and uncertainties. For an overview of major issues in different categories, check out [this GitHub conversation](https://github.com/i-m-mll/feedbax/discussions/27).
 
 There are many features, especially pre-built models and tasks, that could still be implemented. Some of the models and tasks that are implemented have yet to be fully optimized. So far I've focused more on the overall structure, than on coverage of all the common use cases I can imagine. If there's a particular model, task, or feature you'd like Feedbax to support, [let us know](https://github.com/i-m-mll/feedbax/issues), or contribute some code!
 

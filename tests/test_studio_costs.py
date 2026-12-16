@@ -1,17 +1,19 @@
 """What Studio's requests cost, counted on one project at two sizes, so a cost that grows with the project fails.
 
-A count does not depend on the machine's load. The wall time of a cold open is checked in `tests/test_studio_budgets.py`.
+A count does not depend on the machine's load. The cost of a cold open is checked in `tests/test_studio_budgets.py`.
 """
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
-from functools import wraps
+from dataclasses import replace
+from functools import partial, reduce, wraps
 import gc
 import io
 import json
 import logging
+from operator import getitem
 import os
 import pickle
 import re
@@ -19,10 +21,12 @@ import sys
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
+from pydantic import BaseModel
 
 from feedbax.persistence.liveness import Days
 from tests.support.store_opens import opened as _opened
@@ -31,37 +35,52 @@ from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
+from feedbax.contracts.jobs import JobStatus
+from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
+from feedbax.contracts.identity import content_digest
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
+from feedbax.contracts.task_document import ValidationTrial, Variable
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
-from feedbax.execution.trial_resolution import PAIRS
+from feedbax.execution.trial_resolution import PAIRED_TASKS, PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
+from feedbax.host.client import HostClient
+from feedbax.jobs import PlanJobAttempt, PlanJobAttempts
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
-from feedbax.planner.project_plan import ProjectPlan, compile_project
+from feedbax.planner.project_plan import ProjectPlan, compile_project, row_inputs
+from feedbax.planner.trial_names import trial_labels
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
+from feedbax.result_accounts import EvaluationDetail
 from feedbax.web.app import create_app
+from feedbax.web.services.figure_choices import figure_port
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import step_trials
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import job_row, wait_until, stream_start
 from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
+from tests.support.kept_values import kept_groups
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL
+from tests.support.project_files import changing
 from tests.support.studio_costs import URL, _plan, studio
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.application_registry import application_registries
 from tests.support.plan_steps import subscribed_steps
 from tests.support.refusals import placed
@@ -335,8 +354,8 @@ def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_s
     from tests.support.compile_projects import patched_set_entries
 
     def work(rows: int) -> dict[str, int]:
-        project = patched_set_entries(2, rows)
         first_compile()
+        project = patched_set_entries(2, rows)
         with counting(*_MODEL_WORK) as counts:
             plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
@@ -355,8 +374,8 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
     from tests.support.compile_projects import listed_subjects
 
     def work(rows: int) -> dict[str, int]:
-        project = listed_subjects(rows)
         first_compile()
+        project = listed_subjects(rows)
         with counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
             plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
@@ -369,6 +388,67 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
     # Each run still finds its Model's anchored outputs again (`rollout_places`), as every document-subject run does.
     del one["resolve_component_spec"], four["resolve_component_spec"]
     assert one == four, (one, four)
+
+
+_INTERFACE_WORK = (
+    "feedbax.compiler.model_document:_resolved_interface",
+    "feedbax.compiler.model_signals:resolve_model_signals",
+    "feedbax.tasks.document:compile_task",
+    "feedbax.compiler.graph_schema:validate_graph_connection_schema",
+    "feedbax.planner.project_plan:_evaluation_field_port",
+)
+"""What reads a Model's interface, and never the rest of it."""
+_PLACEMENT = "feedbax.compiler.set_fields:lower_trial_sets"
+"""Reads the wires a Set's entries change and the components they name."""
+
+
+def _swept_models(masses: int, *, widths: tuple[int, ...] = (2,), steps: int = 1) -> Project:
+    """`many_models` over ``masses``, its Model given a component `spare` whose number of inputs is ``widths``."""
+    from tests.support.compile_projects import many_models
+
+    raw = many_models(steps, 1, 1, masses).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    interior = raw["documents"]["point-mass"]["payload"]["interior"]
+    interior["components"]["spare"] = {
+        "kind": "leaf", "label": "Spare", "type": "feedbax.Concatenate", "fields": {"n_inputs": 2},
+    }
+    for port in ("in_0", "in_1"):
+        interior["wires"][f"spare-{port}"] = {
+            "source": {"owner": "component", "component": "cell", "port": "output"},
+            "target": {"owner": "component", "component": "spare", "port": port},
+        }
+    raw["steps"]["evaluate-0"]["sweep"]["axes"]["width"] = {
+        "path": "{component.spare.fields.n_inputs}", "values": list(widths),
+    }
+    return Project.model_validate(raw)
+
+
+def test_a_model_number_repeats_no_work_on_the_interface_and_a_port_count_repeats_it_once(first_compile):
+    """Caught: what reads a Model's interface, or places a Set in its trials, is keyed on the whole Model, so each
+    number in it repeats the work; or a value that changes the ports is taken for one that does not.
+
+    Varies the values asked for, the project's other Evaluates and the revisions compiled before.
+    """
+    def work(project: Project, *earlier: Project) -> dict[str, int]:
+        first_compile()
+        for revision in earlier:
+            compile_project(revision, application_registries())
+        with counting(*_INTERFACE_WORK, _PLACEMENT) as counts:
+            plan = compile_project(project, application_registries())
+        assert not plan.diagnostics, plan.diagnostics
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one = work(_swept_models(1))
+    assert all(one.values()), one
+    assert work(_swept_models(4)) == one
+    assert work(_swept_models(4, steps=3)) == one
+    # Every compile checks its graphs and states its steps' fields again, once; the rest is kept from an earlier one.
+    again = work(_swept_models(2), _swept_models(1))
+    assert again == {name: int(name in ("validate_graph_connection_schema", "_evaluation_field_port")) for name in one}
+    assert work(_swept_models(4), _swept_models(1), _swept_models(2), _swept_models(3)) == again
+    # `spare` is no component an entry names, so the placement does not read its ports.
+    wider = {name: calls + (name != "lower_trial_sets") for name, calls in one.items()}
+    assert work(_swept_models(1, widths=(2, 3))) == wider
+    assert work(_swept_models(4, widths=(2, 3))) == wider
 
 
 _EXPRESSION_WORK = (
@@ -388,6 +468,7 @@ def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_
         CHECKED.clear()
         COMPILED.clear()
         PAIRS.clear()
+        PAIRED_TASKS.clear()
         with counting(*_EXPRESSION_WORK) as counts:
             compile_project(shared_rows(rows), application_registries())
         work[rows] = {name: count.calls for name, count in counts.derivations.items()}
@@ -409,10 +490,10 @@ def test_rows_that_share_a_model_walk_it_for_its_identity_once_whatever_their_nu
     for rows in (2, 5):
         COMPLETED.clear()
         PAIRS.clear()
-        model_walks = Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0])
+        model_walks = Derivation("feedbax.contracts.identity:_walked", key=lambda arguments: arguments["kind"])
         with counting(model_walks) as counts:
             compile_project(project(rows), application_registries())
-        walks[rows] = counts["_intern"].inputs[ModelDocument]
+        walks[rows] = counts["_walked"].inputs[ModelDocument]
     assert walks[2] == walks[5], walks
 
 
@@ -424,13 +505,13 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
     """Caught: a graph, Task, Model or scope of names that every row keys is rebuilt or left unfrozen, so each row walks
     its content again."""
     def kind(arguments) -> str:
-        return arguments["content"][0].__name__ if isinstance(arguments["content"][0], type) else ""
+        return arguments["kind"].__name__
 
     # Builds the application's registries, which a compile does not repeat.
     compile_project(shared_rows(1), application_registries())
     walks = {
-        rows: _compile_cold(shared_rows(rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
-        ["_intern"].inputs
+        rows: _compile_cold(partial(shared_rows, rows), first_compile, Derivation("feedbax.contracts.identity:_walked", key=kind))
+        ["_walked"].inputs
         for rows in (2, 5)
     }
     assert all(walks[2][name] for name in _SHARED_MEMBERS), walks[2]
@@ -448,14 +529,13 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
         return getattr(getattr(spec, "training_config", None), "n_batches", None) == 7
 
     def work(rows: int, copies: int = 0) -> Counter[str]:
-        project = kept_runs(rows, copies)
         counts = _compile_cold(
-            project, first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
+            partial(kept_runs, rows, copies), first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
             Derivation(StepTemplate.resolve, key=lambda arguments: arguments["self"].name),
             Derivation(lower_analyze), Derivation(encode_request, key=kept),
         )
         assert dict(counts["compose_step"].inputs) == dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys(
-            project.steps, 1,
+            kept_runs(rows, copies).steps, 1,
         )
         return Counter({
             "resolve": counts["StepTemplate.resolve"].inputs["kept"], "lower_analyze": counts["lower_analyze"].calls,
@@ -484,7 +564,7 @@ def test_an_update_axis_on_some_subjects_selects_once_per_update_whatever_their_
             "optional": True, "where": {"rule": "model=train_b"}, "checkpoint_rule": [{"at": 2}, {"at": 4}],
         }
         counts = _compile_cold(
-            Project.model_validate(definition), first_compile, _STEP_COMPILES,
+            partial(Project.model_validate, definition), first_compile, _STEP_COMPILES,
             Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
         )
         return Counter({
@@ -502,12 +582,11 @@ def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first
         return type(arguments.get("spec")).__name__ == "ReportRequestSpec"
 
     def work(rows: int) -> Counter[str]:
-        project = repeated_report(rows)
         counts = _compile_cold(
-            project, first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
+            partial(repeated_report, rows), first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
             Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
         )
-        plan = compile_project(project, application_registries())
+        plan = compile_project(repeated_report(rows), application_registries())
         (run,) = (run for run in plan.runs if run.kind == "report")
         assert len(run.repeated["velocity_summary"]) == rows
         return Counter({
@@ -575,7 +654,8 @@ def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_res
     by then is all a Resume compiles, since `JobService.resume` is given the run and reads no plan.
     """
     from feedbax.host.client import HostClient
-    from feedbax.jobs import JobConflict, JobService
+    from feedbax.job_requests import JobConflict
+    from feedbax.jobs import JobService
     from feedbax.planner.compile_session import CompileSession
     from tests.support.compile_projects import BRANCHES, branching
 
@@ -736,6 +816,53 @@ def test_one_session_compiles_a_project_and_its_states_alive_stay_within_the_mem
     assert len(alive) <= _SAVED_PLAN_CACHE_SIZE
 
 
+def test_a_first_compile_collects_only_new_objects_and_a_compile_of_an_edit_collects_older_ones(tmp_path, monkeypatch):
+    """Caught: a project's first compile walks again what it has kept, at a cost that grows with the square of the
+    project; or the compiles of saved edits never free the results they replace, so a backend's memory grows."""
+    from feedbax.planner import collection
+    from feedbax.planner.project_plan import _Compiler
+    from tests.support.compile_projects import branching
+
+    wait_until(lambda: not collection._from_nothing)
+    stepping = threading.local()
+    collected: list[int] = []
+
+    def seen(phase: str, info: dict[str, int]) -> None:
+        if phase == "start" and getattr(stepping, "now", False):
+            collected.append(info["generation"])
+
+    compile_step = _Compiler.compile_step
+
+    def watched(*arguments):
+        outer, stepping.now = getattr(stepping, "now", False), True
+        try:
+            return compile_step(*arguments)
+        finally:
+            stepping.now = outer
+
+    monkeypatch.setattr(_Compiler, "compile_step", watched)
+    monkeypatch.setattr(collection, "_YOUNG_THRESHOLD", 100)
+    usual = gc.get_threshold()
+    gc.set_threshold(100, 10, 10)
+    gc.callbacks.append(seen)
+    try:
+        folders, project = _branching_folder(tmp_path)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        first = Counter(collected)
+        wait_until(lambda: not collection._from_nothing)
+        collected.clear()
+        edited = branching()
+        edited.steps["train"].base.inline["seed"] = 5
+        save_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        wait_until(lambda: not collection._from_nothing)
+    finally:
+        gc.callbacks.remove(seen)
+        gc.set_threshold(*usual)
+    assert first[0] > 11 and first.keys() == {0}
+    assert Counter(collected).keys() > {0}
+
+
 def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_saved(tmp_path):
     """Caught: every model keyed stays held by the identity table, so a backend's memory grows with each revision saved."""
     from feedbax.contracts import identity
@@ -750,13 +877,141 @@ def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_
         folders.read_plan(project, revision=folders.read(project).revision)
         if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
             gc.collect()
-            held.append((len(identity._MODELS), len(identity._SEQUENCES)))
-    assert held[1][0] == held[0][0] and held[1][1] <= held[0][1]
+            held.append(len(identity._MODELS))
+    assert held[1] == held[0]
+
+
+def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edits(tmp_path, monkeypatch):
+    """Caught: an entry of an identity table, or of what a session's compiles share, outlives the value, request or step
+    it is about, so a backend's memory grows with each edit that makes a new request or reads another Train
+    from the Store."""
+    from feedbax._recent import forget_every_recent
+    from feedbax.contracts import identity
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.effective_success import Product, TerminalTrainSubject
+    from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
+    from feedbax.contracts.project_resolution import TerminalTrainSource
+    from feedbax.contracts.request_refs import ContentRef
+    from tests.support.compile_projects import branching
+    from tests.support.populated_project import evaluate_step
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    planned = compile_project(edited, application_registries())
+    (train,) = (run for run in planned.runs if run.key.step == "train")
+    trained = decode_request(planned.requests[train.request_id], planned.documents.__getitem__).spec
+    digest = "a" * 64
+    subject = TerminalTrainSubject(receipt=ContentObjectRef((digest, 1)), model=Product(
+        name="model", content=ContentRef(sha256=digest, size=1, media_type=MODEL_TREE_MEDIA_TYPE, tree=True),
+    ))
+    monkeypatch.setattr(
+        "feedbax.project_folder.terminal_train_reader", lambda _store: lambda run: TerminalTrainSource(run, subject, trained),
+    )
+    del planned, train
+    held = []
+    for number in range(4 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["train"].base.inline["seed"] = 10 + number
+        edited.steps["stored"] = Project.model_validate({"documents": {}, "steps": {
+            "stored": evaluate_step("Stored", 0, {"run": f"train:{number:064x}"}),
+        }}).steps["stored"]
+        save_project(tmp_path / project, edited)
+        read = folders.read_plan(project, revision=folders.read(project).revision)
+        # The thread that compiled holds the revision it compiled last until it ends, and a later step removes the
+        # entries of the outputs collected before it.
+        wait_until(lambda: not any(thread.name == "compile-session" for thread in threading.enumerate()))
+        gc.collect()
+        if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
+            # What a `Recent` keeps ends by its own size.
+            forget_every_recent()
+            gc.collect()
+            assert len(folders.plan_memo(read.project_id).states) == _SAVED_PLAN_CACHE_SIZE
+            shared = folders.plan_memo(read.project_id)._shared
+            held.append({
+                **{name: len(getattr(identity, name)) for name in ("_MODELS", "_SHARED", "_READS")},
+                **{name: len(getattr(shared, name)) for name in ("requests", "documents", "decoded_specs")},
+                **{f"edges.{name}": len(index) for name, index in vars(shared.edges).items()},
+                "asked": len(read.plan.requests),
+            })
+            assert not [row for row in read.plan.rows if row.problems]
+    assert held[1] == held[0]
+    assert held[0]["edges.terminals"] > 1
+    assert held[0]["requests"] > held[0]["asked"]
+    folders.close()
+
+
+_DOCUMENT_VALUES = (
+    "LeafComponent", "ModelWire", "GraphInterior", "ModelDocument", "ComponentSpec", "WireSpec", "GraphSpec",
+    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
+    "NameValue", "ValueType",
+)
+"""What the Models, Tasks and Objectives of a project's runs are made of, as authored, lowered and compiled."""
+
+
+def _new_models(compile_: Callable[[], object]) -> tuple[object, Counter[str]]:
+    """What ``compile_`` returns, and the models it made that are alive with it, by class."""
+    gc.collect()
+    before = gc.get_objects()
+    held = {id(value) for value in before}
+    result = compile_()
+    gc.collect()
+    return result, Counter(
+        type(value).__name__ for value in gc.get_objects() if id(value) not in held and isinstance(value, BaseModel)
+    )
+
+
+def test_a_compile_keeps_one_of_each_document_value_whatever_its_seeds_and_adds_what_differs_for_each_model(first_compile):
+    """Caught: each run holding its own copy of its Model, Task, Objective or edits, so that memory follows the runs."""
+    from tests.support.compile_projects import many_models
+    from tests.support.incremental_compile import Incremental
+
+    def kept(seeds: int, masses: int) -> Counter[str]:
+        first_compile()
+        compiler = Incremental()
+        _, made = _new_models(lambda: compiler(many_models(2, 2, seeds, masses), application_registries()))
+        return Counter({name: made[name] for name in _DOCUMENT_VALUES})
+
+    # Builds the application's registries, and what the process keeps of any compile.
+    kept(2, 2)
+    small = kept(2, 2)
+    assert all(small.values()), small
+    assert kept(4, 2) == small
+    # Each of the 2 Evaluates writes 2 more masses: a plant for each, with its label and named by its key, and the values
+    # that lead to it.
+    few, many = kept(2, 4), kept(2, 6)
+    assert many - few == few - small
+    grown = few - small
+    assert grown["LeafComponent"] == 8, grown
+    assert grown.keys() == {
+        "LeafComponent", "GraphInterior", "ModelDocument", "ComponentSpec", "GraphSpec",
+    }, grown
+
+
+def test_an_edit_to_one_step_adds_models_for_its_rows_only(first_compile):
+    """Caught: an edit making again the values of the steps it does not touch, so each edit adds a copy of the project."""
+    from tests.support.compile_projects import many_models
+    from tests.support.incremental_compile import Incremental
+
+    def added(steps: int, seeds: int, earlier: int) -> Counter[str]:
+        first_compile()
+        compiler = Incremental()
+        for number in range(earlier + 1):
+            project = many_models(steps, 1, seeds, 2)
+            project.steps["evaluate-0"].sweep.axes["mass"].values[0] = 3 + number / 64
+            compiler(project, application_registries())
+        edited = many_models(steps, 1, seeds, 2)
+        edited.steps["evaluate-0"].sweep.axes["mass"].values[0] = 5
+        return _new_models(lambda: compiler(edited, application_registries()))[1]
+
+    small = added(2, 1, 0)
+    assert small
+    assert added(4, 1, 0) == small
+    assert added(2, 1, 4) == small
+    assert added(2, 3, 0).total() > small.total()
 
 
 def test_equal_models_keyed_either_side_of_a_collection_share_a_number_and_a_different_one_does_not():
     """Caught: an entry outliving its model hands a new model that reuses its address the old model's number."""
-    from pydantic import BaseModel, ConfigDict
+    from pydantic import ConfigDict
 
     from feedbax.contracts.identity import content_key
 
@@ -979,6 +1234,40 @@ def test_a_collection_plan_on_a_warm_backend_compiles_no_step(analyzes, tmp_path
         assert counts["_Compiler.compile_step"].calls == 0
 
 
+@pytest.mark.parametrize(("asked", "closure"), [("alone", {"alone"}), ("evaluate-b", {"train-b", "evaluate-b"})])
+@pytest.mark.parametrize(("analyzes", "saved"), [(2, 1), (8, 1), (2, 4)])
+def test_a_command_naming_a_step_composes_only_the_steps_it_reads_whatever_the_rest_and_history(
+    asked, closure, analyzes, saved, tmp_path, monkeypatch,
+):
+    """Caught: resolving a step's name composes every Analyze card to see whether the name is also an element, so a
+    command's cost grows with the number of Analyze steps in the project.
+
+    Varies what is asked (a step that reads nothing, and one that reads one step; no step reads either), the rest of the project (Analyze
+    steps beyond the fixture's) and its history (revisions saved before the command)."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.commands import backend
+    from tests.support.compile_projects import branching
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    with backend(tmp_path) as state:
+        folders = state.project_folders
+        for number in range(saved):
+            grown.steps["train"].label = f"Train, saved {number}"
+            save_project(tmp_path / "branching", grown)
+            folders.read_plan("branching", revision=None, steps=())
+        with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
+            code, _, err = command(state, "result", "outputs", asked, "--project-dir", "branching", cwd=tmp_path)
+        assert code == 0, err
+    assert set(counts["compose_step"].inputs) == closure
+
+
 def test_an_edit_that_changes_no_value_writes_nothing(tmp_path):
     """Caught: a save rewrites a file whose canonical bytes are already on disk, moving its revision and telling every
     window of a change."""
@@ -1108,16 +1397,17 @@ _SHARED_DOCUMENT_WORK = (
 )
 
 
-def _compile_cold(project: Project, forget: Callable[[], None], *derivations: Target):
+def _compile_cold(project: Callable[[], Project], forget: Callable[[], None], *derivations: Target):
+    """The work of building ``project`` and compiling it, with no value of an earlier build or compile alive."""
     forget()
     with counting(*derivations) as counts:
-        assert not compile_project(project, application_registries()).diagnostics
+        assert not compile_project(project(), application_registries()).diagnostics
     return counts
 
 
 def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_the_rows(first_compile):
     """Caught: a Model, Task, Objective or Analysis that every row uses validated, lowered or composed again per row."""
-    small, large = (_compile_cold(shared_rows(rows), first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
+    small, large = (_compile_cold(partial(shared_rows, rows), first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
     assert {name: count.calls for name, count in large.derivations.items()} == {
         name: count.calls for name, count in small.derivations.items()
     }
@@ -1148,7 +1438,7 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
 
     def work(entries: int, seeds: int, masses: int) -> dict[str, tuple[int, int]]:
         counts = _compile_cold(
-            swept_evaluate(entries, seeds, masses), first_compile,
+            partial(swept_evaluate, entries, seeds, masses), first_compile,
             *(Derivation(name, distinct_arguments) for name in (*_EVALUATE_WORK, *_PRODUCER_VALUES)),
         )
         return {
@@ -1171,11 +1461,68 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
     assert sizes[2, 4, 2]["restore_encoded_spec"][0] == 2 * sizes[2, 2, 2]["restore_encoded_spec"][0] - 1, sizes
 
 
+_LOWERED_MEMBERS = ("lower_model_component", "lower_model_wire")
+
+
+def test_models_that_differ_in_one_member_share_their_other_members_their_task_and_its_addresses(first_compile):
+    """Caught: each Model an Evaluate derives lowers every component and wire of its source again, or reads and walks for
+    its key its own copy of the one Task they all run, or an address is spelled again for each row or Model."""
+    from tests.support.compile_projects import swept_evaluate
+
+    def work(entries: int, seeds: int, masses: int) -> dict[str, int]:
+        _address_text.cache_clear()
+        counts = _compile_cold(
+            partial(swept_evaluate, entries, seeds, masses), first_compile,
+            "feedbax.contracts.stored_members:project_member", _address_text,
+            *(f"feedbax.contracts.stored_model:{name}" for name in _LOWERED_MEMBERS),
+            Derivation("feedbax.contracts.identity:_walked", key=lambda arguments: arguments["kind"]),
+        )
+        walks = counts["_walked"].inputs
+        return {name: count.calls for name, count in counts.derivations.items() if name != "_walked"} | {
+            f"walks of {kind.__name__}": walks[kind] for kind in (Variable, ValidationTrial)
+        }
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(swept_evaluate(1, 1, 1), application_registries())
+    small = work(2, 2, 2)
+    assert all(small.values()), small
+    assert work(2, 4, 2) == small
+    assert work(2, 2, 4) == small
+    more_entries = work(4, 2, 2)
+    # An entry changes one wire of the Model, and nothing else of it.
+    assert more_entries["lower_model_wire"] == small["lower_model_wire"] + 2, (small, more_entries)
+    del small["lower_model_wire"], more_entries["lower_model_wire"], small["project_member"], more_entries["project_member"]
+    assert more_entries == small
+
+
+def test_a_compile_walks_no_node_of_a_payload_that_passes_its_checks(first_compile):
+    """Caught: reading a payload steps through its nodes in Python to check its keys and text, so each seed, Model value
+    or entry adds a walk of all the settings and Models its rows read; or other steps or an earlier compile do."""
+    from tests.support.compile_projects import many_models
+
+    walkers = tuple(
+        f"feedbax.contracts.canonical_json:{name}" for name in ("_find_non_string_key", "refuse_unspellable_text")
+    )
+    small = partial(many_models, 1, 1, 1, 1)
+    sizes = {
+        "small": small, "seeds": partial(many_models, 1, 1, 2, 1), "Model values": partial(many_models, 1, 1, 1, 2),
+        "entries": partial(many_models, 1, 2, 1, 1), "rest": partial(many_models, 2, 1, 1, 1),
+    }
+    walked = {
+        name: sum(count.calls for count in _compile_cold(project, first_compile, *walkers).derivations.values())
+        for name, project in sizes.items()
+    }
+    walked["history"] = sum(count.calls for count in _compile_cold(small, lambda: None, *walkers).derivations.values())
+    assert not any(walked.values()), walked
+
+
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
     # Builds the application's registries, which a compile does not repeat.
     compile_project(shared_rows(1), application_registries())
-    counts = _compile_cold(shared_rows(2), first_compile)
+    # Built outside the count: the fixture copies the definition it varies.
+    project = shared_rows(2)
+    counts = _compile_cold(lambda: project, first_compile)
     assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)
 
 
@@ -1187,7 +1534,7 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     """Caught: an Analyze row decoding its producer's request, or listing its Model's signals and wires, again per row."""
     once, many = (
         Counter({name: count.calls for name, count in _compile_cold(
-            analyzed_model(rows), first_compile, *_PRODUCER_WORK,
+            partial(analyzed_model, rows), first_compile, *_PRODUCER_WORK,
         ).derivations.items()})
         for rows in (1, 4)
     )
@@ -1195,11 +1542,99 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     assert many == once
 
 
+_ANALYZE_ROW_WORK = (
+    "feedbax.contracts.identity:read_payload",
+    "feedbax.contracts.request_identity:_shared_item",
+    "feedbax.contracts.rollout:RolloutParameters.condition_id",
+    "feedbax.contracts.figure_document:StoredFigureDocument.lower",
+    "feedbax.planner.project_analyze:_operation_spec",
+)
+"""What an Analyze row reads of its producer's decoded request and of its own document."""
+
+
+def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_change(first_compile):
+    """Caught: an Analyze row reading its document, or its producer's edits, again because the producer's seed differs.
+
+    Varies the rows asked, by their seeds; the rest of the project, by steps not asked; and history, by an earlier
+    compile in the process."""
+    from tests.support.compile_projects import many_models
+
+    def compile_step(project: Project, step: str) -> Counter[str]:
+        with counting(*_ANALYZE_ROW_WORK) as counts:
+            assert not compile_project(project, application_registries(), steps=[("default", step)]).diagnostics
+        return Counter({name: count.calls for name, count in counts.derivations.items()})
+
+    def work(seeds: int, steps: int = 1, earlier: int = 0) -> dict[str, int]:
+        project = many_models(steps, 1, seeds, 2)
+        calls = []
+        for step in ("velocity-0", "evaluate-0"):
+            first_compile()
+            for masses in range(3, 3 + earlier):
+                compile_project(many_models(1, 1, 1, masses), application_registries())
+            calls.append(compile_step(project, step))
+        analyzed, evaluated = calls
+        return {name: analyzed[name] - evaluated[name] for name in analyzed}
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(many_models(1, 1, 1, 1), application_registries())
+    small = work(1)
+    assert all(small.values()), small
+    assert work(4) == small
+    assert work(1, steps=3) == small
+    later = work(1, earlier=1)
+    assert all(later[name] <= small[name] for name in small), (small, later)
+
+
+def test_rows_that_share_their_edits_encode_them_once_and_add_only_the_objects_that_name_the_seed(first_compile):
+    """Caught: each seed encoding its Task and Model edits again, or keeping its own JSON of them in its request."""
+    from feedbax.contracts.dataset import FieldDescriptor
+    from tests.support.compile_projects import many_models
+
+    def names(arguments) -> tuple[str, ...] | None:
+        value = arguments["value"]
+        # A port's fields are no request's JSON, and its labels name each run and seed under a key that holds a digest.
+        if not isinstance(value, dict) or any(
+            isinstance(item, FieldDescriptor) or re.search("[0-9a-f]{64}", key) for key, item in value.items()
+        ):
+            return None
+        return tuple(value)
+
+    def made(seeds: int) -> tuple[int, Counter[tuple[str, ...]]]:
+        counts = _compile_cold(
+            partial(many_models, 2, 2, seeds, 2), first_compile, "feedbax.contracts.base:SharedModel.encoded",
+            Derivation("feedbax.contracts.identity:_hold", key=names),
+        )
+        objects = Counter(counts["_hold"].inputs)
+        del objects[None]
+        return counts["SharedModel.encoded"].calls, objects
+
+    (small, few), (encoded, more), (_, most) = made(2), made(4), made(6)
+    assert small and encoded == small
+    added = more - few
+    assert most - more == added
+    assert all({"seed", "params"} & set(keys) for keys in added), added
+
+
+def test_producers_decode_to_one_value_for_each_edit_they_share(first_compile):
+    """Caught: each decoded Evaluate request holding its own copy of the Task and Set edits its siblings also make."""
+    from tests.support.compile_projects import many_models
+
+    plan = compile_project(many_models(1, 1, 2, 2), application_registries())
+    first_compile()
+    specs = [decode_request(data, plan.documents.__getitem__).spec for request, data in plan.requests.items()
+             if request.startswith("evaluate:")]
+    variations = [spec.params["variation"] for spec in specs]
+    assert len(specs) == 4
+    assert len({id(variation) for variation in variations}) == 2
+    tasks = [edit for variation in variations for edit in variation if edit["path"] == "task"]
+    assert len(tasks) == 4 and len({id(edit) for edit in tasks}) == 1
+
+
 def test_train_rows_that_share_their_trial_documents_encode_them_once(first_compile):
     """Caught: a Train row encoding the trial documents an earlier row of the compile already encoded."""
     projected = Derivation(encode, key=lambda arguments: type(arguments["value"]))
     encoded = (
-        _compile_cold(shared_rows(rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
+        _compile_cold(partial(shared_rows, rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
     )
     assert tuple(encoded) == (1, 1)
 
@@ -1210,7 +1645,7 @@ _ENCODED_INPUTS = "feedbax.contracts.model_input:_encode_document_input"
 def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none_it_did_not_change(first_compile):
     """Caught: an Analyze row encoding a document input that another row or an earlier compile already encoded."""
     once, many = (
-        _compile_cold(analyzed_model(rows), first_compile, _ENCODED_INPUTS)["_encode_document_input"].calls
+        _compile_cold(partial(analyzed_model, rows), first_compile, _ENCODED_INPUTS)["_encode_document_input"].calls
         for rows in (1, 4)
     )
     edited = analyzed_model(4)
@@ -1271,6 +1706,7 @@ def test_refusing_a_train_that_reads_an_output_not_kept_adds_no_derivation(budge
     for keep in (True, False):
         raw = budget_project()
         raw["steps"]["calibration-low"]["keep"] = keep
+        plan = None  # What the last plan holds is not made again.
         first_compile()
         with counting(*work) as counted:
             plan = compile_budget(budget_bundle, raw)
@@ -1321,6 +1757,63 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
     assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
 
 
+def test_a_plan_read_states_where_each_attempt_runs_and_what_it_allows_with_no_read_more(tmp_path, inline_host, monkeypatch):
+    """Caught: what a run's commands read of its attempt, on this Mac or held from a machine, asking the Host or the
+    home backend for more than the read's own evidence."""
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+    from tests.support.held import interrupted
+    from tests.support.host import admit, held_until_released, inline_job, token
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    controller = FailedOpenings(tmp_path / "controller")
+    owner = CountedOwner((controller.driver.root,))
+    with studio(tmp_path / "projects", LARGE, owner) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        requests = {run.key.step: run.request_id for run in settled.plan.runs}
+
+        def read() -> tuple[dict, Counter[str], int]:
+            calls: Counter[str] = Counter()
+            call, asked = HostClient._call, owner.asked
+
+            def counted(self, op, **request):
+                calls[op] += 1
+                return call(self, op, **request)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(HostClient, "_call", counted)
+                forget_read_objects(patch)
+                runs = whole_train_runs(client, project, revision)
+            return {row["key"]["step"]: row["attempts"] for row in runs["rows"]}, calls, owner.asked - asked
+
+        read()  # The first read opens the project's evidence.
+        release = tmp_path / "release"
+        job = replace(
+            inline_job("live", held_until_released(release), project=project, request=requests["train-0"]),
+            data={"manifest_root": str(store), "label": "Train"},
+        )
+        admit(inline_host, token("live"), job)
+        try:
+            wait_until(lambda: job_row(inline_host, job.id, "running"))
+            session = uuid4()
+            held = interrupted("held") | {"project": project, "request": requests["train-1"]}
+            held["data"]["target"] = {
+                "kind": "session", "profile": "cpu", "driver": "local", "session_id": str(session),
+            }
+            controller.history.record_custody(session, held, store=store, sha256="0" * 64)
+            rows, host, machines = read()
+        finally:
+            release.touch()
+    (live,), (lost,) = rows["train-0"], rows["train-1"]
+    assert "target" not in live and live["allowed_actions"] == ["checkpoint", "force"]
+    assert lost["job_id"] == "held" and "allowed_actions" not in lost and lost["target"]["kind"] == "session", lost
+    # What any read asks after a job has moved: which requests did, and the jobs of those it reads.
+    assert host == {"touched_requests": 1, "jobs_snapshot": 1} and machines == 0, (host, machines)
+
+
 @pytest.mark.parametrize("kept", [True, False])
 @pytest.mark.parametrize(("twin", "steps"), [
     (False, ("baseline", "analyze")),
@@ -1361,8 +1854,8 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
             counts.append(dict(calls))
             session.settle(response.json())
     assert counts == [
-        {"touched_requests": 2, "submissions": 1, "jobs_snapshot": 1, "admit": 1, "warm": 1},
-        {"jobs_snapshot": 2, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+        {"touched_requests": 2, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
     ], counts
 
 
@@ -1626,7 +2119,7 @@ def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_re
 def _host_event(client: TestClient, project: str, request: str, kind: str, *, address: str | None = None) -> None:
     """Append a Host event of ``kind`` for ``request`` to the backend's journal, as the job activity does; with
     ``address``, of a job made at that address, whose Activity row the event carries."""
-    from feedbax.contracts.jobs import JobStatus, StudioActivityJob
+    from feedbax.contracts.jobs import StudioActivityJob
     from feedbax.feeds import Cursor
     from feedbax.jobs import ActivityEntry
     from feedbax.web.services.job_activity import HostEvent
@@ -1790,9 +2283,9 @@ def test_an_earlier_revisions_job_at_a_shown_rows_address_reads_that_row_again(t
 
 
 class _Machines:
-    """An owner of machines whose state the test sets."""
+    """An owner of machines whose state the test sets, sent to each follower as it moves."""
 
-    refresh_seconds = 3600.0
+    controllers: tuple[Path, ...] = ()
 
     def __init__(self) -> None:
         from feedbax.contracts.execution_target import ExecutionTargets
@@ -1800,9 +2293,10 @@ class _Machines:
 
         self.document = RemoteRunsState(
             version=0, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
-            machines=[], queued=[], openings=[], cursors=[], held=[],
+            machines=[], queued=[], openings=[], cursors=[],
         )
         self.venue_events: list = []
+        self.followers: list = []
 
     def venue_history(self, stream, *, after: int, through: int, projects):
         from feedbax.contracts.jobs import StudioJobEventHistory
@@ -1811,20 +2305,20 @@ class _Machines:
             cursor=through, events=[event for event in self.venue_events if event.project_id in projects],
         )
 
-    def state(self, after: int | None = None):
+    def state(self, after: int | None = None, wait: float = 0):
         return None if after == self.document.version else self.document
+
+    def follow(self, receive):
+        from threading import Thread
+
+        self.followers.append(receive)
+        Thread(target=receive, args=(self.document,), daemon=True).start()
+        return lambda: self.followers.remove(receive)
 
     def move(self, **changes) -> None:
         self.document = self.document.model_copy(update={"version": self.document.version + 1, **changes})
-
-    def advance_openings(self) -> None:
-        pass
-
-    def observe(self, local_jobs) -> None:
-        pass
-
-    def stop_collection(self) -> None:
-        pass
+        for receive in tuple(self.followers):
+            receive(self.document)
 
 
 def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_whatever_the_project_or_its_edits(
@@ -1836,13 +2330,15 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
     catalog). An opening's progress reads only its own request."""
     from uuid import uuid4
 
-    from feedbax.contracts.jobs import JobStatus, RemoteOpening, RemoteOpeningRow, StudioSavedTrainKey
+    from feedbax.contracts.jobs import RemoteOpening, RemoteOpeningRow, StudioSavedTrainKey
     from tests.support.checked_runs import requested_train_runs
 
     for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
         machines = _Machines()
         root = tmp_path / name.replace(" ", "-")
-        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (client, _, revision):
+        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (
+            client, _, revision,
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             remote = client.app.state.remote_runs
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
@@ -1871,19 +2367,17 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
                     ],
                 )
 
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(catalog_version=1)
-            remote.refresh()
             machines.move(openings=[opening(None)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )
             assert {request for requests, _ in reads for request in requests} == expected, name
             reads.clear()
             machines.move(openings=[opening("connecting")])
-            remote.refresh()
             wait_until(lambda: reads and _drained(client))
             assert {request for requests, _ in reads for request in requests} == {run.request_id}, name
 
@@ -1903,7 +2397,7 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
         machines = _Machines()
         with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path / name.replace(" ", "-"), steps, machines) as (
             client, _, revision,
-        ):
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
@@ -1918,10 +2412,10 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
                 cursor=1, job_id="venue-job", project_id=project, request_id=run.request_id, kind="terminal", data={},
             )]
             remote = client.app.state.remote_runs
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(cursors=[StudioVenueCursor(session_id=uuid4(), stream_id="stream", cursor=1)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )
@@ -2331,7 +2825,7 @@ def _demand_calls(root: Path, steps: int, revisions: int, step: str = "report-0"
         saved = folders.read(NAME).revision
         if revision < revisions:
             folders.read_plan(NAME, revision=saved)
-    location = folders._folder(NAME)
+    location = folders.locations.named(NAME)
     text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
     with answering(), _python_calls() as calls:
         folders._compile(location, text, steps={("default", step)})
@@ -2500,7 +2994,7 @@ def _admission_visits(root: Path, steps: int, asked: int, monkeypatch) -> int:
             patch.setattr(JobService, "_admit_decided", admit)
             with visited.counted(), pytest.raises(Admitted):
                 admit_run_selection(
-                    read, targets, folders, client.app.state.job_service, token="visits", named=targets,
+                    read, targets, folders, client.app.state.job_service, token="visits", long_run=LONG_RUN_THRESHOLD, named=targets,
                     confirmed=trains,
                 )
     return visited.count
@@ -2642,6 +3136,22 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     return projects
 
 
+def _kept_contents(cache: Path) -> dict[tuple[str, object], str]:
+    """The content of each entry kept in ``cache``, as a new process reads it, by its step and key. A value of the
+    registries is told by its key there."""
+    from ast import literal_eval
+
+    from feedbax.kept_values import KeptValues
+
+    (folder,) = cache.glob("*/*")
+    kept = KeptValues(folder)
+    return {
+        (family, key): content_digest((entry.stamp, entry.documents, entry.result, entry.reads))
+        for family in kept_groups(cache)
+        for key, entry in kept.read(literal_eval(family), lambda key: key).items()
+    }
+
+
 def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and the steps composed for it."""
     folders = ProjectFolder(projects, application_registries(), compile_cache=cache)
@@ -2704,15 +3214,84 @@ def test_kept_work_is_not_used_for_a_step_whose_document_changed(kept_code, tmp_
     assert composed == Counter({"wide": 1})
 
 
-def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_path):
+def test_damaged_kept_work_is_compiled_again_and_written_again(kept_code, tmp_path):
     """Caught: a damaged cache file fails the plan read, or stays damaged so that every later process pays for it."""
     first, compiled = _kept_read(kept_code, tmp_path / "cache")
     (kept,) = (tmp_path / "cache").glob("*/*")
-    damaged = sorted(kept.iterdir())[0]
-    damaged.write_bytes(damaged.read_bytes()[:40])
-    again, composed = _kept_read(kept_code, tmp_path / "cache")
-    assert again == first and 0 < composed.total() < compiled.total()
+    for damaged in kept.iterdir():
+        damaged.write_bytes(b"damaged" * 1000)
+    assert _kept_read(kept_code, tmp_path / "cache") == (first, compiled)
     assert _kept_read(kept_code, tmp_path / "cache")[1] == Counter()
+
+
+def test_kept_work_is_that_of_the_revision_written_however_many_edits_came_before(kept_code, tmp_path):
+    """Caught: the cache grows with each edit, rename or deletion, by entries no revision on disk has."""
+    from tests.support.compile_projects import branching
+
+    def edited(number: int) -> Project:
+        project = branching()
+        alone = project.steps.pop("alone")
+        if number % 3:
+            project.steps[f"alone-{number}"] = alone
+        project.steps["wide"].label = f"Wide {number}"
+        return project
+
+    for edits in (4, 8):
+        cache = tmp_path / f"after-{edits}"
+        folders = ProjectFolder(kept_code, application_registries(), compile_cache=cache)
+        for number in range(edits):
+            _save_steps(kept_code / "branching", edited(number))
+            folders.read_plan("branching", revision=folders.read("branching").revision)
+        folders.close()
+        _kept_read(kept_code, tmp_path / f"once-{edits}")
+        assert kept_groups(cache) == kept_groups(tmp_path / f"once-{edits}")
+
+
+def test_kept_work_after_edits_holds_what_a_compile_from_nothing_does(kept_code, tmp_path):
+    """Caught: a value an edit changed in place is kept under the name of what it was, or a row is kept though
+    something it reads changed, so a later process compiles from a wrong entry."""
+    from tests.support.compile_projects import edited_project
+
+    project, edits = edited_project(2, 1, 2, 2)
+    folders = ProjectFolder(kept_code, application_registries(), compile_cache=tmp_path / "edited")
+    save_project(kept_code / "edited", project)
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in (1, 2):
+        for name, at in edits.values():
+            path = kept_code / "edited" / name
+            content = json.loads(path.read_text())
+            held = reduce(getitem, at[:-1], content)
+            held[at[-1]] += number
+            with changing(path):
+                path.write_text(json.dumps(content))
+            folders.read_plan("edited", revision=folders.read("edited").revision)
+    folders.close()
+    _kept_misses(kept_code, tmp_path / "whole", application_registries(), "edited")
+    edited, whole = (_kept_contents(tmp_path / cache) for cache in ("edited", "whole"))
+    assert edited == whole
+
+
+def test_a_start_that_computes_nothing_writes_nothing_whatever_the_projects_size(kept_code, tmp_path, monkeypatch):
+    """Caught: a new process writes again what it read, at a cost that grows with the project."""
+    from feedbax import kept_values
+    from tests.support.compile_projects import many_models
+
+    written, writes = kept_values._written, []
+
+    def noted(db, known, encoded, families):
+        writes.append((sum(len(group.added) for group in encoded.groups.values()), len(encoded.shared)))
+        return written(db, known, encoded, families)
+
+    monkeypatch.setattr(kept_values, "_written", noted)
+    for steps in (1, 3):
+        save_project(kept_code / f"sized-{steps}", many_models(steps, 1, 2, 2))
+        for start in ("first", "later"):
+            writes.clear()
+            _, missed = _kept_misses(kept_code, tmp_path / "cache", application_registries(), f"sized-{steps}")
+            if start == "first":
+                assert missed and sum(map(sum, writes))
+            else:
+                assert not missed and not sum(map(sum, writes)), writes
 
 
 def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
@@ -2723,25 +3302,30 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     registries = application_registries()
     project = ProjectFolder(kept_code, registries).read("branching").project
     at = ("default", "wide")
+
+    def no_holding(read):
+        raise AssertionError(read)
+
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching", registries)
     work = _PlanWork()
-    reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"))
+    reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"), no_holding)
     readers = reads.recording(BaseReaders(terminal_train=lambda _name: "before"))
     _work(
         None, work.group(at), "compositions", at, (), _AuthoredInputs(project), reads,
         lambda _read, _previous: readers.terminal_train("run"),
     )
     kept.keep(work, (at,), complete=True)
-    compiles.flush()
+    compiles.writer.flush()
     for stored, reused in (("before", True), ("after", False)):
         kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
         kept.bind(kept_code / "branching", registries)
         group = _StepWork()
         _work(
             kept.read().groups.get(at), group, "compositions", at, (), _AuthoredInputs(project),
-            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored)), lambda _read, _previous, stored=stored: stored,
+            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored), no_holding),
+            lambda _read, _previous, stored=stored: stored,
         )
         assert (group.computed == 0) == reused
 
@@ -2835,8 +3419,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
         file.write_bytes(b"{}")
     assert computed() == reading
     folders.close()
-    (kept,) = cache.glob("*/*")
-    assert len(list(kept.iterdir())) == len(plan.parts)
+    assert kept_groups(cache).keys() == {repr(at) for at in plan.parts}
 
 
 def _recorded_project(rows: int, others: int) -> Project:
@@ -2877,8 +3460,7 @@ def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pick
     _, first = _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     assert first.keys() == set(project.steps)
     assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
-    (kept,) = (tmp_path / "cache").glob("*/*")
-    assert len(list(kept.iterdir())) == len(project.steps), "one file per step"
+    assert kept_groups(tmp_path / "cache").keys() == {repr(("default", step)) for step in project.steps}
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
@@ -2899,9 +3481,9 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
-    from feedbax.planner import kept_compile
+    from feedbax import kept_values
 
-    reduce = kept_compile._Pickler.reducer_override
+    reduce = kept_values._Pickler.reducer_override
 
     def refused_train(self, obj):
         if (scope := getattr(obj, "guard_scope", None)) is not None and scope[0].key == "array_metric_probe.recorded":
@@ -2911,7 +3493,7 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
     project = _recorded_project(1, 1)
     save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
-        patch.setattr(kept_compile._Pickler, "reducer_override", refused_train)
+        patch.setattr(kept_values._Pickler, "reducer_override", refused_train)
         _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused
@@ -2964,7 +3546,7 @@ def test_a_steps_guards_add_one_check_per_compile_and_no_document_work(first_com
     checks = Derivation(RegisteredTrainingMethod.guard_problems)
     plain, few, many = (
         _compile_cold(project, first_compile, *_SHARED_DOCUMENT_WORK, checks)
-        for project in (shared_rows(3), guarded(1), guarded(3))
+        for project in (partial(shared_rows, 3), partial(guarded, 1), partial(guarded, 3))
     )
     assert {name: count.calls for name, count in plain.derivations.items() if name in _SHARED_DOCUMENT_WORK} == {
         name: count.calls for name, count in many.derivations.items() if name in _SHARED_DOCUMENT_WORK
@@ -3154,7 +3736,8 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
     """Caught: a backend's start reads the folders its record lists, compiles, or calls the Host before a request
     asks, or a request for one recorded project reads another."""
     from feedbax import project_folder
-    from feedbax.project_folder import CompileSessions, ProjectFolderLocation
+    from feedbax.project_folder import CompileSessions
+    from feedbax.project_location import ProjectFolderLocation
     from tests.support.compile_projects import branching
 
     recorded = []
@@ -3525,7 +4108,7 @@ def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_pa
 
     receipts = _kept_history(_lone_analysis(tmp_path / "projects", steps, monkeypatch), history)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
     revision = folders.read("edited").revision
     store = tmp_path / "projects" / "edited" / "results"
     monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / "cache"))
@@ -3560,7 +4143,7 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
     from feedbax.web.services.result_keeping import ResultKeeping
 
     folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch, keep=keep)
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
     evaluates = {
         name for authored in folders.read_plan("edited", revision=None, steps=()).plan.variant_projects.values()
         for name, step in authored.steps.items() if step.kind == "evaluate"
@@ -3577,11 +4160,15 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
 
 def _cold_run_decodes(
     root: Path, steps: int, asked: list[str], again: int, monkeypatch, host, *, edited: bool = False,
-) -> dict[str, Counter[str]]:
+    added: tuple[str, ...] = (),
+) -> tuple[dict[str, Counter[str]], dict[str, tuple[int, int]]]:
     """What a `feedbax run` of the current rows ``asked`` decodes from the Store in a backend that has read nothing,
-    by kind of object and digest, after each of ``asked`` was run ``again`` more times, and when ``edited``, after its
-    request was changed and run, so that its address holds a previous result of another request. The inline Host's
-    reads are its process's, not the backend's."""
+    by kind of object and digest, after each of ``asked`` was run ``again`` more times, when ``edited``, after its
+    request was changed and run, so that its address holds a previous result of another request, and after one later
+    attempt for each of the outputs ``added``, which its step then keeps, each made by an attempt that adds it to the
+    result, and, for each of ``asked``, the size its row shows after that run and the sum of the kept outputs that
+    `feedbax result outputs` lists, a read of the plan having decoded each receipt once. The inline Host's reads are
+    its process's, not the backend's."""
     from feedbax import result_accounts
     from feedbax.contracts import effective_success
     from feedbax.bin.project_commands import run_project_command
@@ -3614,6 +4201,18 @@ def _cold_run_decodes(
                 saved["base"]["inline"]["params"]["seed"] += 100
                 path.write_text(json.dumps(saved))
             run(*asked)
+        if added:
+            for step in asked:
+                path = root / NAME / "steps" / f"{step}.json"
+                path.write_text(json.dumps(json.loads(path.read_text()) | {"keep": False}))
+            run(*asked, "--again")
+            for output in added:
+                for step in asked:
+                    path = root / NAME / "steps" / f"{step}.json"
+                    saved = json.loads(path.read_text())
+                    saved.setdefault("keep_outputs", {})[output] = True
+                    path.write_text(json.dumps(saved))
+                run(*asked)
         jobs = client.app.state.job_service
         jobs.kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
         result_accounts._store_accounts.cache_clear()
@@ -3635,7 +4234,22 @@ def _cold_run_decodes(
                     return _original(*args, **kwargs)
                 patch.setattr(module, name, counted)
             run(*asked)
-    return decoded
+            ran = deepcopy(decoded)
+            shown = whole_train_runs(client, client.get(URL).json()["project_id"], None)["window_map"]["evaluations"]
+            rows = {row["key"]["step"]: row["result"]["size_bytes"] for row in shown if row["key"]["step"] in asked}
+            assert set(rows) == set(asked) and all(count == 1 for count in decoded["receipt"].values()), decoded
+        out = io.StringIO()
+        code = run_project_command(
+            client.app.state, ["result", "outputs", *asked, "--json"], cwd=root / NAME, environment={}, stdout=out,
+            stderr=io.StringIO(),
+        )
+        assert code == 0, out.getvalue()
+        listed = {
+            result["address"].split("/")[-1].split("@")[0]: sum(
+                item["size_bytes"] for item in result["outputs"] if item["custody"] == "kept"
+            ) for result in json.loads(out.getvalue())["results"]
+        }
+    return ran, {step: (rows[step], listed[step]) for step in asked}
 
 
 def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_the_rest_and_history(
@@ -3647,7 +4261,8 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
     result an address holds for an earlier request, whose request is not in the plan, though a status needs only that
     it exists.
 
-    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows and their earlier requests."""
+    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows, by Run Again and by attempts
+    that add outputs to the result, and their earlier requests."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     variants = {
         "one asked": (SMALL, ["evaluate-0"], 0),
@@ -3655,22 +4270,26 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
         "rest of the project": (LARGE, ["evaluate-0"], 0),
         "earlier attempts": (SMALL, ["evaluate-0"], 2),
         "earlier request": (SMALL, ["evaluate-0"], 1),
+        "attempts that add outputs": (SMALL, ["evaluate-0"], 0),
     }
     counts = {}
     for name, (steps, asked, again) in variants.items():
-        decoded = _cold_run_decodes(
+        decoded, sizes = _cold_run_decodes(
             tmp_path / name.replace(" ", "-"), steps, asked, again, monkeypatch, inline_host,
             edited=name == "earlier request",
+            added=("/v1/task/output/target_vel", "/v1/task/output/goal") if name == "attempts that add outputs" else (),
         )
         assert not decoded["request"] and not decoded["binding"], (name, decoded)
         assert all(
             count == 1 for kind, digests in decoded.items() if kind != "validity" for count in digests.values()
         ), (name, decoded)
+        assert all(shown == listed for shown, listed in sizes.values()), (name, sizes)
         counts[name] = {kind: len(digests) for kind, digests in decoded.items()}
     one = counts["one asked"]
     assert one["receipt"] == 1, counts
     assert counts["two asked"]["receipt"] == 2, counts
     assert counts["rest of the project"] == counts["earlier attempts"] == counts["earlier request"] == one, counts
+    assert counts["attempts that add outputs"] == one, counts
 
 
 def _cold_train_run(root: Path, asked: list[int], monkeypatch) -> dict[str, Any]:
@@ -3822,6 +4441,64 @@ def _shown_detail_decodes(
                     patch.setattr(module, name, counted)
                 answered = read()
     return reads, answered
+
+
+class _CountedId(str):
+    """A trial id that counts the comparisons made with it."""
+
+    compared = 0
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        _CountedId.compared += 1
+        return str.__eq__(self, other)
+
+
+def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_results_that_state_them():
+    """Caught: a read of a step's trials that searches each run's list for each trial, or names a list once a result."""
+    registries = application_registries()
+
+    def read(trials: int, runs: int) -> tuple[int, int]:
+        plan = compile_project(shared_rows(runs), registries)
+        ids = [f"trial-{number}" for number in range(trials)]
+        first, others = ({_CountedId(id): (id,) for id in stated} for stated in (ids, ids[:-1]))
+        evaluates = [row for row in plan.rows if row.key.step == "evaluate"]
+        rows = [replace(row, trial_names=others if number else first) for number, row in enumerate(evaluates)]
+        assert len({row.request_id for row in rows}) == runs
+        attempts = {row.request_id: (PlanJobAttempt(
+            f"job-{number}", JobStatus.SUCCEEDED, None, None, None, object(), output_size_bytes=1,
+            detail=SimpleNamespace(read=lambda: EvaluationDetail(None, "ordinary", trials=tuple(ids[:-1]))),
+        ),) for number, row in enumerate(rows)}
+        _CountedId.compared = 0
+        with counting(trial_labels) as counts:
+            answer = step_trials(plan, rows, PlanJobAttempts(attempts, True), registries.python_tasks)
+        compared = _CountedId.compared
+        assert [trial.id for trial in answer.conditions] == ids[:-1]
+        assert [[trial.id for trial in recorded] for recorded in answer.recorded] == [ids[:-1]]
+        assert answer.results == {f"job-{number}": 0 for number in range(runs)}
+        return compared, counts["trial_labels"].calls
+
+    small, more_runs, more_trials = read(50, 3), read(50, 6), read(100, 3)
+    assert small == more_runs, (small, more_runs)
+    assert 0 < more_trials[0] <= 2.1 * small[0] and more_trials[1] == small[1], (small, more_trials)
+
+
+def test_a_figures_listed_values_are_compared_once_whatever_their_number():
+    """Caught: a port's choices that search the values already listed for each value of a coordinate, as a trial's id."""
+    def compared(trials: int) -> int:
+        ids = tuple(_CountedId(f"trial-{number}") for number in range(trials))
+        field = FieldDescriptor(dtype="text", dims=("trial",), label="Trial").model_copy(update={"inline_values": ids * 2})
+        port = DatasetPort(
+            schema_ids=("feedbax.test",), coordinates={"trial": field}, value_labels={"trial": {str(id): str(id) for id in ids}},
+        )
+        _CountedId.compared = 0
+        (choice,) = figure_port(port).selection
+        found = _CountedId.compared
+        assert [each.value for each in choice.values.values] == list(ids)
+        return found
+
+    small, large = compared(50), compared(100)
+    assert large <= 2.1 * small + 10, (small, large)
 
 
 def test_a_window_reads_the_detail_of_the_evaluate_runs_it_shows_and_no_others(tmp_path, monkeypatch, inline_host):
@@ -4181,7 +4858,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
     """Count, on every thread, the plan parts read (by object), the steps composed, the entries read from the
     reverse edges, the variant rows applied and expanded, and the steps whose kept work is read from disk."""
     from feedbax.planner import project_plan
-    from feedbax.planner.kept_compile import _KeptGroups
+    from feedbax.planner.project_plan import EarlierGroups
     from feedbax.planner.project_plan import PlanPart
 
     counts: dict[str, Any] = {
@@ -4220,7 +4897,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
         counts["expanded"] += 1
         return expand(self, *args, **kwargs)
 
-    get = _KeptGroups.get
+    get = EarlierGroups.get
 
     def kept(self, at, default=None):
         if at not in self:
@@ -4234,7 +4911,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
         patch.setattr(project_plan._Compiler, "apply_row", applied)
         patch.setattr(project_plan._Compiler, "expand_variants", expanded)
         patch.setattr(project_plan._Compiler, "compile_step", compiled)
-        patch.setattr(_KeptGroups, "get", kept)
+        patch.setattr(EarlierGroups, "get", kept)
         yield counts
 
 
@@ -4284,7 +4961,7 @@ def _saved_change(
                     patch.setattr(JobService, "_retry", lambda *_, **__: None)
                     patch.setattr(JobService, "_admit_decided", admitted)
                     admit_run_selection(
-                        read, targets, folders, client.app.state.job_service, token="change", named=targets,
+                        read, targets, folders, client.app.state.job_service, token="change", long_run=LONG_RUN_THRESHOLD, named=targets,
                         confirmed=trains,
                     )
         whole = folders.read_plan(project_id, revision=revision).plan
@@ -4324,6 +5001,182 @@ def test_a_saved_document_compiles_and_admits_only_its_readers_and_the_rows_admi
     assert {at for at, entries in computed.items() if entries} == {("default", step) for step in changed}, computed
     assert counts["edges"] <= 12 * edited, counts["edges"]
     assert not counts["expanded"] and not counts["kept"]
+
+
+@pytest.mark.parametrize(("steps", "revisions", "edited"), [(10, 0, 1), (30, 0, 1), (10, 3, 1), (10, 0, 2)])
+def test_a_saved_step_compiles_only_its_readers_though_every_report_asks_which_card_holds_its_figure(
+    tmp_path, monkeypatch, steps, revisions, edited,
+):
+    """Caught: an edit of any step compiles again each step that selects an element of an Analyze card, because which
+    card holds it was learned from every step."""
+    project = _edited_analyses(steps, 1)
+
+    def rename(project: Project) -> None:
+        for group in range(edited):
+            project.steps[f"wide-analysis-{group}"].label = "Renamed"
+            project.steps[f"velocity-analysis-{group}"].label = "Renamed"
+
+    counts, _, _ = _saved_change(
+        tmp_path, project, revisions, rename, {("default", step) for step in project.steps}, monkeypatch,
+    )
+    assert set(counts["composed"]) == {
+        f"{kind}-{group}" for group in range(edited) for kind in ("wide-analysis", "velocity-analysis", "report")
+    }, counts["composed"]
+
+
+def _save_steps(folder: Path, project: Project) -> None:
+    """Save ``project`` in ``folder``, without the files of steps it does not have."""
+    ended = [path for path in (folder / "steps").glob("*.json") if path.stem not in project.steps]
+    with changing(*ended):
+        for path in ended:
+            path.unlink()
+    save_project(folder, project)
+
+
+@pytest.mark.parametrize(("sizes", "changed"), [
+    ({}, 2), ({"seeds": 4}, 4), ({"masses": 4}, 2), ({"steps": 3}, 2), ({"revisions": 2}, 2),
+], ids=["base", "asked", "rows", "project", "history"])
+def test_an_edit_of_a_swept_value_lowers_only_the_rows_that_read_it(tmp_path, sizes, changed):
+    """Caught: an edit of one value of a sweep lowers every row of its step, or every row of an Analyze that reads it."""
+    from tests.support.compile_projects import many_models
+
+    sizes = {"steps": 1, "seeds": 2, "masses": 2, "revisions": 0} | sizes
+    save_project(tmp_path / "edited", many_models(sizes["steps"], 1, sizes["seeds"], sizes["masses"]))
+    folders = ProjectFolder(tmp_path, application_registries())
+    file = tmp_path / "edited" / "steps" / "evaluate-0.json"
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in range(sizes["revisions"] + 1):
+        content = json.loads(file.read_text())
+        content["sweep"]["axes"]["mass"]["values"][0] += 1 / 1024
+        with changing(file):
+            file.write_text(json.dumps(content))
+        computed = folders.read_plan("edited", revision=folders.read("edited").revision).computed
+    folders.close()
+    # Each step's composition and sweep, where they changed, and its rows.
+    assert {step: count for (_, step), count in computed.items() if count} == {
+        "evaluate-0": 2 + changed, "velocity-0": 1 + changed,
+    }
+
+
+def _authored_rows(rows: dict) -> dict:
+    return {"sweep": {"rows": rows}}
+
+
+def _task_sweep(*values: float) -> dict:
+    """A sweep of a member that the Task document does not have, whose every value is refused at its place."""
+    return {"sweep": {"axes": {"missing": {"path": "trial_documents.task.missing.member", "values": list(values)}}}}
+
+
+@pytest.mark.parametrize(("step", "before", "after"), [
+    pytest.param("train", _task_sweep(1.5, 2.5), _task_sweep(3.5, 1.5, 2.5), id="a refused value moves"),
+    pytest.param(
+        "evaluate", {"inputs": {"subject": {"step": "train", "checkpoint": "last"}}},
+        {"inputs": {"subject": {"step": "train-b", "checkpoint": "last"}}}, id="the input changes",
+    ),
+    pytest.param(
+        "evaluate", _authored_rows({"one": {"patches": {"params.seed": {"value": 1}}}, "two": {"patches": {"params.seed": {"value": 2}}}}),
+        _authored_rows({"one": {"patches": {"params.seed": {"value": 2}}}, "two": {"patches": {"params.seed": {"value": 1}}}}),
+        id="authored rows swap values",
+    ),
+    pytest.param("evaluate", {"label": "Evaluate"}, {"label": "Evaluate again", "group": ["Moved"]}, id="the step is renamed"),
+    pytest.param("train", {"label": "Train"}, {"label": "Train again"}, id="the Train is renamed"),
+])
+def test_a_plan_after_an_edit_of_a_step_is_that_of_a_compile_from_nothing(tmp_path, step, before, after):
+    """Caught: a row is used again though something it reads of its step, or of the step it reads, changed."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    for change in (before, after):
+        raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["steps"][step] |= deepcopy(change)
+        _save_steps(tmp_path / project, Project.model_validate(raw))
+        plan = folders.read_plan(project, revision=folders.read(project).revision).plan
+        whole = ProjectFolder(tmp_path, application_registries())
+        fresh = whole.read_plan(project, revision=None).plan
+        whole.close()
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics)
+        assert {row.key: content_digest(row) for row in plan.rows} == {row.key: content_digest(row) for row in fresh.rows}
+    folders.close()
+    if step == "train" and "sweep" in after:
+        places = {problem.authored_path for problem in plan.diagnostics if problem.authored_path is not None}
+        assert places == {f"/sweep/axes/missing/values/{index}" for index in range(3)}
+
+
+def test_a_step_compiles_again_when_the_card_that_holds_its_element_changes(tmp_path):
+    """Caught: a Report keeps a figure of a card that no longer holds it, or a Problem about a card that now does,
+    after an edit of a card its file does not name."""
+    from tests.support.compile_projects import branching
+
+    def saved(**cards: str) -> Project:
+        """`branching()`, whose Report names `wide` for the element `profile`, with ``cards``' Analysis documents."""
+        raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["documents"]["empty-analysis"] = {
+            "label": "Empty", "schema": raw["documents"]["velocity-analysis"]["schema"],
+            "payload": {"inputs": raw["documents"]["velocity-analysis"]["payload"]["inputs"]},
+        }
+        raw["steps"]["report"]["inputs"]["velocity_summary"]["step"] = "wide"
+        for card, document in cards.items():
+            raw["steps"][card] = raw["steps"]["wide"] | {"label": card, "base": {"document": document}}
+        return Project.model_validate(raw)
+
+    folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
+    figures = {}
+    for name, cards in {
+        "elsewhere": {"wide": "empty-analysis"}, "unrelated": {"wide": "empty-analysis", "more": "empty-analysis"},
+        "ambiguous": {"wide": "empty-analysis", "more": "velocity-analysis"}, "here": {"more": "velocity-analysis"},
+        "nowhere": {"wide": "empty-analysis", "velocity": "empty-analysis"}, "again": {"wide": "empty-analysis"},
+    }.items():
+        _save_steps(tmp_path / project, saved(**cards))
+        with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
+            plan = folders.read_plan(project, revision=folders.read(project).revision).plan
+        fresh = compile_project(saved(**cards), application_registries())
+        assert {row.key for row in plan.rows} == {row.key for row in fresh.rows}
+        assert set(plan.requests) == set(fresh.requests), name
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics), name
+        figures[name] = {
+            item.producer.step for run in plan.parts["default", "report"].runs for item in row_inputs(run) if item.producer
+        }
+        if name == "unrelated":
+            assert dict(counts["compose_step"].inputs) == {"more": 1}
+    assert figures == {
+        "elsewhere": {"velocity"}, "unrelated": {"velocity"}, "ambiguous": set(), "here": {"wide"}, "nowhere": set(),
+        "again": {"velocity"},
+    }
+    folders.close()
+
+
+def test_a_session_keeps_the_work_of_the_steps_its_held_revisions_have_and_a_restored_step_reuses_it(tmp_path):
+    """Caught: a backend's memory grows with each step renamed or deleted, or a step restored an edit later compiles
+    from nothing."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+
+    def read(edited: Project):
+        _save_steps(tmp_path / project, edited)
+        read = folders.read(project)
+        return read.project_id, folders.read_plan(project, revision=read.revision).computed
+
+    for number in range(16):
+        renamed = branching()
+        renamed.steps[f"alone-{number}"] = renamed.steps.pop("alone")
+        project_id, _ = read(renamed)
+    held = [state.state.compiler for state in folders.plan_memo(project_id).states.values()]
+    named = [
+        {step for work in (compiler.work, compiler.previous) if work is not None for _, step in work.groups}
+        for compiler in held
+    ]
+    assert len(held) == _SAVED_PLAN_CACHE_SIZE
+    assert named == [branching().steps.keys() - {"alone"} | {f"alone-{number}"} for number in range(16 - len(held), 16)]
+
+    without = branching()
+    del without.steps["alone"]
+    read(without)
+    restored = branching()
+    restored.steps["alone-15"] = restored.steps.pop("alone")
+    restored.steps["wide"].label = "Wide, renamed"
+    assert not read(restored)[1]["default", "alone-15"]
+    folders.close()
 
 
 def test_a_saved_documents_reads_do_not_grow_with_the_project_or_its_history(tmp_path, monkeypatch):
@@ -4407,3 +5260,112 @@ def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp
         finally:
             folders.close()
     assert field in read["few"] and read["few"] == read["many"] and not read["many"] & {*others}, read
+
+
+def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(tmp_path, monkeypatch, inline_host):
+    """Caught: the window is never sent an Analyze's status after the jobs of its operations end, because a check of
+    the step alone takes its operations' statuses from an earlier check; or a job's end sends a change of a step that
+    neither holds nor reads its request, or more than one change of its own."""
+    from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
+    from tests.support.checked_runs import requested_train_runs
+    from tests.support.held_outputs import _session
+
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        client = session.client
+        opened = client.get(f"/api/projects/{session.project}").json()
+        project, revision = opened["project_id"], opened["revision"]
+        assert client.get("/api/jobs", params={"project": project}).status_code == 200
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        sent: list[tuple[str, str | None]] = []
+        held: dict[str, str] = {}
+        """Each step's status of its own run, which an event leaves out when it has not changed."""
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
+
+            def received() -> list[tuple[str, str | None]]:
+                """Each step's status of its own run in the checks sent since the last clear, in order."""
+                for event in events():
+                    assert not isinstance(event, StudioPlanCheckFailed), event
+                    if isinstance(event, StudioPlanStepChecked):
+                        step = event.step.step_id
+                        held.update((step, row.status) for row in event.runs.window_map.rows if row.key.step == step)
+                        sent.append((step, held.get(step)))
+                return sent
+
+            def analyze() -> str | None:
+                return next((status for step, status in reversed(received()) if step == "analyze"), None)
+
+            jobs = session.submit("first")
+            parts = [request for request in jobs if request.startswith("analyze:")]
+            assert len(parts) == 2 and {job["state"] for job in jobs.values()} == {"succeeded"}
+            wait_until(lambda: analyze() == "succeeded" and _drained(client))
+            sent.clear()
+            _host_event(client, project, parts[-1], "terminal")
+            wait_until(lambda: received() and _drained(client))
+            assert received() == [("analyze", "succeeded")], sent
+
+
+def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tmp_path, monkeypatch, budget_bundle, inline_host):
+    """Caught: deciding whether the runs about to start are long reads what a step's runs took once for each of them, or
+    reads other steps' results or earlier attempts; or reads any for rows that do not start; or a submission reads the
+    home's settings more than once, or not at all."""
+    from feedbax.desktop import preferences
+    from feedbax.host import HostClient
+    from feedbax.jobs import JobService
+    from feedbax.validity import project_admission
+    from tests.support.commands import backend, command
+    from tests.support.asking_makes_current import saved_calibrations
+    from tests.support.train_dataset_inputs import run_budgets
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    elapsed = project_admission.elapsed
+    read: Counter[str] = Counter()
+    settings = preferences.read_private_json
+    settings_read: list[Path] = []
+
+    def counted_settings(path, **kwargs):
+        settings_read.append(path)
+        return settings(path, **kwargs)
+
+    def counted(receipt, view, **kwargs):
+        if not kwargs:
+            read[receipt.request.id] += 1
+        return elapsed(receipt, view, **kwargs)
+
+    class Admitted(Exception):
+        pass
+
+    def admitted(*_, **__):
+        raise Admitted
+
+    def reads(name: str, *, classes: int, others: int = 0, earlier: int = 0) -> tuple[Counter[str], set[str]]:
+        folders, review = saved_calibrations(budget_bundle, tmp_path / name, classes=classes, others=others)
+        rows = [row.key for row in review.plan.rows if row.key.step == "calibration"]
+        made = [f"calibration:{key.row}" for key in rows[2:]] + [f"other-{index}" for index in range(others)]
+        for again in (False, *[True] * earlier):
+            run_budgets(inline_host, folders, review, *made, again=again)
+        home = tmp_path / name / "studio.json"
+
+        def ask(*runs: str) -> Counter[str]:
+            read.clear()
+            settings_read.clear()
+            with backend(folders.root, host=HostClient(inline_host.root, interpreter=None), settings=home) as state:
+                with monkeypatch.context() as patch, pytest.raises(Admitted):
+                    patch.setattr(project_admission, "elapsed", counted)
+                    patch.setattr(preferences, "read_private_json", counted_settings)
+                    patch.setattr(JobService, "_admit", admitted)
+                    command(state, "run", folders.root / "budgets", *runs)
+            assert settings_read == [home], name
+            return Counter(read)
+
+        assert not ask(*[f"calibration:{key.row}" for key in rows[2:]]), "current rows"
+        return ask("campaign"), {
+            node.request_id for key, node in review.plan.elements.items() if key.run in rows[2:]
+        }
+
+    for name, sizes in {
+        "first": {"classes": 4}, "asked": {"classes": 6}, "project": {"classes": 4, "others": 3},
+        "history": {"classes": 4, "earlier": 2},
+    }.items():
+        counts, made = reads(name, **sizes)
+        assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)

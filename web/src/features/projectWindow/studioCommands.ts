@@ -9,7 +9,7 @@ import { studioAccessibleName, studioFormat, studioName, type StudioNameId } fro
 import type { AppearanceCommandId } from '@/appearance/appearance';
 import { studioLabel } from '@/help/StudioName';
 import { helpAttributes } from '@/help/studioHelp';
-import { bindGesture, invokeGesture, type HeldTarget } from './heldGestures';
+import { bindGesture, invokeGesture, rebindGesture, type HeldTarget } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
 const primary = (key: string, modifiers: Omit<Shortcut, 'key' | 'primary'> = {}): Shortcut => ({
@@ -56,6 +56,12 @@ const shortcuts = {
   removePastResults: primary('Backspace', { alt: true }),
 } satisfies Partial<Record<StudioNameId, Shortcut>>;
 
+/** Keys of the desktop app's File menu, which owns them; in a browser the browser owns them, so these have none. */
+export const nativeFileShortcuts = {
+  openProject: primary('O'),
+  closeProject: primary('W'),
+} satisfies Partial<Record<StudioNameId, Shortcut>>;
+
 const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
   back: ArrowLeft,
   forward: ArrowRight,
@@ -76,12 +82,12 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
 };
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
-  'newStep' | 'newSweep' | 'useSet' | 'useSetInTrials' | 'duplicateStep' | 'editBaseRuns' | 'setBaseOptional' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'runAgain' | 'runUntil' | 'resumeUntil' | 'runWithChanges' | 'promoteSideRun' | 'dismissSideRun' | 'keepResult' | 'stopKeepingResult' | 'removeKeptResult' | 'recomputeResult' | 'restoreRemoval' | 'emptyTrash' | 'addGuard' | 'removeGuard' | 'forceStop' | 'activity' | 'problems' | 'retry' |
+  'newStep' | 'newSweep' | 'useSet' | 'useSetInTrials' | 'duplicateStep' | 'editBaseRuns' | 'setBaseOptional' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'runAgain' | 'runUntil' | 'resumeUntil' | 'runWithChanges' | 'promoteSideRun' | 'dismissSideRun' | 'keepResult' | 'stopKeepingResult' | 'showKeep' | 'removeKeptResult' | 'recomputeResult' | 'restoreRemoval' | 'emptyTrash' | 'addGuard' | 'removeGuard' | 'forceStop' | 'activity' | 'problems' | 'retry' |
   'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
   'isolateUpstream' | 'isolateDownstream' |
-  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
+  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'openProject' | 'closeProject' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
   'run', 'runAgain', 'runUntil', 'runWithChanges', 'promoteSideRun', 'dismissSideRun', 'keepResult', 'stopKeepingResult', 'removeKeptResult', 'recomputeResult', 'stop', 'forceStop', 'resume', 'resumeUntil', 'openRun', 'newStep', 'newSweep', 'useSet', 'useSetInTrials', 'pivot',
@@ -106,12 +112,16 @@ const viewCommands = new Set<StudioCommandId>([
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {
   const viewPosition = projectWindowViews.indexOf(id as ProjectWindowView) + 1;
   return (shortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] ??
+    (globalThis.window?.__FEEDBAX_STUDIO_MENU__ ? (nativeFileShortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] : undefined) ??
     (viewPosition > 0 && viewPosition <= 9 ? primary(String(viewPosition)) : undefined);
 }
 
 /** Each command that has a key, by its shown name and key, once each: the views first, then the others. */
 export function studioShortcuts() {
-  const ids = [...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[]];
+  const ids = [
+    ...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[],
+    ...Object.keys(nativeFileShortcuts) as (keyof typeof nativeFileShortcuts)[],
+  ];
   const rows = new Map<string, ReturnType<typeof studioLabel> & { keys: string }>();
   for (const id of ids) {
     const shortcut = commandShortcut(id);
@@ -185,6 +195,15 @@ export function unboundStudioCommand<Id extends StudioCommandId>(id: Id): Studio
   return studioCommand(id, () => {}, { enabled: false }, false);
 }
 
+/** `latest`, or `held` made to do what `latest` does when every control draws the two the same. */
+export function keptCommand<C extends StudioCommand>(held: C | undefined, latest: C): C {
+  const names = Object.keys(latest) as (keyof C)[];
+  if (!held || names.length !== Object.keys(held).length ||
+      names.some((name) => name !== 'run' && held[name] !== latest[name])) return latest;
+  rebindGesture(held, latest);
+  return held;
+}
+
 /** A command's tip: its name, with its reason when it does not apply. */
 export function commandTipName(command: Pick<Command, 'title' | 'reason'>) {
   return command.reason === undefined ? command.title : studioFormat('reasonedName', { name: command.title, reason: command.reason });
@@ -239,6 +258,6 @@ export function commandInContext(command: StudioCommand, context: ReturnType<typ
 
 const jobAction = { stop: 'checkpoint', forceStop: 'force', resume: 'resume' } as const;
 
-export function jobAllowsCommand(job: { allowed_actions: readonly string[] }, command: keyof typeof jobAction) {
-  return job.allowed_actions.includes(jobAction[command]);
+export function jobAllowsCommand(job: { allowed_actions?: readonly string[] }, command: keyof typeof jobAction) {
+  return !!job.allowed_actions?.includes(jobAction[command]);
 }

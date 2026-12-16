@@ -10,7 +10,10 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from feedbax.contracts.expression_values import (
+    ANGLE,
+    DIMENSIONLESS,
     CallValue,
+    Dimensions,
     DrawValue,
     LENGTH,
     TIME,
@@ -766,14 +769,107 @@ def test_shapes_on_the_local_axis(functions):
     assert bad[0].path == ("kwargs", "interp")
     assert "data" not in functions.keys()
 
-    sines = compiled("sines(2, 3, [1 Hz], [90°])", expected, functions)
-    assert jnp.allclose(
-        scan_expression(sines, env, entries).value, 2 + 3 * jnp.cos(2 * jnp.pi * timeline)
-    )
     noise = compiled("noise(0, 1)", expected, functions)
     observed = scan_expression(noise, env, entries).value
     assert len(jnp.unique(observed)) == len(timeline)
     assert jnp.array_equal(scan_expression(noise, env, entries).value, observed)
+
+
+_XY = ValueType(base=ValueBase.REAL, shape=(2,))
+_XYZ = ValueType(base=ValueBase.REAL, shape=(3,))
+_ANGLE = ValueType(base=ValueBase.REAL, dimensions=ANGLE)
+_CALCULATOR = {
+    "exp": np.exp, "log": np.log, "log10": np.log10, "sqrt": np.sqrt, "sin": np.sin, "cos": np.cos, "tan": np.tan,
+    "asin": np.arcsin, "acos": np.arccos, "atan": np.arctan, "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh,
+    "floor": np.floor, "ceil": np.ceil, "round": np.round, "sign": np.sign,
+}
+
+
+def _typed(text, functions, **types):
+    """The value of ``text`` with a name per type, at a site of the type it infers."""
+    names = tuple(ScopedValue(id=name, name=name, type=kind, level=Level.RUN) for name, (kind, _) in types.items())
+    _, root = _inferred(text, names, functions)
+    form = compiled(text, Site(expected=root, finest=Level.RUN, names=names), functions)
+    key = jax.random.key(0)
+    inputs = Inputs(form.parameters, {name: jnp.asarray(value) for name, (_, value) in types.items()}, key, key)
+    return root, evaluate(form, inputs)
+
+
+def _inferred(text, names, functions):
+    from feedbax.contracts.expression_check import _checker
+
+    scope = Site(expected=ValueType(base=ValueBase.REAL), finest=Level.RUN, names=names)
+    run, _, _ = _checker(scope, functions)
+    result = run(parsed(text, scope), match_expected=False)
+    assert isinstance(result, Checked), result
+    return result, result.root.type
+
+
+@pytest.mark.parametrize("name", _CALCULATOR)
+def test_calculator_functions_give_numpys_value_on_numbers_and_vectors(functions, name):
+    """Caught: a name evaluates another function, or a whole number or a half is rounded otherwise than NumPy does."""
+    for kind, value in ((ValueType(base=ValueBase.REAL), 0.5), (_XY, [0.25, 0.75])):
+        root, result = _typed(f"{name}(x)", functions, x=(kind, value))
+        assert root.shape == kind.shape
+        assert root.dimensions == (ANGLE if name in ("asin", "acos", "atan") else DIMENSIONLESS)
+        np.testing.assert_allclose(result, _CALCULATOR[name](np.asarray(value)), rtol=1e-6)
+
+
+def test_vector_products_and_constants_give_known_values_and_units(functions):
+    force = ValueType(base=ValueBase.REAL, shape=(2,), dimensions=Dimensions(length=1, mass=1, time=-2))
+    reach = ValueType(base=ValueBase.REAL, shape=(2,), dimensions=LENGTH)
+    for text, types, value, dimensions in (
+        ("dot(f, r)", {"f": (force, [1.0, 2.0]), "r": (reach, [3.0, 4.0])}, 11, force.dimensions.combine(LENGTH)),
+        ("cross(r, f)", {"f": (force, [1.0, 2.0]), "r": (reach, [3.0, 4.0])}, 2, force.dimensions.combine(LENGTH)),
+        ("cross(a, b)", {"a": (_XYZ, [1.0, 0.0, 0.0]), "b": (_XYZ, [0.0, 1.0, 0.0])}, [0, 0, 1], DIMENSIONLESS),
+        ("sqrt(dot(r, r))", {"r": (reach, [3.0, 4.0])}, 5, LENGTH),
+        ("sign(r)", {"r": (reach, [-3.0, 0.0])}, [-1, 0], DIMENSIONLESS),
+        ("atan2(r[1], r[0])", {"r": (reach, [-1.0, 1.0])}, 3 * np.pi / 4, ANGLE),
+        ("sin(90°)", {}, 1, DIMENSIONLESS),
+        ("cos(pi)", {}, -1, DIMENSIONLESS),
+        ("pi * 2", {}, 2 * np.pi, DIMENSIONLESS),
+        ("polar(2 m, atan2(1, 0))", {}, [0, 2], LENGTH),
+        ("sin(a + 0.5)", {"a": (_ANGLE, 1.0)}, np.sin(1.5), DIMENSIONLESS),
+    ):
+        root, result = _typed(text, functions, **types)
+        assert root.dimensions == dimensions, text
+        np.testing.assert_allclose(result, value, atol=1e-6, err_msg=text)
+
+
+@pytest.mark.parametrize(("text", "path"), [
+    *((f"{name}(0.5 m)", ("args", 0)) for name in sorted(_CALCULATOR.keys() - {"sign"})),
+    *((f"{name}(30°)", ("args", 0)) for name in ("exp", "log", "asin", "tanh", "floor", "sqrt")),
+    ("atan2(1 m, 1 s)", ("args", 1)),
+    ("sin(2 * pi * 3 + 90°)", ("args", 0, "args", 0)),
+    ("sin(90° - pi)", ("args", 0, "args", 1)),
+    ("where(pi < 90°, 1, 0)", ("args", 0, "args", 0)),
+    ("where(90° == pi, 1, 0)", ("args", 0, "args", 1)),
+])
+def test_calculator_functions_refuse_a_unit_on_the_argument_that_has_it(functions, text, path):
+    (problem,) = read_field(text, site(), functions)
+    assert (problem.code, problem.path) == (ProblemCode.UNIT_MISMATCH, path)
+
+
+def test_degrees_can_be_typed_as_deg(functions):
+    """Caught: deg is stored or shown as a second unit, or a variable named deg stops being read."""
+    angle = ScopedValue(id="deg", name="deg", type=_ANGLE, level=Level.RUN)
+    names = site(dimensions=ANGLE, names=(angle,))
+    for text in ("90deg", "90 deg", "90°"):
+        assert print_stored_expression(parse_stored_expression(text).value) == "90°"
+        assert print_field(parsed(text, names), names) == "90°"
+    assert print_field(parsed("deg + 2 * 90deg", names), names) == "deg + 2 * 90°"
+    assert isinstance(read_field("deg + 2 * 90deg", names, functions), ParsedField)
+
+
+def test_pi_is_a_constant_and_a_quoted_name_is_not():
+    """Caught: pi is read as an unknown name in a stored document, or a Model output named pi reads as the number."""
+    assert parse_stored_expression("2 * pi").value.args[1] == CallValue(function="pi")
+    assert print_stored_expression(parse_stored_expression("2 * pi").value) == "2 * pi"
+    names = site(names=(ScopedValue(id="output", name="pi", type=ValueType(base=ValueBase.REAL), level=Level.RUN),))
+    tree = CallValue(function="mul", args=(CallValue(function="pi"), NameValue(reference="output")))
+    assert parsed(print_field(tree, names), names) == tree
+    stored = NameValue(reference="pi")
+    assert parse_stored_expression(print_stored_expression(stored)).value == stored
 
 
 @pytest.mark.parametrize("text", [

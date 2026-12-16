@@ -1,4 +1,4 @@
-import { setDocumentSchemaId, type Project, type StudioSetUse } from '@/generated/studioContracts';
+import { setDocumentSchemaId, type Project, type StudioSetUse, type StudioSetViewEntry, type StudioSetViewModel } from '@/generated/studioContracts';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import { unvalued } from '../projectWindowPlan';
@@ -75,4 +75,33 @@ export function runRows(step: PlanStepView, selection: PipelineSelection | null,
 export function entryValues(step: PlanStepView, axis: string, entries: Readonly<Record<string, { readonly over?: unknown }>>, entry: string) {
   return (step.sweeps.find(({ id }) => id === axis)?.values ?? [])
     .flatMap(({ id }) => entryOfValue(entries, id)?.entry === entry ? [id] : []);
+}
+
+/** The entry `key` as each Model the Set is drawn on has it, with the Model's label when the step reads several. */
+export function entryOnModels(models: readonly StudioSetViewModel[], key: string) {
+  return models.flatMap(({ document, label, entries }) => {
+    const entry = entries.find((item) => item.key === key);
+    return entry ? [{ document, label, entry }] : [];
+  });
+}
+
+/** The entry `key` on the Model `document`, which is the only Model when the Set is drawn on one. */
+export function entryOnModel(models: readonly StudioSetViewModel[], key: string, document: string | undefined) {
+  const drawn = entryOnModels(models, key);
+  return (drawn.length === 1 ? drawn[0] : drawn.find((item) => item.document === document))?.entry;
+}
+
+/**
+ * An entry's Problems as the Inspector states them: those every Model it is drawn on gives, once, and the others under
+ * the Model they are about.
+ */
+export function problemsByModel(drawn: readonly { readonly label?: string | null; readonly entry: StudioSetViewEntry }[]) {
+  const every = drawn[0]?.entry.problems?.filter((problem) => drawn.every(({ entry }) => entry.problems?.includes(problem))) ?? [];
+  return {
+    every,
+    models: drawn.flatMap(({ label, entry }) => {
+      const problems = (entry.problems ?? []).filter((problem) => !every.includes(problem));
+      return problems.length > 0 ? [{ label, problems }] : [];
+    }),
+  };
 }

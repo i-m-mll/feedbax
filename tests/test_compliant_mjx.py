@@ -9,7 +9,6 @@ import pytest
 
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -175,13 +174,8 @@ def test_spatial_mixed_muscles_reset_refine_differentiate_and_resume(tmp_path):
     qpos = jnp.array([math.cos(angle / 2), 0.0, 0.0, math.sin(angle / 2)])
     target = jnp.array([0.16, 0.05, -0.02])
 
-    def build(dt, *, roundtrip=False):
+    def build(dt):
         graph = compile_graph(_document(provider, dt), registry, artifact_provider=provider).graph
-        if roundtrip:
-            saved = GraphDocument(graph=graph_to_spec(graph, registry)).model_dump_json()
-            graph = compile_graph(
-                GraphDocument.model_validate_json(saved), registry, artifact_provider=provider,
-            ).graph
         node = graph.nodes["physics"]
         initial = node.replace_state_value(
             graph.init_state(key=key), ("plant", "skeleton", "qpos"), qpos,
@@ -195,7 +189,7 @@ def test_spatial_mixed_muscles_reset_refine_differentiate_and_resume(tmp_path):
 
         return graph, node, initial, rollout
 
-    middle, node, initial, rollout = build(0.001, roundtrip=True)
+    middle, node, initial, rollout = build(0.001)
     initial_muscles = node.state_view(initial).plant.muscles
     np.testing.assert_allclose(
         initial_muscles[0], [ACTIVATION, _reference_equilibrium(angle)], atol=1e-12,

@@ -1,4 +1,4 @@
-import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestDone, requestJson, sentBody } from '@/api/request';
 import {
   parseContract,
   type StudioSideRunLaunch,
@@ -7,7 +7,6 @@ import {
   type ContractTypeMap,
   type RunPodMachine,
   type RunMemory,
-  type StudioJobEvent,
   type StudioMachineApproval,
   type StudioRunDetailsRead,
   type StudioSavedEvaluationRead,
@@ -25,7 +24,6 @@ import {
   type TrialRecord,
   TrialRecordSchema,
   type TrialRecords,
-  type StudioVenueStream,
   type TargetOption,
 } from '@/generated/studioContracts';
 
@@ -47,9 +45,15 @@ function savedTrainRunsPath(project: string) {
   return `/api/projects/${encodeURIComponent(project)}/train-runs`;
 }
 
-/** A revision's plan before its results are read. */
-export function fetchPlanStructure(project: string, revision: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ revision });
+/** What a plan's reply is asked for: a revision, and the parts the window holds, which it is sent what differs from. */
+function heldQuery(revision: string, held: Iterable<number>) {
+  const numbers = [...held].join();
+  return numbers ? `revision=${revision}&held=${numbers}` : `revision=${revision}`;
+}
+
+/** A revision's plan before its results are read, with what differs from the parts numbered `held`. */
+export function fetchPlanStructure(project: string, revision: string, held: Iterable<number>, signal?: AbortSignal) {
+  const query = heldQuery(revision, held);
   return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
 }
 
@@ -65,10 +69,15 @@ export function fetchRunFollowed(project: string, revision: string, variant: str
   return readContract(`/api/projects/${encodeURIComponent(project)}/run-followed?${query}`, 'StudioRunFollowed', { signal });
 }
 
-/** A revision's statuses: each step checked so far, and the others pending, which arrive as `plan_step_checked` events. */
-export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ revision });
-  return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
+/**
+ * A revision's statuses, with what differs from the parts numbered `held`: each step checked so far, and the others
+ * pending, which arrive as `plan_step_checked` events. Starts a check of every step, or with `start` false none.
+ */
+export function fetchSavedTrainRuns(
+  project: string, revision: string, { held, start }: { held: Iterable<number>; start: boolean }, signal?: AbortSignal,
+) {
+  const query = heldQuery(revision, held);
+  return readContract(`${savedTrainRunsPath(project)}?${query}${start ? '' : '&start=false'}`, 'StudioSavedTrainRuns', { signal });
 }
 
 /** The detail of the saved results of the runs `keys`, which the window reads for the runs it shows. */
@@ -152,7 +161,7 @@ export function promoteSideRun(project: string, sideRun: string, revision: strin
 /** Removes a side run from the list; its result stays under its request. */
 export async function dismissSideRun(project: string, sideRun: string) {
   const path = sideRunsPath(project, sideRun);
-  await requestResponse(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
+  await requestDone(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
@@ -266,16 +275,17 @@ export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });
 }
 
-export function fetchStudioJobs(signal?: AbortSignal) {
-  return readContract('/api/jobs', 'StudioJobSnapshot', { signal });
+/** The Activity of this Mac, and with `machines` that of the machines, read only while a window shows them. */
+export function fetchStudioJobs(signal?: AbortSignal, machines = false) {
+  return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', { signal });
 }
 
 export async function warmStudioWorkers() {
-  await requestResponse('/api/jobs/warm', { method: 'POST' });
+  await requestDone('/api/jobs/warm', { method: 'POST' });
 }
 
 export async function closeStudioMachine(id: string) {
-  await requestResponse(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
+  await requestDone(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
 }
 
 /** Changes how machine spending is approved; the backend asks the owner for Touch ID first. */
@@ -284,7 +294,7 @@ export async function changeStudioMachineSpending(change: StudioSpendingEveryRun
   const body = change.mode === 'budget'
     ? sentBody('StudioSpendingBudget', change, path, 'PUT')
     : sentBody('StudioSpendingEveryRun', change, path, 'PUT');
-  await requestResponse(path, { method: 'PUT', body });
+  await requestDone(path, { method: 'PUT', body });
 }
 
 /** Asks RunPod to email a sign-in code; the service holds the attempt until its code is checked. */
@@ -347,34 +357,6 @@ export function fetchStudioRunEvents(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/events`, 'StudioRunEvents', { signal });
 }
 
-/** One project's events of a machine's Host stream after `after` and up to `through`. */
-export async function fetchVenueHistory(
-  projectId: string,
-  after: number,
-  through: number,
-  venue: StudioVenueStream,
-  signal?: AbortSignal,
-): Promise<StudioJobEvent[]> {
-  const events: StudioJobEvent[] = [];
-  while (after < through) {
-    const params = new URLSearchParams({
-      project: projectId,
-      after: String(after),
-      through: String(through),
-      venue: venue.session_id,
-      stream: venue.stream_id,
-    });
-    const path = `/api/events/history?${params}`;
-    const page = await readContract(path, 'StudioJobEventHistory', { signal });
-    if (page.cursor <= after || page.cursor > through) {
-      throw asApiRequestError(null, path);
-    }
-    events.push(...page.events);
-    after = page.cursor;
-  }
-  return events;
-}
-
 export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'force') {
   const path = '/api/jobs/stop';
   try {
@@ -392,6 +374,14 @@ export function resumeStudioJob(project: string, jobId: string, run: StudioSaved
   return readContract(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
     contract: 'StudioJobResumeRequest', body: { run, token, ...until !== undefined && { until } },
   });
+}
+
+/** Dismiss on `project`'s saved row `run` whose machine opening failed: its row of that opening ends. */
+export async function dismissFailedOpening(project: string, run: StudioSavedTrainKey) {
+  const path = `/api/projects/${encodeURIComponent(project)}/runs/dismiss`;
+  await requestDone(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
+  }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function acknowledgeStudioJob(jobId: string) {

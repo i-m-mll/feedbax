@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
+from collections import Counter
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from feedbax.bin.project_commands import CommandBackend, CommandOutput
+    from feedbax.persistence.collection import Applied
     from feedbax.persistence.retirement import Planned, RetirementRecord, Selection
     from feedbax.contracts.project_io import TextProject
     from feedbax.contracts.store_closure import StoreClosureRef
@@ -18,6 +20,10 @@ if TYPE_CHECKING:
 
 
 _PACKET_REF = "packets/export"
+_REQUEST_KINDS = {
+    "train": "Train", "evaluate": "Evaluate", "analyze": "Analyze", "synthesize": "Synthesize", "render": "figure",
+    "report": "Report",
+}
 
 
 def _export_selection(
@@ -107,7 +113,13 @@ def _size(count: int) -> str:
     return f"{count / 1e9:.2f} GB" if count >= 1e8 else f"{count / 1e6:.2f} MB" if count >= 1e5 else f"{count} bytes"
 
 
-def _show_plan(planned: Planned, output: CommandOutput) -> None:
+_TRASH = (
+    "A removal stays in the trash for the project's Keep Removed period; `feedbax store gc --apply` of a plan "
+    "made after that deletes it, and `feedbax store gc --empty` deletes everything the trash holds at once."
+)
+
+
+def _show_plan(planned: Planned, output: CommandOutput, keep_removed) -> None:
     from feedbax.contracts.refusal import Place, RetirementRefused
     from feedbax.persistence.retirement import plan_listing
 
@@ -120,6 +132,23 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
+    output.write(
+        f"Moves what it removes to the trash, which frees nothing yet. {_TRASH}" if keep_removed.days
+        else "Deletes what it removes now."
+    )
+    if (aside := plan.set_aside) is not None:
+        output.write(
+            f"Removes the {len(aside.requests)} results the conversion set aside: {len(plan.objects)} objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.objects))}), {len(aside.files)} files, {len(aside.refs)} refs, "
+            f"{len(aside.manifest_rows)} manifest rows; keeps {len(plan.shared)} shared objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.shared))})"
+        )
+        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in aside.requests)
+        for kind, count in sorted(kinds.items()):
+            output.write(f"{count}\t{kind}")
+        for refusal in planned.refusals:
+            output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
+        return
     if (releases := planned.selection.releases) is not None:
         removed = {ref.sha256 for ref in plan.objects}
         output.write(
@@ -164,15 +193,18 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.persistence.liveness import keep_removed
     from feedbax.persistence.retirement import (
-        plan_release, plan_retirement, removal_roots, select_attempts,
+        plan_release, plan_retirement, plan_set_aside, removal_roots, select_attempts,
     )
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
-    if args.not_kept is not None and (args.attempt or args.request or args.host_db):
-        raise ValueError("--not-kept selects results by the project's marks, not by --attempt, --request or --host-db")
-    if not (args.attempt or args.request or args.host_db or args.not_kept is not None):
-        raise ValueError("Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept")
+    selectors = sum(map(bool, (args.attempt or args.request or args.host_db, args.not_kept is not None, args.set_aside)))
+    if selectors > 1:
+        raise ValueError("Select by --attempt, --request or --host-db, by --not-kept, or by --set-aside, not by several")
+    if not selectors:
+        raise ValueError(
+            "Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept or --set-aside"
+        )
     if args.apply is not None and not args.reason:
         raise ValueError("--apply requires --reason")
     from feedbax import phases
@@ -184,6 +216,13 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     roots = removal_roots(store, text.project, StoredRegionRegistries(registries), host, summaries)
     if roots.finished is not None:
         output.write(f"Finished the interrupted retirement of {len(roots.finished.plan.attempts)} attempts")
+    if args.set_aside:
+        return _decide(
+            plan_set_aside(
+                store, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings, summaries=summaries,
+            ),
+            args, output, keep_removed(text.configuration.settings),
+        )
     if args.not_kept is not None:
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
@@ -235,7 +274,6 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     """Print the collection plan of the project's Store, apply the plan ``--apply`` names, or empty the trash;
     refused when the Host cannot say which jobs may still run."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.collection import CollectionChanged
     from feedbax.persistence.liveness import Days
     from feedbax.persistence.retirement import RetirementRefused
 
@@ -250,21 +288,51 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     if args.apply is not None:
         try:
             applied = collection.apply(text, args.apply, keep)
-        except CollectionChanged as changed:
-            _show_collection(changed.plan, output)
-            raise ValueError(f"The plan is now {changed.plan.id}, not {args.apply}; nothing was removed") from None
         except RetirementRefused as refused:
-            raise ValueError(f"Nothing was removed: {refused}") from None
-        if applied.record is not None:
-            _show_record(ImmutableArtifactBlobProvider(text.store_path), applied.record, output)
-        if applied.emptied:
-            output.write(
-                f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
-                "from the trash"
-            )
+            raise ValueError(f"Nothing was removed, and plan {args.apply} can still be applied: {refused}") from None
+        _show_applied(ImmutableArtifactBlobProvider(text.store_path), args.apply, applied, output)
         return 0
     _show_collection(collection.plan(text, keep), output)
     return 0
+
+
+def _show_applied(store: ImmutableArtifactBlobProvider, plan: str, applied: Applied, output: CommandOutput) -> None:
+    """What the apply of ``plan`` removed, each thing on its list it left and why, what the list did not name, and
+    whether the plan can still be applied."""
+    unlisted = applied.unlisted
+    if output.json:
+        print(json.dumps({
+            **({"record": None} if applied.record is None else _record_json(store, applied.record, applied.record.id)),
+            "emptied": [{"record": item.record, "bytes": item.size} for item in applied.emptied],
+            "left": [
+                {"kind": item.kind, "name": item.name, "why": item.why, **({"request": item.request} if item.request else {})}
+                for item in applied.left
+            ],
+            "unlisted": asdict(unlisted),
+            "usable_until": None if applied.usable_until is None else applied.usable_until.isoformat(),
+        }, indent=2), file=output.stdout)
+        return
+    if applied.record is not None:
+        _show_record(store, applied.record, output)
+    elif not applied.emptied:
+        output.write("Removed nothing")
+    if applied.emptied:
+        output.write(
+            f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
+            "from the trash"
+        )
+    for item in applied.left:
+        output.write(f"left\t{item.kind}\t{f'{item.request}\t' if item.request else ''}{item.name}\t{item.why}")
+    newer = ", ".join(f"{count} {name}" for count, name in (
+        (unlisted.results, "past results"), (unlisted.objects, "unreferenced objects"),
+        (unlisted.leftovers, "leftovers"), (unlisted.removals, "earlier removals"),
+    ) if count)
+    if newer:
+        output.write(f"Leaves {newer} that became removable after the plan was made; a new plan lists them")
+    output.write(
+        f"Plan {plan} is used up" if applied.usable_until is None
+        else f"Plan {plan} can still be applied until {applied.usable_until.isoformat(timespec='minutes')}"
+    )
 
 
 def _show_collection(plan, output: CommandOutput) -> None:
@@ -272,14 +340,20 @@ def _show_collection(plan, output: CommandOutput) -> None:
         print(json.dumps(_plan_json(plan), indent=2), file=output.stdout)
         return
     output.write(f"Plan {plan.id}")
-    output.write(
-        f"Removes {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
-        f"{len(plan.leftovers)} leftovers. Keeps past results {plan.keep.days} days."
+    what = (
+        f"{len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, {len(plan.leftovers)} leftovers"
     )
     if plan.keep_removed.days:
         output.write(
-            f"The trash holds what is removed {plan.keep_removed.days} days; space is freed when it is emptied."
+            f"Moves {_size(plan.removes)} to the trash, which frees nothing yet: {what}. "
+            f"Keeps past results {plan.keep.days} days."
         )
+        output.write(
+            f"Frees {_size(plan.freed)} now, by deleting the {len(plan.emptied)} earlier removals the trash has held "
+            f"{plan.keep_removed.days} days. {_TRASH}"
+        )
+    else:
+        output.write(f"Deletes {_size(plan.removes)} now: {what}. Keeps past results {plan.keep.days} days.")
     for item in plan.due:
         output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for item in plan.waiting:
@@ -325,7 +399,8 @@ def _plan_json(plan) -> dict:
         }
 
     return {
-        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(), "frees": plan.frees,
+        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(),
+        "removes": plan.removes, "freed": plan.freed,
         "due": [past(item) for item in plan.due], "waiting": [past(item) for item in plan.waiting],
         "trains": [past(item) for item in plan.trains],
         "train_attempts": [{"attempt": entry.attempt, "request": entry.request, "bytes": entry.size} for entry in plan.train_entries],
@@ -348,7 +423,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
 
     store = planned.store
     if args.apply is None:
-        _show_plan(planned, output)
+        _show_plan(planned, output, keep_removed)
         return 2 if planned.refusals else 0
     from feedbax.project_environment import source_digest
     from feedbax.validity.source import source_catalog
@@ -359,10 +434,10 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
             keep_removed=keep_removed,
         )
     except PlanChanged as changed:
-        _show_plan(changed.planned, output)
+        _show_plan(changed.planned, output, keep_removed)
         raise ValueError(f"The plan is now {changed.planned.plan.id}, not {args.apply}; nothing was removed") from None
     except RetirementRefused as refused:
-        _show_plan(replace(planned, refusals=refused.refusals), output)
+        _show_plan(replace(planned, refusals=refused.refusals), output, keep_removed)
         return 2
     _show_record(store, record, output)
     return 0
@@ -397,20 +472,27 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     )
 
 
+def _record_json(store: ImmutableArtifactBlobProvider, record: RetirementRecord, name: str) -> dict:
+    from feedbax.persistence.retirement import plan_listing
+
+    return {
+        "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.why,
+        "source": record.source, "act": record.act, "selectors": list(record.selectors),
+        **plan_listing(store, record.plan, record.shared),
+    }
+
+
 def _show_record(
     store: ImmutableArtifactBlobProvider, record: RetirementRecord, output: CommandOutput, name: str | None = None,
 ) -> None:
-    from feedbax.persistence.retirement import plan_listing
-
     plan = record.plan
     if output.json:
-        print(json.dumps({
-            "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
-            "source": record.source, "act": record.act, "selectors": list(record.selectors),
-            **plan_listing(store, plan, record.shared),
-        }, indent=2), file=output.stdout)
+        print(json.dumps(_record_json(store, record, name or record.id), indent=2), file=output.stdout)
         return
-    subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
+    subjects = (
+        f"{len(plan.set_aside.requests)} results set aside" if plan.set_aside is not None
+        else f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
+    )
     objects = (*plan.objects, *plan.unreferenced)
     output.write(
         f"{record.retired_at.isoformat()}\t{subjects}\t{len(objects)} objects "
@@ -436,9 +518,36 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
                 output.write(f"{item.attempt}\t{item.request or '-'}")
             for release in record.plan.releases:
                 output.write(f"{release.attempt}\t{release.request}\t{release.label or '-'}\treleased")
+            for request in record.plan.set_aside.requests if record.plan.set_aside is not None else ():
+                output.write(f"{request}\tset aside")
         return 0
     for name, record in records:
         _show_record(store, record, output, name[:16])
+    return 0
+
+
+def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
+    """What the Store's conversion of request ids restated and what it set aside, from the one record
+    `read_conversion` reads."""
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.request_restatement import read_conversion
+
+    record = read_conversion(ImmutableArtifactBlobProvider(text.store_path))
+    if output.json:
+        print(json.dumps({
+            "converted": [{"old": old, "new": new} for old, new in sorted(record.ids.items())],
+            "set_aside": [{"request": request, "reason": reason} for request, reason in sorted(record.left.items())],
+        }, indent=2), file=output.stdout)
+        return 0
+    if not record.ids and not record.left:
+        output.write("The Store has not been converted")
+        return 0
+    output.write("The Store has been converted")
+    for title, requests in (("restated", record.ids), ("set aside", record.left)):
+        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in requests)
+        output.write(f"{len(requests)} {title}" + "".join(f"\t{count} {kind}" for kind, count in sorted(kinds.items())))
+    for reason, count in sorted(Counter(record.left.values()).items(), key=lambda item: (-item[1], item[0])):
+        output.write(f"{count}\tset aside\t{reason}")
     return 0
 
 
@@ -472,6 +581,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return _retire(text, args, output, backend)
         if args.store_command == "retired":
             return _retired(text, args, output)
+        if args.store_command == "converted":
+            return _converted(text, args, output)
         if args.store_command == "restore":
             return _restore(text, args, output, backend)
         return _collect(text, args, output, backend)

@@ -1,7 +1,7 @@
 """Publish fitted native weights and export retained model products."""
 
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentTreeRef
-from feedbax.contracts.effective_success import success_content_ref
+from feedbax.contracts.effective_success import last_checkpoint, success_content_ref
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ModelFitReport
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
@@ -21,7 +21,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.refusal import (
     AttemptNotOfRow, AuthoredFileExists, CheckpointUnavailable, Place, Refused,
 )
-from feedbax.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_model_assets import (
     ModelAssetError, composed_loaded_model_projection, read_pinned_project_model, stage_project_archive,
 )
@@ -111,10 +111,10 @@ def export_loaded_model(
         published = SuccessView(store).read_attempt(attempt.job_id)
         if (
             published is not None and published.receipt.request.id == attempt.request_id
-            and (terminal := published.receipt.continuation) is not None
-            and terminal.clock.completed_updates == body.completed_updates
+            and (terminal := last_checkpoint(published.receipt)) is not None
+            and terminal.update == body.completed_updates
         ):
-            (model,) = published.receipt.products["checkpoint"]
+            model = terminal.model
             tree = success_content_ref(model.content)
             assert isinstance(tree, ContentTreeRef)
             return _archive_bytes(store, tree, SemanticModelEncoding.model_validate(model.descriptor))

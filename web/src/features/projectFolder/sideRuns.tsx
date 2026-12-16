@@ -14,18 +14,29 @@ import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectRun, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
-  stepKinds, type JobProgress, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
+  stepKinds, type JobProgress, type LongReason, type RunsUnconfirmed, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
   type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun,
 } from '@/generated/studioContracts';
 import { StudioName } from '@/help/StudioName';
 import type { focusedResult } from './SavedResults';
 import type { ProjectEditController } from './projectEditController';
-import { savedRunId, savedRunKey } from './projectWindowPlan';
+import { savedRunKey } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import type { Refusal } from './refusals';
 import { jsonPointerPath, StudioTrainAuthoringForm, type CollectedValue } from './StudioTrainAuthoringForm';
 
 /** The statuses of an attempt that Dismiss waits for, as the Service refuses them. */
 const live = new Set<StudioSideRun['status']>(['queued', 'waiting', 'starting', 'running', 'stopping']);
+
+/** A run the user is asked to confirm, with why it is long when the Service found it so. */
+export interface LongRun {
+  readonly id: string;
+  readonly reason?: LongReason;
+}
+
+export function longRuns({ runs, reasons }: RunsUnconfirmed): LongRun[] {
+  return runs.map((key, index) => ({ id: savedRunId(key), reason: reasons[index] }));
+}
 
 /** A side run as its line, its Inspector and its commands show it. */
 export interface SideRunLine {
@@ -165,7 +176,7 @@ export function SideRunInspector({ line, onChooseRun }: { line: SideRunLine; onC
 /** The result of a side run as Results shows a run's: its attempts the window follows, as one row of their own. */
 export function sideRunResult(line: SideRunLine): ReturnType<typeof focusedResult> {
   const attempts = line.attempts.map((job): StudioSavedTrainAttempt => ({
-    job_id: job.job_id, status: job.status, reason: job.reason ?? null, progress: job.progress ?? null,
+    job_id: job.job_id, status: job.status, target: job.target, allowed_actions: job.allowed_actions, reason: job.reason ?? null, progress: job.progress ?? null,
     successful_receipt: job.status === 'succeeded' ? job.outcome?.receipt ?? null : null,
     continues: job.continues ?? null, checkpoint_source: null, guard: job.outcome?.error?.guard ?? null,
   }));
@@ -210,9 +221,9 @@ export interface SideRunInputs {
   readonly busy: boolean;
   readonly refusal?: Refusal;
   readonly perform: Perform;
-  /** Asks to start upstream Trains, by run ID, then calls `start` with those confirmed. */
-  confirmLong(runs: readonly string[], start: (confirmed: readonly string[]) => void): void;
-  stop(jobIds: string[], mode: 'checkpoint' | 'force'): void;
+  /** Asks about the long runs a refusal names, then calls `start` with the runs, by ID, confirmed before and now. */
+  confirmLong(refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void): void;
+  stop(attempts: readonly { job_id: string; run: string }[], mode: 'checkpoint' | 'force'): void;
   /** Resumes `job`, an attempt of `sideRun`, naming the row the side run was launched from. */
   resume(job: StudioActivityJob, sideRun: StudioSideRun): Promise<unknown>;
   refresh(): void;
@@ -288,7 +299,7 @@ export function useSideRuns(inputs: SideRunInputs) {
           token: token([revision, gathered.run, patches, note, start]), confirmed: start,
         });
         if (answer.refused) {
-          inputs.confirmLong(answer.refusal.runs.map(savedRunId), (runs) => launch(gathered, runs));
+          inputs.confirmLong(answer.refusal, confirmed, (runs) => launch(gathered, runs));
           return;
         }
         const { id, submission: result } = answer.answer;
@@ -315,7 +326,7 @@ export function useSideRuns(inputs: SideRunInputs) {
       const start = confirmed.map(savedRunKey);
       const answer = await rerunSideRun(project, id, { token: token(['rerun', id, start]), confirmed: start });
       if (answer.refused) {
-        inputs.confirmLong(answer.refusal.runs.map(savedRunId), (runs) => rerun(line, runs));
+        inputs.confirmLong(answer.refusal, confirmed, (runs) => rerun(line, runs));
         return;
       }
       const reason = admitted(answer.answer.submission);
@@ -358,8 +369,9 @@ export function useSideRuns(inputs: SideRunInputs) {
       ...(['stop', 'forceStop'] as const).flatMap((id) => {
         const allowed = !!job && jobAllowsCommand(job, id);
         if (!allowed && id === 'forceStop') return [];
-        return [bindStudioCommand(id, () => inputs.stop([job!.job_id], id === 'stop' ? 'checkpoint' : 'force'),
-          { enabled: allowed, instance })];
+        return [bindStudioCommand(id, () => inputs.stop(
+          [{ job_id: job!.job_id, run: job!.run_key }], id === 'stop' ? 'checkpoint' : 'force',
+        ), { enabled: allowed, instance })];
       }),
       ...job && jobAllowsCommand(job, 'resume') ? [bindStudioCommand('resume', () => {
         void perform(async () => { await inputs.resume(job, line.sideRun); }, refuse(line.sideRun.id));

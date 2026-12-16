@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.affected_tests import Sources, _changes, _python_gate
-from tests.support.git_fixtures import git_repository
+from scripts.affected_tests import Sources, _changes, _python_gate, python_gate
+from tests.support.git_fixtures import git_repository, run_fixture_git
 
 
 TEST_FILE = '''import pytest
@@ -114,3 +114,32 @@ def test_a_branch_without_python_changes_runs_no_python_test(tmp_path: Path) -> 
     gate = _gate(root, base)
 
     assert (gate["scope"], gate["tests"], gate["changed"]) == ("none", [], [])
+
+
+def test_a_studio_file_selects_the_python_test_that_reaches_it_and_no_other_studio_file_selects_any(tmp_path: Path) -> None:
+    root, _ = _repo(tmp_path)
+    files = {
+        "tests/test_studio_browser_seeds.py": "",
+        "web/scripts/draw-maps.ts": "import { scene } from '../src/map/scene';\n",
+        "web/src/map/scene.ts": "import {\n  name,\n} from '@/words/names';\nimport type { Mark } from './mark';\n",
+        "web/src/words/names.ts": "import words from './words.json';\n",
+        "web/src/words/words.json": "{}\n",
+        "web/src/map/mark.ts": "export type Mark = 1;\n",
+        "web/e2e/studio/fixtures/step.json": "{}\n",
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    run_fixture_git(root, "add", "-A")
+    run_fixture_git(root, "commit", "-q", "-m", "Add Studio")
+
+    def gate(path: str):
+        original = (root / path).read_text(encoding="utf-8")
+        (root / path).write_text(original + "\n", encoding="utf-8")
+        answer = python_gate(root, "HEAD")
+        (root / path).write_text(original, encoding="utf-8")
+        return answer["scope"], answer["tests"], answer["changed"]
+
+    assert gate("web/src/words/words.json") == ("selected", ["tests/test_studio_browser_seeds.py"], [])
+    assert gate("web/src/map/mark.ts") == ("none", [], [])
+    assert gate("web/e2e/studio/fixtures/step.json") == ("all", [], [])

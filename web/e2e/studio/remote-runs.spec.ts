@@ -1,8 +1,10 @@
+import type { Request } from '@playwright/test';
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioMachineApprovalReceipt, } from '../../src/generated/studioContracts';
+  StudioActivityJob, StudioJobSnapshot, StudioMachineApprovalReceipt, StudioRunEvents,
+} from '../../src/generated/studioContracts';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { metricPlot } from './fixtures/metricPlot';
@@ -100,7 +102,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
     const meter = runs.getByRole('progressbar', { name: studioRunStatus('collecting') });
     await expect.poll(async () => Number(await meter.getAttribute('max'))).toBeGreaterThan(0);
     expect(Number(await meter.getAttribute('value'))).toBeLessThan(Number(await meter.getAttribute('max')));
-    const live = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
+    const live = await request.get('/api/jobs', { params: { project: snapshot.project_id, machines: true } });
     expect((await live.json() as StudioJobSnapshot).jobs).toEqual([
       expect.objectContaining({ target: expect.objectContaining({ kind: 'session', session_id: approvalReceipt.session_id }) }),
     ]);
@@ -133,26 +135,24 @@ test('Machine approval reviews the saved selection and collects the remote resul
   await expect(card).toBeHidden({ timeout: jobTimeout });
   await unlink(meter);
   expect(await attempts()).toEqual([attempt]);
-  const activityAfter = await request.get('/api/jobs');
-  const recorded = await activityAfter.json() as StudioJobSnapshot;
-  const session = approvalReceipt.session_id;
-  const source = recorded.venue_cursors?.find(({ session_id }) => session_id === session);
-  expect(source).toBeDefined();
-  const retained = await request.get('/api/events/history', { params: {
-    project: snapshot.project_id, venue: source!.session_id, stream: source!.stream_id, through: source!.cursor,
-  } });
+  const retained = await request.get(`/api/jobs/${attempt.job_id}/events`);
   expect(retained.ok(), await retained.text()).toBe(true);
-  const events = (await retained.json() as StudioJobEventHistory).events;
+  const { events } = await retained.json() as StudioRunEvents;
   expect(events.map(({ cursor }) => cursor)).toEqual([...new Set(events.map(({ cursor }) => cursor))].sort((a, b) => a - b));
-  expect(events.some(({ job_id, kind, data }) =>
-    job_id === attempt.job_id && kind === 'terminal' && data.outcome === 'succeeded')).toBe(true);
-  expect(events.every(({ venue }) => venue?.stream_id === source!.stream_id)).toBe(true);
-  await page.reload();
+  expect(events.some(({ kind, data }) => kind === 'terminal' && data.outcome === 'succeeded')).toBe(true);
+  expect(events.every(({ job_id, venue }) => job_id === attempt.job_id && venue?.session_id === approvalReceipt.session_id))
+    .toBe(true);
+  // Caught: a window that shows the run of a closed machine reads the machines. Activity, which reads them, is left behind.
+  await page.goto('about:blank');
+  const machineReads: string[] = [];
+  page.on('request', (sent) => { if (new URL(sent.url()).searchParams.get('machines') === 'true') machineReads.push(sent.url()); });
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   await runs.getByRole('rowheader', { name: runName('Train') }).getByRole('button').click();
   await page.getByRole('button', { name: studioName('openRun'), exact: true }).click();
   await expect(metricPlot(page, 'train_loss').getByRole('img').locator(`path[data-attempt="${attempt.job_id}"]`).first())
     .toBeAttached();
+  expect(machineReads).toEqual([]);
 });
 
 test('A set of six remote rows keeps its Jobs states and commands across reloads', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
@@ -167,7 +167,7 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   const rows = (await trainPlan(request, projectPath, snapshot.revision)).rows;
   expect(rows).toHaveLength(6);
   const jobs = async () => {
-    const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
+    const response = await request.get('/api/jobs', { params: { project: snapshot.project_id, machines: true } });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioJobSnapshot).jobs;
   };
@@ -201,9 +201,17 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
     { timeout: jobTimeout }).toBe(4);
   expect((await jobs()).map(({ target }) => target)).toEqual(Array.from({ length: 6 }, () =>
     expect.objectContaining({ kind: 'session', session_id: session })));
+  // Caught: a step with live runs on a machine, none of them open, reads the machines.
+  const machineReads: string[] = [];
+  const countMachineRead = (sent: Request) => {
+    if (new URL(sent.url()).searchParams.get('machines') === 'true') machineReads.push(sent.url());
+  };
+  page.on('request', countMachineRead);
   await reopen();
   await expect(runs.getByText(studioRunStatus('queued'), { exact: true })).toHaveCount(2);
   await expect(runs.getByText(studioRunStatus('running'), { exact: true })).toHaveCount(4);
+  expect(machineReads).toEqual([]);
+  page.off('request', countMachineRead);
   let active = (await jobs()).filter(({ status }) => status === 'running');
   expect(active.every(({ target }) => target?.kind === 'session' && target.session_id === session)).toBe(true);
   const checkpoint = active[0];
@@ -285,6 +293,22 @@ test('Opening refusal survives reload on the exact approved row', { tag: '@slow'
     const replay = await request.post(`${path}/approve`, { data: accepted.request().postDataJSON() });
     expect(replay.status(), await replay.text()).toBe(202);
     expect(await replay.json()).toEqual(await accepted.json());
+
+    // Dismiss is on the failed run's menu and, with the run selected, in the palette; it takes the failure off the run.
+    const mark = page.locator('[data-map-step="train"] [data-result-run]').first();
+    await mark.click();
+    await mark.click({ button: 'right' });
+    await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('dismiss') })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    const dismissed = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/runs/dismiss`);
+    await page.getByRole('dialog', { name: studioName('commandPalette') })
+      .getByRole('option', { name: new RegExp(`^${studioName('dismiss')}\\b`) }).click();
+    expect((await dismissed).status()).toBe(204);
+    await expect(runs.getByText(studioRunStatus('failed'), { exact: true })).toBeHidden();
+    expect((await trainPlan(request, projectPath, snapshot.revision)).rows)
+      .toEqual([expect.objectContaining({ attempts: [] })]);
+    expect((await trainPlan(request, projectPath, snapshot.revision)).rows[0].status).not.toBe('failed');
   } finally {
     await unlink(refusal);
   }

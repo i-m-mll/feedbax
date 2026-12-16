@@ -48,7 +48,7 @@ function RunGridCard({ step }: { step: PlanStepView }) {
     <Card className="text-sm" style={{ width: mapCardWidth }}>
       <CardHead className="px-3 py-2 font-medium">{step.label}</CardHead>
       <div className="px-3 pb-2">
-        <PipelineRunMarks step={step} sweeps={sweeps} selection={state.selection} selected={selected}
+        <PipelineRunMarks stepId={step.id} runs={step.runs} sweeps={sweeps} selection={state.selection} selected={selected}
           applySelection={(change) => setState(change)} arrange={setOrder} />
       </div>
     </Card>

@@ -1,4 +1,4 @@
-"""Run the real Studio backend with a compile session and status checks a test can hold.
+"""Run the real Studio with a compile session and status checks a test can hold.
 
 - While the file ``compile-gate`` exists in the Studio home, a session compiles the step it names before any other, and
   then no other step until the file is removed, whatever the requests ask for. An empty file names no step.
@@ -14,6 +14,7 @@ from time import monotonic, sleep
 
 from feedbax.planner.compile_session import CompileSession, StepAt
 from tests.support.browser_seed_actions import NonSeed
+from web.e2e.studio.fixtures.studio_service import run
 
 _HOLD_SECONDS = 120
 
@@ -62,26 +63,18 @@ def hold_gates(home: Path) -> None:
     _hold_checks(home / "check-gate")
 
 
-def __getattr__(name: str):
-    if name != "app":
-        raise AttributeError(name)
-    from feedbax.web.serve import studio_app
+ENTRY = "web.e2e.studio.fixtures.held_compile_backend"
+
+
+def desktop_app():
+    from web.e2e.studio.fixtures.studio_service import desktop_app
 
     hold_gates(Path(os.environ["FEEDBAX_STUDIO_TEST_HOME"]).resolve())
-    globals()["app"] = app = studio_app()
-    return app
+    return desktop_app()
 
 
-def serve() -> int:
-    from scripts.studio_dev import main
-
-    if "FEEDBAX_OWNER_PID" not in os.environ:
-        raise SystemExit("The held-compile fixture requires an owning test runner.")
-    return main(backend_app="web.e2e.studio.fixtures.held_compile_backend:app")
-
-
-ACTIONS = {"serve": NonSeed(serve, "starts a Studio backend whose compile and checks a test can hold")}
+ACTIONS = {"service": NonSeed(lambda: run(ENTRY), "starts a Studio whose compile and checks a test can hold")}
 
 
 if __name__ == "__main__":
-    raise SystemExit(ACTIONS["serve"].command())
+    run(ENTRY)

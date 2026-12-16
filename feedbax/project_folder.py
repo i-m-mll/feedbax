@@ -25,15 +25,13 @@ from typing import Literal, Protocol, TYPE_CHECKING
 from uuid import uuid4
 from weakref import WeakSet, finalize
 
-from pydantic import Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
-from feedbax._private_json import read_private_json_value
-from feedbax.home import KEPT_PROJECT_IDS_VARIABLE
 from feedbax._secure_fs import (
-    DirectoryRecord, SecurePathRigor, close_directory_chain, directory_open_flags, open_directory_chain,
-    open_existing_directory, open_existing_file, recheck_directory_chain, rename_no_replace,
+    SecurePathRigor, directory_open_flags, open_existing_directory, open_existing_file, recheck_directory_chain,
+    rename_no_replace,
 )
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_authored_array_budget
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
@@ -72,11 +70,10 @@ from feedbax.contracts.project_io import (
     TextProjectMember,
     TextProjectExternalInputs,
     authored_declaration_revision,
-    parse_text_project_files,
+    changed_project_files,
     parse_text_project_member,
     project_declaration_name,
     read_text_project_declaration,
-    read_text_project_snapshot,
     project_semantic_root,
     replay_text_project_declaration,
     require_text_declaration,
@@ -87,7 +84,7 @@ from feedbax.contracts.project_io import (
 from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain, weakly
 from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
-from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
+from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt, is_unasked
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
     AuthoredRead, CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
@@ -97,6 +94,9 @@ from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic,
 from feedbax.plugins.declarations import declaration_package
 from feedbax.project_environment import CompileCode, PackageAvailability
 from feedbax.project_files import NewsPosition, ProjectFiles
+from feedbax.project_location import (
+    CANONICAL_PROJECT_ID, ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations, project_directory_chain,
+)
 from feedbax.contracts.project_sweep import (
     DEFAULT_SWEEP_ROW, GeneratedAxis, NamedAxis, Row, Sweep, model_field_path, model_field_target,
 )
@@ -170,8 +170,6 @@ if TYPE_CHECKING:
 
 _FAMILIES = {"document": "documents", "step": "steps", "variant": "variants"}
 _KINDS = {family: kind for kind, family in _FAMILIES.items()}
-_FOLDER_ID = TypeAdapter(ProjectName)
-_CANONICAL_PROJECT_ID = re.compile(r"external-[0-9a-f]{64}")
 type _Resource = Literal["project", "presentation"]
 
 
@@ -216,7 +214,7 @@ def _model_sweep_changes(
 ) -> tuple[list[StudioProjectFilePatch], list[Refusal]]:
     """Track moved fields and report removed targets on their authored sweep patches."""
     from feedbax.contracts.project import base_chain
-    from feedbax.contracts.set_document import readable_step_model
+    from feedbax.contracts.set_document import step_models
 
     if project.sweep is None and not any(entry.sweep is not None for entry in project.steps.values()):
         return [], []
@@ -226,8 +224,8 @@ def _model_sweep_changes(
         row.key.step for row in plan.rows if document in row.document_uses or document in row.followed_documents
     }
     readers.update(
-        name for name in project.steps if (model := readable_step_model(project, name)) is not None
-        and document in base_chain(project.documents, model[0])
+        name for name in project.steps
+        if any(document in base_chain(project.documents, model) for model, _ in step_models(project, name))
     )
 
     def target(path: str, at: tuple[str, ...], step: str | None) -> str:
@@ -348,10 +346,6 @@ def model_edit_source(
     assert isinstance(source.payload, dict)
     return source.payload, _runtime_model_layout(snapshot.presentation.documents.get(document))
 
-
-
-class ProjectFolderInvalid(ValueError):
-    """The folder or the requested edit is invalid."""
 
 
 def model_edit_refused(document: str, problem: ModelEditProblem) -> Refused:
@@ -523,21 +517,20 @@ class SettledProjectPlan:
     work of the project or of this process. A read that computes nothing in a step reports 0 for it. A preview edit
     reports the saved revision's."""
 
-    @classmethod
-    def from_text(
-        cls, location: ProjectFolderLocation, text: TextProject, plan: ProjectPlan, *,
-        readers: BaseReaders = BaseReaders(),
-        store: Path | None = None,
-    ) -> SettledProjectPlan:
-        return cls(
-            location.project_id, text.revision, text.configuration, text.store_path if store is None else store, plan, readers, text.root,
-            regroup_refused(text.project), text.project,
-        )
-
     @cached_property
     def semantic_root(self) -> str:
         """The semantic root of the saved project, which an admission records; computed when first asked for."""
         return project_semantic_root(self.authored)
+
+
+@dataclass(frozen=True)
+class CapturedPlan:
+    """A revision's plan of every step, compiled with the authored source of each value it holds."""
+
+    settled: SettledProjectPlan
+    text: TextProject
+    externals: Mapping[str, bytes]
+    """The bytes of each pinned file the compile read, by the name the project gives it."""
 
 
 @dataclass(frozen=True)
@@ -702,6 +695,8 @@ class SavedPlanMemo:
         self._settles: dict[int, _Settle] = {}
         self._stated = StatedRequests()
         self._session: CompileSession | None = None
+        self._begun_unasked = False
+        """Whether nothing but an `unasked` read has asked the session yet."""
         self._shared = CompileShared()
 
     def work(self, registries: ApplicationRegistryBundle) -> _PlanWork | None:
@@ -727,7 +722,9 @@ class SavedPlanMemo:
         if self._session is None:
             self._session = CompileSession(
                 listener=self._told, keep=self.kept.keep if self.kept is not None else None, completed=self._completed,
+                background=not is_unasked(),
             )
+            self._begun_unasked = is_unasked()
             self.started.add(self._session)
         return self._session
 
@@ -740,6 +737,9 @@ class SavedPlanMemo:
         text, readers = settle.text, settle.readers
         with self.lock:
             session = self.session()
+            if self._begun_unasked and not is_unasked():
+                self._begun_unasked = False
+                session.ask()
             position = files.position
             saved = self.states.get(stamp)
             if saved is not None and not saved.state.failed and saved.state.published_plan() is None:
@@ -762,8 +762,13 @@ class SavedPlanMemo:
             if base is not None and changes is not None:
                 compiler_readers = readers
 
+                others = tuple(
+                    held.state.compiler for held in reversed(self.states.values())
+                    if held is not base and held.settle.key == settle.key and held.state.compiler is not None
+                )
+
                 def make(compiler: _Compiler) -> _Compiler:
-                    return advance(compiler, text.project, changes, compiler_readers)
+                    return advance(compiler, text.project, changes, compiler_readers, others)
 
                 def told(advanced: Advanced) -> None:
                     self._settles[advanced.session] = settle
@@ -969,15 +974,11 @@ class _Settle:
         )
 
 
-def _saved_state(
+def _settling(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
-    memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
-    steps: Collection[StepAt] | None = None,
-) -> tuple[_Settle, CompileState | None]:
-    """How to bind a plan to the revision, and the revision's compile state unless its readers read per run; the
-    state's Store reads of ``steps``, or of every step, are verified."""
-    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
-    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
+    files: ProjectFiles, publish_models: bool,
+) -> _Settle:
+    """How to bind a plan to the revision, with ``readers`` and those of its Store."""
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
@@ -987,7 +988,23 @@ def _saved_state(
     key = (
         project_id, text.root, store, authority, readers.external is not None, readers.figure_external is not None,
     )
-    settle = _Settle(text, project_id, store, readers, key, authority)
+    return _Settle(text, project_id, store, readers, key, authority)
+
+
+def _saved_state(
+    text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
+    memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
+    steps: Collection[StepAt] | None = None,
+) -> tuple[_Settle, CompileState | None]:
+    """How to bind a plan to the revision, and the revision's compile state unless its readers read per run; the
+    state's Store reads of ``steps``, or of every step, are verified."""
+    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
+    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
+    settle = _settling(
+        text, registries, project_id=project_id, store=store, readers=readers, files=files,
+        publish_models=publish_models,
+    )
+    readers = settle.readers
     if readers.run is not None:
         return settle, None
     memo = memo if memo is not None else SavedPlanMemo()
@@ -1002,7 +1019,7 @@ def _saved_state(
                 work = kept.read()
         return open_compiler(text.project, readers, registries, work, shared=memo._shared, packages=problems)
 
-    return settle, memo.state((*key, text.revision), settle, files, open, steps)
+    return settle, memo.state((*settle.key, text.revision), settle, files, open, steps)
 
 
 def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
@@ -1218,79 +1235,6 @@ def _check_file_spellings(root: Path, files: Iterable[str]) -> None:
         folded.add(normalized)
 
 
-class KeptProjectId(StrictModel):
-    id: str = Field(pattern=f"^{_CANONICAL_PROJECT_ID.pattern}$")
-    path: Path
-    inode: int
-
-
-_KEPT_PROJECT_IDS = TypeAdapter(list[KeptProjectId])
-
-
-@lru_cache(maxsize=1)
-def _kept_project_ids(file: str | None) -> Mapping[tuple[Path, int], str]:
-    if file is None:
-        return {}
-    try:
-        raw = read_private_json_value(Path(file), max_bytes=1024 * 1024)
-    except FileNotFoundError:
-        return {}
-    return MappingProxyType({(entry.path, entry.inode): entry.id for entry in _KEPT_PROJECT_IDS.validate_python(raw)})
-
-
-@dataclass(frozen=True)
-class ProjectFolderLocation:
-    """A project folder as it is recorded: its canonical path and its inode. The device number is not part of it,
-    because a volume's changes when it is mounted again."""
-
-    path: Path
-    inode: int
-
-    @cached_property
-    def project_id(self) -> str:
-        """The id the Studio home keeps for this folder, or else one derived from its path and inode."""
-        kept = _kept_project_ids(os.environ.get(KEPT_PROJECT_IDS_VARIABLE)).get((self.path, self.inode))
-        if kept is not None:
-            return kept
-        locator = os.fsencode(self.path) + b"\0" + str(self.inode).encode("ascii")
-        return f"external-{sha256_bytes(locator)}"
-
-    @classmethod
-    def selected(cls, path: Path) -> ProjectFolderLocation:
-        with _project_directory_chain(path) as chain:
-            opened, descriptor, info = chain[-1]
-            if hasattr(fcntl, "F_GETPATH"):
-                # APFS can open a differently cased spelling of the same folder.
-                spelling = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
-                opened = Path(os.fsdecode(spelling.split(b"\0", 1)[0]))
-            return cls(opened, info.st_ino)
-
-    def verify_declaration(self, *, expected: str | None = None) -> Path:
-        """Recognize a Studio project before preparing anything in its environment."""
-        with _project_directory_chain(self.path) as chain:
-            _, directory, info = chain[-1]
-            if self.inode != info.st_ino:
-                raise Refused(ProjectFolderReplaced())
-            try:
-                return read_text_project_declaration(self.path, directory, expected=expected)
-            except (OSError, ProjectReadError) as error:
-                raise ProjectFolderInvalid(str(error)) from error
-
-
-@contextmanager
-def _project_directory_chain(path: Path) -> Iterator[list[DirectoryRecord]]:
-    try:
-        chain = open_directory_chain(
-            path, create=False, error_factory=ProjectFolderInvalid, context="Project folder",
-        )
-    except FileNotFoundError as error:
-        raise Refused(ProjectMissing(project=path.name)) from error
-    try:
-        yield chain
-    finally:
-        close_directory_chain(chain)
-
-
 @dataclass(frozen=True)
 class _LockedProjectFolder:
     location: ProjectFolderLocation
@@ -1333,7 +1277,7 @@ def _folder_lock(
     """The folder locked, with an interrupted Studio edit finished first; ``tell`` is told the files it and each write
     while locked publish."""
     root = location.path
-    with _project_directory_chain(root) as chain:
+    with project_directory_chain(root) as chain:
         _, directory, info = chain[-1]
         if info.st_ino != location.inode:
             raise Refused(ProjectFolderReplaced())
@@ -1415,29 +1359,6 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
 def check_revision(resource: _Resource, expected: str, current: str) -> None:
     if expected != current:
         raise revision_changed(resource, current)
-
-
-def resave_project_declaration(project: TextProject) -> TextProject:
-    """Publish the declaration's canonical bytes against the caller's authored snapshot."""
-    declaration = project.declaration
-    data = write_project_file(project.manifest, source=declaration)
-    if data == project.files[declaration]:
-        return project
-    updated = parse_text_project_files(project.root, project.files | {declaration: data})
-    pending = _PendingFile(
-        address=AuthoredFileAddress(kind="declaration", id=project.configuration.project),
-        before=project.file_revisions[declaration],
-        data=data.decode(),
-    )
-
-    def guard() -> None:
-        current = read_text_project_snapshot(project.root, declaration=declaration)
-        check_revision("project", project.revision, current.revision)
-
-    location = ProjectFolderLocation.selected(project.root)
-    with _folder_lock(location, declaration=declaration) as folder:
-        _publish_patch(folder, [pending], guard)
-    return updated
 
 
 def _read_presentation(root: Path) -> tuple[bytes | None, str]:
@@ -1718,6 +1639,7 @@ class ProjectFolder:
     def __init__(
         self, root: Path, registries: ApplicationRegistryBundle, *,
         local_folder: ProjectFolderLocation | None = None,
+        recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
         compile_cache: Path | None = None,
@@ -1727,7 +1649,8 @@ class ProjectFolder:
         """``compile_cache`` is the folder where compile work is kept for a later process; without it none is.
         ``journal`` is the backend's, where each change of a folder read is appended; ``files`` gives the file source
         those folders are followed through."""
-        self.root = root.resolve()
+        self.locations = ProjectLocations(root, local=local_folder, recorded=recorded_folders)
+        self.root = self.locations.root
         self.journal = journal if journal is not None else Journal(uuid4().hex, _JOURNAL_CAPACITY)
         self._files = files
         self._states: dict[Path, _FolderState] = {}
@@ -1735,9 +1658,8 @@ class ProjectFolder:
         """By the path of a folder the file source follows, the state of the project folder it is in, and its family."""
         self._states_lock = Lock()
         self._following = ExitStack()
-        self._kept = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
+        self.compiles = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
         self.packages = packages
-        self._local_folder = local_folder
         self.registries = registries
         self.regions = StoredRegionRegistries(registries)
         self._load_examples = load_examples
@@ -1747,7 +1669,7 @@ class ProjectFolder:
         self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
             lambda project_id: SavedPlanMemo(
                 self._steps_compiled, self._sessions,
-                self._kept.project(project_id) if self._kept is not None else None,
+                self.compiles.project(project_id) if self.compiles is not None else None,
                 self._states_advanced,
             ),
         )
@@ -1755,8 +1677,6 @@ class ProjectFolder:
         self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
         self._texts_lock = Lock()
         self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
-        self._known_locations: dict[str, ProjectFolderLocation] = {}
-        self._known_locations_lock = Lock()
 
     def on_steps_compiled(self, listener: SettledStepsListener, advanced: AdvancedListener | None = None) -> None:
         """Tell ``listener`` of each step a compile session completes, on the session's thread, and ``advanced`` of
@@ -1786,51 +1706,19 @@ class ProjectFolder:
         with self._plan_memos_lock:
             self._plan_memos.cache_clear()
         self._sessions.close()
-        if self._kept is not None:
-            self._kept.flush()
+        if self.compiles is not None:
+            self.compiles.writer.flush()
 
     def plan_memo(self, project_id: str) -> SavedPlanMemo:
         """The project's one memo, whose lock makes requests that arrive together share a compile."""
         with self._plan_memos_lock:
             return self._plan_memos(project_id)
 
-    def _folder(self, project_id: str) -> ProjectFolderLocation:
-        if self._local_folder is not None:
-            if project_id not in (self._local_folder.path.name, self._local_folder.project_id):
-                raise Refused(ProjectMissing(project=project_id))
-            return self._local_folder
-        with self._known_locations_lock:
-            location = self._known_locations.get(project_id)
-        if location is not None:
-            return location
-        if _CANONICAL_PROJECT_ID.fullmatch(project_id):
-            if self.root.is_dir():
-                for child in self.root.iterdir():
-                    if child.is_symlink() or not child.is_dir():
-                        continue
-                    try:
-                        location = ProjectFolderLocation.selected(child)
-                    except (ProjectFolderInvalid, Refused):
-                        continue
-                    if location.project_id == project_id:
-                        self._remember_location(location)
-                        return location
-            raise Refused(ProjectMissing(project=project_id))
-        try:
-            _FOLDER_ID.validate_python(project_id)
-        except ValidationError as error:
-            raise ProjectFolderInvalid("Invalid project name") from error
-        return ProjectFolderLocation.selected(self.root / project_id)
-
-    def _remember_location(self, location: ProjectFolderLocation) -> None:
-        with self._known_locations_lock:
-            self._known_locations[location.project_id] = location
-
     def project_id(self, address: str) -> str:
-        return self._folder(address).project_id
+        return self.locations.named(address).project_id
 
     def _locked_folder(self, project_id: str, *, write: bool = True) -> AbstractContextManager[_LockedProjectFolder]:
-        return _folder_lock(self._folder(project_id), write=write, tell=self._wrote)
+        return _folder_lock(self.locations.named(project_id), write=write, tell=self._wrote)
 
     def _wrote(self, location: ProjectFolderLocation, written: list[str]) -> _FolderChange | None:
         """Read the files this process wrote into the folder's state, then tell the file source of them; what changed.
@@ -2141,40 +2029,29 @@ class ProjectFolder:
         )
 
     def open(self, project_id: str) -> StudioProjectDocument:
-        return self._open_folder(self._folder(project_id))
+        return self._open_folder(self.locations.named(project_id))
 
-    def list_projects(self, opened: Iterable[Path] = (), *, open_folder: bool = False) -> StudioProjectList:
-        """List valid home projects, then the valid folders ``opened`` in place, without opening them or recovering
-        pending writes."""
+    def list_projects(self) -> StudioProjectList:
+        """List valid home projects without opening them or recovering pending writes."""
         try:
             children = tuple(self.root.iterdir())
         except FileNotFoundError:
             children = ()
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
-        home = (entry for child in children if (entry := self._list_entry(child, "home")) is not None)
-        projects = {entry.project_id: entry for entry in home}
-        for folder in opened:
-            entry = self._list_entry(folder, "opened")
-            if entry is not None:
-                projects.setdefault(entry.project_id, entry)
-        return StudioProjectList(
-            projects=sorted(projects.values(), key=lambda project: (
-                (False, project.name) if isinstance(project, StudioProjectListEntry) else (True, project.folder),
-                project.project_id,
-            )),
-            open_folder=open_folder,
-        )
+        projects = (entry for child in children if (entry := self._list_entry(child)) is not None)
+        return StudioProjectList(projects=sorted(projects, key=lambda project: (
+            (False, project.name) if isinstance(project, StudioProjectListEntry) else (True, project.folder),
+            project.project_id,
+        )))
 
-    def _list_entry(
-        self, folder: Path, place: Literal["home", "opened"],
-    ) -> StudioProjectListEntry | StudioUnreadableProject | None:
-        """The folder's entry, or None when it is not a project folder: a home folder holding no declaration, or a
-        folder that is no longer a directory."""
+    def _list_entry(self, folder: Path) -> StudioProjectListEntry | StudioUnreadableProject | None:
+        """The folder's entry, or None when it is not a project folder: it holds no declaration, or is no longer a
+        directory."""
         try:
             if not folder.is_dir() or folder.is_symlink():
                 return None
-            if place == "home" and not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
+            if not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
                 return None
             location = ProjectFolderLocation.selected(folder)
         except (OSError, Refused):
@@ -2186,36 +2063,19 @@ class ProjectFolder:
             if ProjectFolderLocation.selected(folder) != location:
                 return None
         except (OSError, Refused, ProjectFolderInvalid, ProjectReadError):
-            return StudioUnreadableProject(
-                project_id=location.project_id, folder=str(location.path), place=place, unreadable=True,
-            )
+            return StudioUnreadableProject(project_id=location.project_id, folder=str(location.path), unreadable=True)
         return StudioProjectListEntry(
             project_id=location.project_id, name=text.configuration.project,
             folder=str(location.path), step_count=len(text.project.steps),
-            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
+            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc),
         )
-
-    def represented_declaration(self, project_id: str, inode: int) -> Path:
-        location = self._folder(project_id)
-        if location.inode != inode:
-            raise Refused(ProjectFolderReplaced())
-        with _project_directory_chain(location.path) as chain:
-            _, directory, info = chain[-1]
-            if info.st_ino != inode:
-                raise Refused(ProjectFolderReplaced())
-            try:
-                declaration = read_text_project_declaration(location.path, directory)
-            except ProjectReadError as error:
-                raise ProjectFolderInvalid(str(error)) from error
-            recheck_directory_chain(chain, error_factory=ProjectFolderInvalid, context="Project folder")
-            return declaration
 
     def _open_folder(
         self, location: ProjectFolderLocation, *, declaration: str | None = None, exact: bool = False,
     ) -> StudioProjectDocument:
         with _folder_lock(location, write=False, declaration=declaration, verify_project=True, tell=self._wrote):
             document = self._document(location, self._load(location, declaration=declaration, exact=exact))
-        self._remember_location(location)
+        self.locations.remember(location)
         return document
 
     def read(self, project_id: str, *, revision: str | None = None) -> StudioProjectSnapshot:
@@ -2255,7 +2115,7 @@ class ProjectFolder:
 
         With ``steps``, wait only for those steps and the steps they read; the plan may hold others.
         """
-        location = self._folder(project_id)
+        location = self.locations.named(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
         return self._compile(location, text, source_runs, steps=steps)
 
@@ -2271,7 +2131,7 @@ class ProjectFolder:
 
     def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
         """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
-        location = self._folder(project_id)
+        location = self.locations.named(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=None)
         return saved_plan_progress(
             text, self.registries, project_id=location.project_id, store=text.store_path,
@@ -2285,7 +2145,7 @@ class ProjectFolder:
         """Freeze the authored files under the project folder's read lock: as the file source last told of them, or,
         ``exact``, as they are now, for a decision that starts work."""
         return self._read_authored_snapshot(
-            self._folder(project_id), revision=revision, declaration=declaration, exact=exact,
+            self.locations.named(project_id), revision=revision, declaration=declaration, exact=exact,
         )
 
     def _read_authored_snapshot(
@@ -2308,6 +2168,40 @@ class ProjectFolder:
             steps=steps, packages=self.packages, publish_models=publish_models,
         )
 
+    def captured_plan(self, project_id: str) -> CapturedPlan:
+        """The saved plan of every step with the source of each value, for a review file. No compile is shared: one
+        that captures sources reuses no earlier work. Nothing is written to the Store."""
+        location = self.locations.named(project_id)
+        text = self._read_authored_snapshot(location, revision=None, declaration=None)
+        readers = self._base_readers(location, text)
+        externals: dict[str, bytes] = {}
+
+        def recorded(read: Callable[[str], bytes | None] | None) -> Callable[[str], bytes | None] | None:
+            if read is None:
+                return None
+
+            def reading(name: str) -> bytes | None:
+                if (data := read(name)) is not None:
+                    externals[name] = data
+                return data
+
+            return reading
+
+        files = readers.files
+        assert isinstance(files, ProjectFiles)
+        settle = _settling(
+            text, self.registries, project_id=location.project_id, store=text.store_path, files=files,
+            readers=replace(
+                readers, external=recorded(readers.external), figure_external=recorded(readers.figure_external),
+            ),
+            publish_models=False,
+        )
+        plan = compile_project(
+            text.project, self.registries, readers=settle.readers, capture_sources=True,
+            packages=package_problems(self.packages, text.root),
+        )
+        return CapturedPlan(settle(plan), text, externals)
+
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         files = ProjectFiles(text.root, text.store_path, authority=self.root)
         if not _may_read_figure_pin(text.project, self.regions):
@@ -2326,7 +2220,7 @@ class ProjectFolder:
         """The saved plan an admission decides from, compiled with no lock held; with ``edit``, the edited project's
         plan of its steps; with ``steps``, the plan waits for those steps and the steps they read. The admission
         submits only inside `holding_revision` of its revision."""
-        location = self._folder(project_id)
+        location = self.locations.named(project_id)
         text = self._read_authored_snapshot(location, revision=None, declaration=None, exact=True)
         return self._compile(location, text, steps=steps) if edit is None else self._compile_edited(location, text, edit)
 
@@ -2339,7 +2233,7 @@ class ProjectFolder:
 
     def edited_plan(self, project_id: str, edit: PlanEdit, *, revision: str | None = None) -> SettledProjectPlan:
         """The plan of the saved project with ``edit``, which is not written: of its steps and the steps they read."""
-        location = self._folder(project_id)
+        location = self.locations.named(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=None)
         return self._compile_edited(location, text, edit)
 
@@ -2378,15 +2272,14 @@ class ProjectFolder:
         return self._open_folder(ProjectFolderLocation.selected(destination))
 
     def delete(self, project_id: str) -> None:
-        if not _CANONICAL_PROJECT_ID.fullmatch(project_id):
+        if not CANONICAL_PROJECT_ID.fullmatch(project_id):
             raise Refused(ProjectMissing(project=project_id))
-        location = self._folder(project_id)
+        location = self.locations.named(project_id)
         if location.path.parent != self.root:
             raise Refused(ProjectMissing(project=project_id))
         with _folder_lock(location, verify_project=True, detach=partial(_delete_project_folder, location)) as folder:
             self._load(folder.location, exact=True)
-        with self._known_locations_lock:
-            self._known_locations.pop(project_id, None)
+        self.locations.forget(project_id)
         with self._texts_lock:
             self._authored_files.discard(location.path)
         with self._states_lock:
@@ -2740,7 +2633,10 @@ class ProjectFolder:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)
                 _validate_model_presentation(presentation, validated)
-                changes = text_project_changes(text, validated, registries=self.regions)
+                changes = text_project_changes(
+                    text, validated, registries=self.regions,
+                    only=changed_project_files(text.project, validated, text.configuration, registries=self.regions),
+                )
             except ValueError as error:
                 raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             pending = []
@@ -3073,6 +2969,25 @@ class ProjectFolder:
                     for relative, data in changes.items()
                 ], guard)
             return self._saved(folder, found)
+
+    def resave_declaration(self, project: TextProject) -> TextProject:
+        """Write the declaration of ``project``, a revision read from its folder, in canonical form; the project then,
+        or ``project`` itself when it is already in that form."""
+        declaration = project.declaration
+        data = write_project_file(project.manifest, source=declaration)
+        with _folder_lock(self.locations.folder(project.root), declaration=declaration, tell=self._wrote) as folder:
+
+            def guard() -> None:
+                check_revision("project", project.revision, self._load(folder.location, exact=True).revision)
+
+            guard()
+            if data == project.files[declaration]:
+                return project
+            _publish_patch(folder, [_PendingFile(
+                address=AuthoredFileAddress(kind="declaration", id=project.configuration.project),
+                before=project.file_revisions[declaration], data=data.decode(),
+            )], guard)
+            return self._held(self._state(folder.location))
 
     def write_presentation(
         self, project_id: str, body: StudioPresentationWrite

@@ -10,13 +10,6 @@ from typing import Sequence
 EXIT_USAGE = 2
 
 
-#: Commands this entry point implements itself, because they are about the
-#: project rather than about running science in one.
-PROJECT_COMMANDS: dict[str, str] = {
-    "init": "Create or validate this project's Feedbax skeleton.",
-    "instructions": "Install or check this repository's Feedbax agent instructions.",
-}
-
 _HELP_FLAGS = frozenset({"-h", "--help", "help"})
 
 
@@ -33,13 +26,6 @@ def engine_commands() -> tuple[str, ...]:
     return engine_command_names()
 
 
-def _project_help() -> str:
-    width = max(len(name) for name in PROJECT_COMMANDS)
-    return "\n".join(
-        f"  {name.ljust(width)}  {summary}" for name, summary in PROJECT_COMMANDS.items()
-    )
-
-
 def usage() -> str:
     """Render the top-level help text."""
     return "\n".join(
@@ -47,9 +33,6 @@ def usage() -> str:
             "usage: feedbax <command> [args...]",
             "",
             "Feedbax: build, compile, run, and account for computational experiments.",
-            "",
-            "project commands:",
-            _project_help(),
             "",
             "commands (also available as `python -m feedbax <command>`):",
             *(f"  {name}" for name in engine_commands()),
@@ -86,10 +69,6 @@ def _route(args: list[str]) -> int:
     if name in _HELP_FLAGS and not (name == "help" and rest):
         print(usage())
         return 0
-    if name in PROJECT_COMMANDS:
-        from feedbax.governance.cli import run_project_command
-
-        return run_project_command(name, rest)
     if name in engine_commands():
         from feedbax.__main__ import main as engine_main
 

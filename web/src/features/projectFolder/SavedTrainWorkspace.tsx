@@ -4,7 +4,7 @@ import { resultsRead, type EvaluationRow, type ShownPlan } from './shownPlan';
 import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
+import { approveSavedRun, dismissFailedOpening, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
 import { ApiRequestError, answerKind, isUnanswered, concernsProject, refusalMessage } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
@@ -61,14 +61,15 @@ import {
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
   AnalysisDocumentSchema, StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
-  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
+  type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step, type StudioPlannedOutput,
-  stepKinds,
+  type KeptOutput, stepKinds,
+  type RunsUnconfirmed,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
-import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
+import { useMachinesShown, useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
 import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
@@ -79,7 +80,7 @@ import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
 import { useManagedProjectDetails, useRecordedTerms, useStoredModel, type NamedDocumentScope } from './managedProjectDetails';
 import { useTrialClock } from './useTrialClock';
-import { declaredEvaluation, FigureClockContext } from './figureClock';
+import { declaredEvaluation, FigureClockContext, type DrawnFrom } from './figureClock';
 import { drawnVariables } from './task/trialSample';
 import { usePlayheadStore } from '@/components/timeline/trialClock';
 import { planHolds, viewOffer } from './viewContent';
@@ -101,10 +102,12 @@ import { useStoreCollection } from './storeCollection';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
-import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, patchedStep, PlanViews, planVariants, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { savedRunId, sharesOf } from './planShares';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
+import { keptOutputName, SpaceRefusal } from './SpaceRefusal';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
 import { authoredSubset, baseRuleProblem, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, inputAxisEdits, withSubsetTerms } from './selectionEdits';
@@ -129,7 +132,7 @@ import {
 } from './StudioTrialAuthoring';
 import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { trainGuards } from './TrainGuards';
-import { useSideRuns } from './sideRuns';
+import { longRuns, useSideRuns, type LongRun } from './sideRuns';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -279,7 +282,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const reachable = connectionKind !== 'unreachable';
   const queries = useQueryClient();
   const actions = useStudioJobActions();
-  const [windowState, setWindowState] = useProjectWindowState(saved.project_id);
+  const [windowState, setWindowState, windowEdited] = useProjectWindowState(saved.project_id);
   const drawerSections = useDrawerSections(windowState, setWindowState);
   const setShown = useSetShown(windowState, setWindowState);
   const elements = useElementSelectionStore();
@@ -311,8 +314,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [machines, setMachines] = useState<Readonly<Record<string, string>>>({});
   const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
-  /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
-  const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly string[]; start(confirmed: readonly string[]): void }>();
+  /** The long runs a Run waits for the user to confirm, and what starts them once confirmed. */
+  const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly LongRun[]; start(confirmed: readonly string[]): void }>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
   /** The update a Run Until or Resume Until being asked for stops at, while its dialog is open. */
   const [until, setUntil] = useState<{ command: 'runUntil' | 'resumeUntil'; update: number | null }>();
@@ -372,15 +375,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = shown ? variant !== null && variant === variants[0] : selection.variantId === null;
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
+  const [planViews] = useState(() => new PlanViews());
   const plan = useMemo(() => {
-    const read = drawnPlanView(plans.drawn, variant);
+    const read = drawnPlanView(plans.drawn, variant, planViews);
     const drawn = withMethodLabels(plans.whole ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
     const { pending } = plans.drawn;
     return variant === null || !pending.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
       const mark = pending.get(stepAddressId(variant, step.id))?.mark;
-      return mark ? { ...step, pending: mark } : step;
+      return mark ? patchedStep(step, { pending: mark }) : step;
     }) };
-  }, [plans.project, plans.drawn, plans.whole, saved, variant, authoringCatalog]);
+  }, [plans.project, plans.drawn, plans.whole, saved, variant, authoringCatalog, planViews]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -403,8 +407,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner && stepKinds[owner.kind].checkpoints && runs.length === 1 ? [exportModel(runs[0])] : [],
       ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
+      ...runs.length === 1 && runs[0].failedOpening ? [dismissOpening(runs[0])] : [],
     ];
   };
+  /** Dismiss on a run whose machine opening failed: its row of that opening ends. */
+  function dismissOpening(run: PlanRunView) {
+    return bindStudioCommand('dismiss', () => {
+      void perform(async (current) => { await dismissFailedOpening(current.project_id, savedRunKey(run.id)); },
+        (reason) => ({ kind: 'runs', reasons: { [run.id]: reason } }));
+    }, { subject: run.label, instance: run.id });
+  }
   /** Export: the Model and weights of a checkpointing run's latest successful update, as a model file. */
   function exportModel(run: PlanRunView) {
     const row = shown?.rows.find(({ key }) => savedRunId(key) === run.id);
@@ -431,6 +443,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     perform, state: () => latestState.current, select: (next) => selection.select(next), confirmRemoval: runRemoval.confirm,
     ask: (anchor, choices) => askStore(anchor, choices), planStep: (id) => plan.steps.find((planned) => planned.id === id),
   });
+  const axisProblem = (stepId: string, axis: string) => axisProblems(shown, stepId, axis, variant)[0];
+  const axisRefusal = (stepId: string, axis: string) => {
+    if (refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis) return refusal.reason;
+    const problem = axisProblem(stepId, axis);
+    return problem && studioProblemDetail(problem);
+  };
   const axisMenu: AxisMenu = (stepId, axis) => {
     const planned = plan.steps.find(({ id }) => id === stepId);
     const values = planned?.sweeps.find(({ id }) => id === axis)?.values ?? [];
@@ -438,7 +456,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const subject = planned?.kind === 'evaluate' ? planned.inputs.find(({ id }) => id === 'subject')?.sourceStepId : undefined;
     const model = modelDocumentId(planned?.documentIds) ??
       (subject ? modelDocumentId(plan.steps.find(({ id }) => id === subject)?.documentIds) : undefined);
-    const [problem] = axisProblems(shown?.window_map, stepId, axis, variant);
+    const problem = axisProblem(stepId, axis);
     return {
       picker: sets.axisPicker(stepId, axis),
       open: reads?.kind === 'set' ? () => {
@@ -450,7 +468,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         refused: problem?.code === 'models_differ' ? studioProblemDetail(problem) : undefined,
       }),
       removeValue: (value, label) => sets.removeValue(stepId, axis, value, label),
-      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem && studioProblemDetail(problem),
+      refusal: axisRefusal(stepId, axis),
     };
   };
   const step = plan.steps.find(({ id }) => id === selection.stepId);
@@ -769,16 +787,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runnableSteps = new Set(plannedRuns.flatMap(({ step, run }) => run.onRun === 'submit' ? [step.id] : []));
   const machineKinds = [...new Set(plan.steps.filter(({ id }) => runnableSteps.has(id) || id === step?.id)
     .map(({ kind }) => kind))].sort();
+  const requestedMachine = step ? machines[step.id] : undefined;
+  /** Whether the Machine choices are open: they, and a chosen machine other than this Mac, read the machines. */
+  const [machineChoicesShown, setMachineChoicesShown] = useState(false);
+  const machinesShown = machineChoicesShown || (requestedMachine !== undefined && requestedMachine !== 'local');
+  useMachinesShown(machinesShown);
   const machineCatalog = useQuery({
     queryKey: ['execution-targets', machineKinds],
     queryFn: ({ signal }) => fetchExecutionTargets(machineKinds, signal),
-    enabled: machineKinds.length > 0,
+    enabled: machineKinds.length > 0 && machinesShown,
   });
   const machineCatalogVersion = jobs.data?.machine_catalog_version;
   useEffect(() => {
     if (machineCatalogVersion !== undefined) void queries.invalidateQueries({ queryKey: ['execution-targets'] });
   }, [machineCatalogVersion, queries]);
-  const requestedMachine = step ? machines[step.id] : undefined;
   const localMachine = machineCatalog.data?.default ?? 'local';
   const remoteMachine = requestedMachine && requestedMachine !== localMachine ? requestedMachine : undefined;
   const machineReady = !remoteMachine || !machineCatalog.isError && machineCatalog.data?.targets.some(({ profile, availability }) =>
@@ -924,9 +946,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, drawnRun,
     namedRun !== pendingRun && trialStep && namedRow?.resolved !== false,
     trialEditable ? heldRun : undefined, trialChangeScope, runRemoval.confirm, askStore);
-  /** The runs the shown figure declares its data was read from, whose recorded trials the clock offers for an Analyze. */
-  const [figureRuns, declareFigureRuns] = useState<FigureLayoutMeta['runs']>();
-  const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureRuns) : undefined;
+  /** The jobs the shown figure was drawn from, whose recorded trials the clock offers for an Analyze. */
+  const [figureDrawnFrom, declareFigureDrawnFrom] = useState<DrawnFrom>();
+  const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureDrawnFrom) : undefined;
   const figureRun = clockSubject ? undefined : figureEvaluation?.key;
   const figureTrial = useTrialAuthoring(editor, saved.project_id, saved.revision, figureRun, plans.current && !!figureRun,
     undefined, trialChangeScope, runRemoval.confirm, askStore);
@@ -1109,29 +1131,27 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const workspaceSettled = connectionKind !== 'connecting' && !busy && !(pending && !snapshot.error) && !snapshot.saving &&
     !plans.waiting && !machinePending && analyze.settled;
   useHeldGestures(workspaceSettled, !!snapshot.error);
-  const jobsById = new Map(jobs.data?.jobs.map((job) => [job.job_id, job]));
-  const evaluationRequests = new Map(evaluationRows.map(({ key, request_id }) => [savedRunId(key), request_id]));
-  const selectedJobs = state.selection ? [
-    ...runRows.flatMap((item) => {
-      const latest = item.attempts?.at(-1);
-      const job = latest && jobsById.get(latest.job_id);
-      return job ? [job] : [];
-    }),
-    ...(jobs.data?.jobs.filter((job) => job.kind === 'evaluate' && job.target?.kind === 'session' &&
-      job.project_id === saved.project_id && evaluationRequests.get(job.run_key) === job.request_id) ?? []),
-  ] : [];
+  /** The latest attempt of each selected Train run, and of each selected Evaluate run on a machine, as the check states it. */
+  const selectedAttempts = state.selection ? [
+    ...runRows.map(({ key, attempts }) => ({ run: savedRunId(key), attempt: attempts?.at(-1) })),
+    ...evaluationRows.map(({ key, attempt }) => ({
+      run: savedRunId(key), attempt: attempt?.target?.kind === 'session' ? attempt : undefined,
+    })),
+  ].flatMap(({ run, attempt }) => attempt ? [{ run, attempt }] : []) : [];
   const exactRow = row ?? (runRows.length === 1 && state.selection ? runRows[0] : undefined);
-  const exactJob = exactRow?.attempts?.at(-1);
-  const resumable = exactJob && jobsById.get(exactJob.job_id);
+  const exactAttempt = exactRow?.attempts?.at(-1);
   const sideRunStep = step && stepKinds[step.kind].side_runs ? step : undefined;
   const selectedOne = step ? selectedRuns(step, state.selection) : [];
+  /** Asks about the runs a refusal names, and starts again with those confirmed before and these. */
+  const confirmLong = (refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void) =>
+    setLongConfirmation({ runs: longRuns(refusal), start: (runs) => start([...confirmed, ...runs]) });
   const sideRuns = useSideRuns({
     editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
-    confirmLong: (runs, start) => setLongConfirmation({ runs, start }),
+    confirmLong,
     stop, resume: (job, sideRun) => actions.resume({ ...job, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
@@ -1185,13 +1205,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return (reason: string): Refusal | undefined => stepId ? { kind: 'field', step: stepId, field, reason } : undefined;
   };
 
-  /** A rejected run's refusal at its step goes on that step, once; any other reason, on its run. */
+  /**
+   * A rejected run's refusal at its step goes on that step, once, or to its Problems when it names outputs that could be
+   * not kept; any other reason, on its run.
+   */
   function applySubmission(result: StudioJobSubmission) {
     const rejected = result.items.flatMap(({ disposition, run_key, reason }) =>
       disposition === 'rejected' && reason ? [[run_key, reason] as const] : []);
     const stepRefusal = rejected.map(([, reason]) => reason).find((reason) =>
       typeof reason !== 'string' && reason.at?.step != null && reason.at.row == null);
-    if (stepRefusal && typeof stepRefusal !== 'string') {
+    if (stepRefusal && typeof stepRefusal !== 'string' && stepRefusal.code === 'no_space' && stepRefusal.outputs?.length) {
+      setRefusal({ kind: 'space', variant: stepRefusal.at!.variant ?? variant!, step: stepRefusal.at!.step!, refusal: stepRefusal });
+    } else if (stepRefusal && typeof stepRefusal !== 'string') {
       setRefusal({ kind: 'step', step: stepRefusal.at!.step!, reason: refusalMessage([stepRefusal]) });
     } else if (rejected.length) {
       setRefusal({ kind: 'runs', reasons: Object.fromEntries(rejected.map(([run, reason]) =>
@@ -1208,7 +1233,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!ready || !shown || !runChecked || !readiness || machineQuote || !machineReady) return;
     if (again ? againBlock(readiness.block) : readiness.block) return;
     if (!confirmed && readiness.confirm.length) {
-      setLongConfirmation({ runs: readiness.confirm.map(({ run }) => run.id), start: (runs) => run(runs, until, again) });
+      setLongConfirmation({ runs: readiness.confirm.map(({ run }) => ({ id: run.id })), start: (runs) => run(runs, until, again) });
       return;
     }
     setLongConfirmation(undefined);
@@ -1237,26 +1262,26 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         // The plan changed between the read and the click, or a run is long by its last duration: the Service names
         // the runs to confirm now.
         await refetchPlan();
-        setLongConfirmation({ runs: result.refusal.runs.map(savedRunId), start: (runs) => run(runs, until, again) });
+        confirmLong(result.refusal, confirmed ?? [], (runs) => run(runs, until, again));
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
 
   /** Resume the selected stopped Train run, to update `until` when given. */
   function resume(until?: number) {
-    if (!resumable || !exactRow) return;
-    const job = resumable;
+    if (!exactAttempt || !exactRow) return;
+    const { job_id } = exactAttempt;
     const key = exactRow.key;
     void perform(async () => {
       if (!remoteMachine) {
-        await actions.resume({ ...job, run_key: JSON.stringify([key.variant, key.step, key.row]) }, until);
+        await actions.resume({ project_id: saved.project_id, job_id, run_key: JSON.stringify([key.variant, key.step, key.row]) }, until);
         return;
       }
       if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');
       setMachineQuote(await quoteSavedRun(editor.getSnapshot().saved.project_id, {
-        revision: shown.revision, run_keys: [key], target: remoteMachine, continues: job.job_id, until,
+        revision: shown.revision, run_keys: [key], target: remoteMachine, continues: job_id, until,
       }));
-    }, refuseRuns([job.run_key]));
+    }, refuseRuns([savedRunId(key)]));
   }
 
   function approveMachine() {
@@ -1268,16 +1293,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, (reason) => ({ kind: 'quote', reason }));
   }
 
-  function stop(jobIds: string[], mode: 'checkpoint' | 'force') {
-    const runOf = (jobId: string) => jobsById.get(jobId)?.run_key;
+  /** Stops `attempts`, each of the run `run`, which a refusal of it is shown on. */
+  function stop(attempts: readonly { job_id: string; run: string }[], mode: 'checkpoint' | 'force') {
+    const runOf = new Map(attempts.map(({ job_id, run }) => [job_id, run]));
     void perform(async () => {
-      const result = await actions.stop(jobIds, mode);
-      const refused = result.flatMap(({ job_id, error }) => {
-        const run = error && runOf(job_id);
-        return run ? [[run, error.message] as const] : [];
-      });
+      const result = await actions.stop([...runOf.keys()], mode);
+      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, error.message] as const] : []);
       if (refused.length) setRefusal({ kind: 'runs', reasons: Object.fromEntries(refused) });
-    }, refuseRuns(jobIds.flatMap((id) => runOf(id) ?? [])));
+    }, refuseRuns([...runOf.values()]));
   }
 
   const problemPanel = panel?.kind === 'problems' ? panel : null;
@@ -1286,14 +1309,28 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const unread = plans.resultsError instanceof ApiRequestError && plans.resultsError.refusals.length
     ? plans.resultsError.refusals : [resultsUnread];
   const problems = plans.resultsError ? [...planned, ...unread] : planned;
-  const problemSteps = new Set(problems.flatMap(({ at }) =>
-    at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []));
+  const spaceRefusal = refusal?.kind === 'space' && refusal.variant === variant ? refusal : undefined;
+  const problemSteps = new Set([...problems.flatMap(({ at }) =>
+    at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []), ...spaceRefusal ? [spaceRefusal.step] : []]);
   const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
     ? (problem) => problemPackage(problem) === problemScope.package
     : (problem) => problem.at?.step === problemScope.step &&
       (problem.at.variant == null || problem.at.variant === problemScope.variant) &&
       (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
-  const problemCount = problemEntries(problems).length;
+  const problemCount = problemEntries(problems).length + (spaceRefusal ? 1 : 0);
+  const spaceShown = spaceRefusal && (!problemScope || ('step' in problemScope && problemScope.step === spaceRefusal.step))
+    ? spaceRefusal : undefined;
+  /** Show Keep: the Keep of an output a space refusal names, with the keyboard on it. */
+  const showKeepCommand = (output: KeptOutput) => bindStudioCommand('showKeep', () => {
+    const { at } = output;
+    const node = at.part?.part === 'analysis' ? at.part : undefined;
+    selection.select(selectStep(latestState.current, at.step!), at.variant);
+    const document = node && stepDocument(saved.project.steps?.[at.step!]?.base);
+    if (node && document) selectElement(elements, { document, element: { kind: 'named', id: node.element } });
+    setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, node ? 'analysis' : 'runs', focusSlot));
+    setFieldFocus({ key: crypto.randomUUID(), step: at.step!, target: node ? 'keep' : `keep:${output.output}` });
+    setPanel(null);
+  }, { subject: `${keptOutputName(output)} · ${stepLabel(output.at.step!)}`, instance: JSON.stringify([output.at, output.output]) });
   function openProjectProblems(opener: HTMLElement | null = null) {
     setPanel({ kind: 'problems', scope: null, opener });
   }
@@ -2032,8 +2069,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     if (sourceStep?.kind === 'analyze' && known) {
       const rows = new Set((source.selection ? selectedRuns(sourceStep, source.selection) : sourceStep.runs).map(({ id }) => id));
-      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportViewSource)
-        .filter(({ key }) => rows.has(savedRunId(key)));
+      const figures = (variant === null ? [] : sharesOf(known).steps.get(stepAddressId(variant, sourceStep.id))?.map.analysis_elements ?? [])
+        .filter(isReportViewSource).filter(({ key }) => rows.has(savedRunId(key)));
       if (!figures.length) return undefined;
       // While the run is pending no figure is named by it; a single figure is still chosen.
       const run = knownRun(namedRun);
@@ -2295,7 +2332,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return [...steps].map(stepLabel);
   }
   /** The outputs of Evaluate step `target`, as Plan expects them, when it is the selected step. */
-  const plannedOutputs = (target: PlanStepView) => target.id === step?.id ? selectedOutputs : [];
+  const plannedOutputs = (target: PlanStepView) => target.id === step?.id ? selectedOutputs ?? [] : [];
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2377,7 +2414,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
-    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu,
+    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu, axisRefusal,
     documentScope: activeDocumentScope && activeDocumentScope.users.size > 1 ? activeDocumentScope : undefined,
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
@@ -2398,7 +2435,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     enabled: applies && !machineQuote && (runHeld === 'wait' || !!readiness && !readiness.block),
     hold: runHeld === 'wait' && !(applies && !machineQuote) ? undefined : runHeld,
     reason: block && runBlockReason(block),
-    name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
+    name: selectedAttempts.length === 1 && selectedAttempts[0].attempt.target?.kind === 'session' &&
+      selectedAttempts[0].attempt.status === 'failed'
       ? 'rerun' : 'run',
   });
   const blockAgain = applies ? againBlock(readiness?.block) : undefined;
@@ -2409,25 +2447,33 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   });
   const nextStep = newStepCommand();
   const runCommands: StudioCommand[] = [runCommand, runAgainCommand];
+  /** A command on the selected runs' attempts waits for the check that states them. */
+  const attemptHold = (variant === null ? !plans.complete : targetSteps.some((id) => plans.stepCheck(variant, id) === 'pending'))
+    ? 'wait' : undefined;
   for (const [id, mode] of [['stop', 'checkpoint'], ['forceStop', 'force']] as const) {
-    const eligible = selectedJobs.filter((job) => jobAllowsCommand(job, id)).map(({ job_id }) => job_id);
+    const eligible = selectedAttempts.filter(({ attempt }) => jobAllowsCommand(attempt, id))
+      .map(({ attempt: { job_id }, run }) => ({ job_id, run }));
     if (!eligible.length && id === 'forceStop') continue;
-    runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
+    runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), {
+      enabled: eligible.length > 0 || attemptHold === 'wait', hold: attemptHold,
+    }));
   }
-  const canResume = !!step && stepKinds[step.kind].checkpoints && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
+  const canResume = !!step && stepKinds[step.kind].checkpoints && !!exactAttempt && jobAllowsCommand(exactAttempt, 'resume');
   const resumeEnabled = !machineQuote && (!remoteMachine || machineReady);
   const runUntilCommand = step && stepKinds[step.kind].checkpoints ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
     enabled: runCommand.enabled, reason: runCommand.reason,
   }) : undefined;
   const resumeUntilCommand = canResume
-    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled })
+    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled, hold: attemptHold })
     : undefined;
   if (sideRuns.runWithChanges) runCommands.splice(1, 0, sideRuns.runWithChanges);
   if (step?.kind === 'train') {
     if (runUntilCommand) runCommands.splice(1, 0, runUntilCommand);
-    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled }), resumeUntilCommand!);
-    runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactJob }));
+    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled, hold: attemptHold }), resumeUntilCommand!);
+    runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactAttempt }));
   }
+  const exactRun = exactRow && step?.runs.find(({ id }) => id === savedRunId(exactRow.key));
+  if (exactRun?.failedOpening) runCommands.push(dismissOpening(exactRun));
   /** A slot's pin: unpin when pinned; else, on a view a pin keeps, pin to the selected step and its run. */
   function slotPinning(slot: ProjectWindowSlot): SlotPinning | undefined {
     const pin = pins[slot];
@@ -2477,6 +2523,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
+    ...(spaceRefusal?.refusal.outputs ?? []).map(showKeepCommand),
     ...step ? cardMenuCommands(step.id) : [],
     windowState.mode !== 'map' && focusView === 'runs' && pivotCommand(focusSlot),
     bindStudioCommand('undo', () => { void moveHistory('undo'); }, {
@@ -2501,10 +2548,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   return (
     <RunRemovalContext.Provider value={runRemoval.confirm}><AskStoreContext.Provider value={askStore}>
-    <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureRuns }}>
+    <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureDrawnFrom }}>
       <ProjectWindow
         projectSettings={projectSettings}
-        state={windowState} onStateChange={setWindowState} projectName={configuration.project}
+        state={windowState} stateEdited={windowEdited} onStateChange={setWindowState} projectName={configuration.project}
         saveStatus={pending || snapshot.error ? studioName('edited') : undefined}
         views={views}
         pins={{ primary: slotPinning('primary'), secondary: slotPinning('secondary') }}
@@ -2560,17 +2607,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           {analyze.overlay}
           {report.overlay}
           {longConfirmation && <StudioLongRunConfirmation busy={busy}
-            runs={longConfirmation.runs.flatMap((id) => {
+            runs={longConfirmation.runs.flatMap(({ id, reason }) => {
               const owner = plan.steps.find((item) => item.runs.some((candidate) => candidate.id === id));
               const found = owner?.runs.find((candidate) => candidate.id === id);
               if (!owner || !found) return [];
               const provenance = trainRuns.get(id)?.result?.provenance ?? trainRuns.get(id)?.previous?.provenance;
               return [{
-                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: stepName(owner), run: found.label }) : stepName(owner),
+                id, reason, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: stepName(owner), run: found.label }) : stepName(owner),
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
-            onStart={() => longConfirmation.start(longConfirmation.runs)} onCancel={() => setLongConfirmation(undefined)} />}
+            onStart={() => longConfirmation.start(longConfirmation.runs.map(({ id }) => id))} onCancel={() => setLongConfirmation(undefined)} />}
           {sideRuns.dialog}
           {until && <Dialog ariaLabel={studioName(until.command)} manageFocus
             onClose={() => { if (!busy) setUntil(undefined); }} panelClassName="w-[min(18rem,90vw)]">
@@ -2626,6 +2673,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               openProjectProblems(opener);
             }
           }}>
+          {spaceShown && <SpaceRefusal refusal={spaceShown.refusal} stepName={stepLabel} show={showKeepCommand} />}
           <ProblemList entries={problemEntries(shownProblems)} refusal={refusal?.kind === 'problem' ? refusal : undefined} canReveal={(problem) => !!addressedStep(problem.at)}
             onChoose={revealProblem} showVariant={variants.length > 1 && !problemPanel?.scope} stepName={stepLabel}
             documentName={(problem, id) => problemDocumentName(plans.names, namedDocuments, problem, variant, id)}
@@ -2650,6 +2698,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           if (view === 'analysis' || view === 'figures') {
             const detail = analyze[view];
             return { ...detail, body: withProblem(detail.body),
+              inspector: detail.inspector && <FocusedFields className="contents"
+                request={slot === focusSlot && fieldFocus?.step === step?.id && fieldFocus?.target === 'keep' ? fieldFocus : undefined}
+                onFocused={() => setFieldFocus(undefined)}>{detail.inspector}</FocusedFields>,
               picker: view === 'analysis' && authored?.kind === 'analyze'
                 ? pickDocument('analysis', documentBase, documentScopes.analysis) : undefined,
             };
@@ -2847,7 +2898,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             return {
               header: <StudioRunControls commands={sideRuns.runCommands ?? runCommands}
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
-                  disabled: machineCatalog.isPending || !connected,
+                  onShown: setMachineChoicesShown, disabled: machineCatalog.isLoading || !connected,
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
                 pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
@@ -2885,6 +2936,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
+                    {authored?.kind === 'evaluate' && selectedOutputs === undefined && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'evaluate' && plannedOutputs(step).length > 0 && <OutputList outputs={plannedOutputs(step)}
                       readers={(output) => outputReaders(step, output)} commands={(output) => outputCommands(step, output)} />}
                   </FocusedFields>}

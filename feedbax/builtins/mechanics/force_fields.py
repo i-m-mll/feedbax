@@ -15,7 +15,6 @@ from equinox import field
 from equinox.nn import State, StateIndex
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.mechanics.units import require_positive_finite
 from feedbax.runtime.graph import Component
@@ -269,18 +268,6 @@ class CurlFieldConfig(BaseModel):
     active: bool = False
 
 
-def _drop_label(params):
-    return {name: value for name, value in params.items() if name != "label"}
-
-def _migrate_threshold_latched_force_v1(params: dict[str, Any]) -> dict[str, Any]:
-    migrated = dict(params)
-    selector = dict(migrated["state_selector"])
-    selector["kind"] = "fixed"
-    migrated["state_selector"] = selector
-    migrated["lateral_force"] = 0.0
-    return migrated
-
-
 def curl_field_output_prototype(params: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict[str, Any]:
     if "force" in inputs:
         return force_passthrough_output_prototype(params, inputs)
@@ -292,7 +279,7 @@ def curl_field_output_prototype(params: Mapping[str, Any], inputs: Mapping[str, 
 class CurlField(Component):
     """Velocity-dependent curl force, optionally added to an incoming force."""
 
-    component_history = History(Change(2, migrate=_drop_label))
+    component_revision = 2
     model_facts = ModelFacts(
         configuration_slots=("params_index",),
         trial_parameters=(
@@ -353,7 +340,7 @@ class FixedFieldConfig(BaseModel):
 class FixedField(Component):
     """Adds a fixed force vector to a force signal."""
 
-    component_history = History(Change(2, migrate=_drop_label))
+    component_revision = 2
     config = FixedFieldConfig
     config_bindings = (
         ConfigBinding("params_index.init", group=FixedFieldParams, argument="params"),
@@ -411,10 +398,7 @@ class ThresholdLatchedForce(Component):
     when the intervention starts inactive. Activation requires a usable frame.
     """
 
-    component_history = History(
-        Change(2, migrate=_migrate_threshold_latched_force_v1),
-        Change(3, migrate=_drop_label),
-    )
+    component_revision = 3
     config: ClassVar = ThresholdLatchedForceConfig
     config_bindings: ClassVar = (
         ConfigBinding("params_index.init", group=ThresholdLatchedForceParams, argument="params"),
@@ -603,7 +587,7 @@ class DynamicsMatrixPerturb(Component):
             (typically ``1.0``).
     """
 
-    component_history = History(Change(2, migrate=_drop_label))
+    component_revision = 2
     config = DynamicsMatrixPerturbConfig
     config_bindings = (
         ConfigBinding("params_index.init", group=DynamicsMatrixPerturbParams, argument="params"),

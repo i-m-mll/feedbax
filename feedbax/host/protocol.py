@@ -23,6 +23,38 @@ type State = Literal[
 ]
 type Disposition = Literal["admitted", "attached", "reused", "rejected"]
 type ReusePolicy = Literal["selected", "automatic", "prerequisite", "unconfirmed"]
+type StoreRoot = str
+"""The path of a Store a Host call reads or writes. The Host settles that Store's conversion before the call
+(`feedbax.host.conversions`); a call's parameter states that it names a Store by this type, as `StoreAt` or as
+`AdmissionItems`."""
+type StoreAt = tuple[StoreRoot, list[str]]
+"""A Store's path and the names a call reads in it."""
+type AdmissionItems = list[dict]
+"""The items of an admission, each of whose job names its Store as its launch payload's ``manifest_root``."""
+
+
+def store_roots(kind: object, value: object) -> list[str]:
+    """The paths of the Stores ``value``, an argument of type ``kind``, names."""
+    if value is None:
+        return []
+    if kind is StoreRoot:
+        return [value] if isinstance(value, str) else []
+    if kind is StoreAt:
+        return [value[0]] if isinstance(value, list | tuple) and value and isinstance(value[0], str) else []
+    if kind is AdmissionItems:
+        roots = []
+        for item in value if isinstance(value, list) else ():
+            job = item.get("job") if isinstance(item, dict) else None
+            launch = job.get("launch") if isinstance(job, dict) else None
+            payload = launch.get("payload") if isinstance(launch, dict) else None
+            if isinstance(payload, dict) and isinstance(root := payload.get("manifest_root"), str):
+                roots.append(root)
+        return roots
+    return []
+
+
+STORE_KINDS = (StoreRoot, StoreAt, AdmissionItems)
+"""The types by which a Host call's parameter names Stores."""
 
 # Ends a hung exchange with the Host, and only that: no wait that load can stretch may reach it.
 HANG_SECONDS = 60
@@ -30,7 +62,7 @@ HANG_SECONDS = 60
 # running there; a client waits for the answer to one of these for as long as the Host answers and is writing.
 WRITES = frozenset({
     "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
-    "retire_runtime", "admit", "admit_with_completion", "warm", "policy", "memory", "stop", "mark_satisfied",
+    "retire_runtime", "admit", "warm", "policy", "memory", "stop", "mark_satisfied",
     "record_put", "hold_output", "keep_success",
 })
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
@@ -39,17 +71,9 @@ EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"
 MANAGED_ENTRYPOINTS = frozenset({LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, EVALUATE_ENTRYPOINT})
 
 VERSION = 2
-# The exit status of a Host process that found another Host holding its root.
-ROOT_HELD_EXIT = 75
 MAX_RPC_BYTES = 32 * 1024 * 1024
 LIVE_STATES = ("queued", "assigned", "running", "stopping")
 TERMINAL_STATES = ("succeeded", "reused", "stopped", "failed", "interrupted", "blocked", "not_chosen")
-
-
-def can_resume_attempt(state: str, checkpoint: object, delivery: int) -> bool:
-    return state in {"stopped", "failed", "interrupted"} and (
-        checkpoint is not None or (state == "stopped" and delivery == 0)
-    )
 
 
 class MalformedCall(Exception):

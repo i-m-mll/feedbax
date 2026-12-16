@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import ExitStack
 from dataclasses import dataclass, field
-from hashlib import sha256
 from typing import TYPE_CHECKING, Literal
 
 import equinox as eqx
@@ -18,30 +16,25 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.computation_validity import (
-    REFERENCE_PLATFORM, ArgumentIdentity, ArgumentSignature, ComputationDifferent, ComputationStart,
-    ComputationTrace, ComputationUnconfirmable, DriverChanged, DriverIdentity, PrefixChanged, PrefixConfirmed, ProgramIdentity,
+    REFERENCE_PLATFORM, ArgumentIdentity, ArgumentSignature, ComputationStart,
+    ComputationTrace, DriverIdentity, ProgramIdentity,
     TrainPrefix,
 )
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.request_refs import ReferenceValue
-from feedbax.training.train_driver import TRAIN_DRIVER_REVISION, TRAIN_PREFIX_UPDATES, TrainBlock, TrainSchedule, drive_train
+from feedbax.training.train_driver import TRAIN_DRIVER_REVISION, TrainBlock, TrainSchedule
 from feedbax.validity.computation import (
     UnrecordableArguments, argument_signature, capture_arguments, capture_program, capture_train_prefix,
-    compare_computation, compare_environment_prefix, pytree_operands,
+    pytree_operands,
 )
 
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ComputationUnavailable
-    from feedbax.contracts.effective_success import Bindings
-    from feedbax.contracts.receipt_validity import CheckOutcome, ResultReplay, ValidityCheckEvidence
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.runtime.graph import Graph
     from feedbax.training.method_runtime import BlockResult, LoweredBlock, TrainingLoop
     from feedbax.training.methods import TrainingState
-    from feedbax.host.training_worker import _PreparedTrain
 
 
 _SLOT = "updates"
@@ -211,211 +204,3 @@ def checkpoint_evidence(store: ImmutableArtifactBlobProvider, tree: ContentTreeR
     (record,) = (file.object for file in store.get_tree(tree).files if file.relative_path == _CHECKPOINT_EVIDENCE)
     return record
 
-
-def _reprepare(
-    store: ImmutableArtifactBlobProvider, replay: TrainReplay, registries: ApplicationRegistryBundle,
-    views: ExitStack, *, inputs: Bindings,
-) -> _PreparedTrain:
-    from feedbax.contracts.effective_success import read_success_request
-    from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-    from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-    from feedbax.persistence.method_checkpoint import materialize_checkpoint_content, verify_method_checkpoint_content
-    from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _train_inputs, resolve_training_request_binding,
-        train_dataset_inputs,
-    )
-    from feedbax.contracts.request_identity import decode_request
-    from feedbax.host.training_worker import _prepare_train, bind_train_datasets
-
-    request = replay.request
-    documents = {ref.sha256: ref for ref in request.documents}
-    data = store.get_object(request.object)
-    decoded = decode_request(data, lambda digest: store.get_object(documents[digest]))
-    _, checkpoint, imported_model, model = _train_inputs(request.id, decoded)
-    datasets = train_dataset_inputs(decoded)
-    dataset_inputs, dataset_items = {}, {}
-    for role, reference in datasets.items():
-        bound = inputs[role][0]
-        if bound.selection is None:
-            raise ValueError(f"Train receipt does not pin the product its {role} input read.")
-        dataset_inputs[reference.request_id] = bound.selection.receipt
-        if joins_items(reference.request_id, reference.role):
-            dataset_items[role] = tuple(item.selection.member for item in inputs[role] if item.selection is not None)
-    model_receipt = None
-    if model is not None:
-        (source,) = inputs["checkpoint"]
-        if source.selection is None:
-            raise ValueError("Train receipt does not pin its synthesized starting model.")
-        model_receipt = source.selection.receipt
-    launch = BoundStudioTrainingJobInput(
-        project_id="validity-check", request_id=request.id, manifest_root=store.root,
-        canonical_request=CanonicalTrainRequestBinding(
-            request=request.object, documents=request.documents, checkpoint=checkpoint, imported_model=imported_model,
-            model=model, model_receipt=model_receipt, datasets=datasets, dataset_items=dataset_items,
-        ), demanded=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
-    )
-    binding = resolve_training_request_binding(launch, registries=registries)
-    producer = source_spec = None
-    resumed = False
-    if (saved := replay.checkpoint) is not None:
-        verify_method_checkpoint_content(store, saved.pointer, saved.content)
-        source = views.enter_context(materialize_checkpoint_content(saved.content, store))
-        producer = PublishedTrainingCheckpoint(
-            checkpoint_root=source, completed_updates=saved.pointer.completed_updates, pointer=saved.pointer,
-        )
-        resumed = saved.kind == "resume"
-        if saved.source_request is not None:
-            source_spec = read_success_request(saved.source_request, store.get_object).spec
-            if not isinstance(source_spec, DocumentTrainingRequestSpec):
-                raise ValueError("Starting checkpoint source is not a Train request")
-    return _prepare_train(
-        launch, binding=binding, registries=registries, producer=producer,
-        resumed=resumed, source_spec=source_spec, phase=lambda _: None,
-        datasets=bind_train_datasets(launch, views, ports=binding.method.inputs),
-    )
-
-
-def _check_code(
-    previous: ComputationTrace, present: ComputationTrace, prepared: _PreparedTrain,
-    store: ImmutableArtifactBlobProvider,
-) -> CheckOutcome:
-    from feedbax.contracts.receipt_validity import CheckOutcome
-
-    if previous.driver != present.driver:
-        return CheckOutcome(
-            outcome="different", changes=(DriverChanged(previous=previous.driver, present=present.driver),),
-        )
-    program_platforms = {program.execution.platform for program in previous.programs}
-    if len(program_platforms) != 1:
-        return CheckOutcome(outcome="unavailable", detail="Train segment has inconsistent execution targets")
-    (platform,) = program_platforms
-    programs: dict[ArgumentSignature, ProgramIdentity] = {}
-    counts: set[int] = set()
-    end = prepared.schedule.start + previous.completed_steps
-    for block in prepared.schedule.blocks():
-        if block.completed >= end:
-            break
-        if block.count in counts:
-            continue
-        counts.add(block.count)
-        lowered = prepared.loop.lower_block(prepared.state, completed=block.completed, count=block.count)
-        program = capture_train_program(
-            prepared.state, prepared.loop.block_arguments(block.completed, block.count), block.count, lowered,
-            execution_platform=platform,
-        )
-        programs[program.specialization] = program
-    if not programs or end > prepared.schedule.target:
-        return CheckOutcome(outcome="different", detail="The recorded updates no longer fit the prepared Train clock")
-    present = present.model_copy(update={"programs": tuple(programs.values())})
-    comparison = compare_computation(previous, present, read_blob=store.get_object)
-    if isinstance(comparison, ComputationUnconfirmable):
-        return CheckOutcome(outcome="unavailable", detail=comparison.reason)
-    if isinstance(comparison, ComputationDifferent):
-        return CheckOutcome(outcome="different", changes=comparison.changes)
-    return CheckOutcome(outcome="equal")
-
-
-def _check_environment(
-    previous: ComputationTrace, present: ComputationTrace, prepared: _PreparedTrain,
-    store: ImmutableArtifactBlobProvider,
-) -> CheckOutcome:
-    from feedbax.contracts.receipt_validity import CheckOutcome
-
-    if present.starts[0].arguments != previous.starts[0].arguments:
-        return CheckOutcome(outcome="different", change="arguments")
-    updates = min(TRAIN_PREFIX_UPDATES, previous.completed_steps)
-    if not isinstance(previous.prefix, TrainPrefix) or len(previous.prefix.losses) != updates:
-        return CheckOutcome(outcome="unavailable", detail="The Train segment's witness of its first updates is incomplete")
-
-    end = prepared.schedule.start + updates
-    if end > prepared.schedule.target:
-        return CheckOutcome(outcome="different", detail="The recorded updates no longer fit the prepared Train clock")
-    witness = TrainOutputPrefix(end)
-    outputs: dict[str, bytes] = {}
-
-    def keep(raw: bytes) -> ContentObjectRef:
-        digest = sha256(raw).hexdigest()
-        ref = ContentObjectRef((digest, len(raw)))
-        outputs[digest] = raw
-        return ref
-
-    evaluated = drive_train(
-        prepared.schedule, prepared.state,
-        step=lambda state, block: prepared.loop.run_block(
-            state, completed=block.completed, count=block.count, limit=block.limit,
-        ),
-        record=witness.record, checkpoint=lambda _: None, should_stop=lambda: False,
-        end=end,
-    )
-    if evaluated.rejected:
-        return CheckOutcome(outcome="different", change="rejected_update")
-    present = present.model_copy(update={"prefix": witness.retain(keep)})
-    measured = compare_environment_prefix(
-        previous, present, read_blob=lambda ref: outputs[ref.sha256] if ref.sha256 in outputs else store.get_object(ref),
-    )
-    if isinstance(measured, PrefixConfirmed):
-        return CheckOutcome(outcome="equal", drift=measured.drift)
-    if isinstance(measured, PrefixChanged):
-        return CheckOutcome(outcome="different", change=measured.reason, drift=measured.drift)
-    return CheckOutcome(outcome="unavailable", detail=measured.reason)
-
-
-def recheck_train(replay: ResultReplay, registries: ApplicationRegistryBundle) -> ValidityCheckEvidence:
-    """Read the exact receipt and inspect every contributing Train segment."""
-    from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence
-
-    store = ImmutableArtifactBlobProvider(replay.store_root)
-    receipt = SuccessView(store).read_receipt(replay.receipt)
-    if receipt.request.id != replay.request_id:
-        raise ValueError("Train recheck receipt differs from the selected request")
-
-    def outcomes():
-        evidence = read_result_evidence(store, receipt)
-        trace = evidence.trace if evidence is not None else None
-        owner = receipt.attempt
-        while trace is not None:
-            previous = trace.computation
-            if previous is None or len(previous.starts) != 1 or previous.starts[0].binding is None:
-                unavailable = CheckOutcome(outcome="unavailable", detail=f"Train segment {owner} has no exact replay start")
-                yield {domain: unavailable for domain in replay.checks}
-            else:
-                start = previous.starts[0]
-                assert start.binding is not None
-                recipe = TrainReplay.model_validate_json(store.get_object(start.binding))
-                if recipe.request != receipt.request or start.binding_inputs != recipe.contents:
-                    raise ValueError("Train recheck recipe differs from its retained request and input closure")
-                with ExitStack() as views:
-                    prepared = _reprepare(store, recipe, registries, views, inputs=receipt.inputs)
-                    arguments = capture_train_start(prepared.loop, prepared.state, next(prepared.schedule.blocks()))
-                    present = previous.model_copy(update={
-                        "driver": TRAIN_DRIVER, "starts": (start.model_copy(update={"arguments": arguments}),),
-                        "prefix": None,
-                    })
-                    observed = {}
-                    for domain in replay.checks:
-                        try:
-                            result = (_check_code(previous, present, prepared, store) if domain == "code" else
-                                      _check_environment(previous, present, prepared, store))
-                        except (NotImplementedError, UnrecordableArguments) as error:
-                            result = CheckOutcome(outcome="unavailable", detail=str(error) or type(error).__name__)
-                        observed[domain] = result
-                    yield observed
-            if not trace.prefixes:
-                break
-            (ref,) = trace.prefixes
-            inherited = read_execution_evidence(store, ref)
-            trace, owner = inherited.trace, inherited.attempt
-
-    by_domain = {domain: [] for domain in replay.checks}
-    for segment in outcomes():
-        for domain, result in segment.items():
-            by_domain[domain].append(result)
-    priority = {"equal": 0, "unavailable": 1, "different": 2}
-    return ValidityCheckEvidence(**{
-        domain: max(results, key=lambda result: priority[result.outcome]) if results else
-        CheckOutcome(outcome="unavailable", detail="Train receipt has no execution evidence")
-        for domain, results in by_domain.items()
-    })

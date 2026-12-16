@@ -19,7 +19,6 @@ from feedbax.host import HostDefect
 from feedbax.jobs import (
     ActivityEntry,
     ActivityPage,
-    ActivitySnapshot,
     InvalidJobRecord,
     JobService,
 )
@@ -196,22 +195,11 @@ class JobActivity:
 
     def _apply(self, page: ActivityPage) -> None:
         with self._changed:
-            known = self._rows.keys()
-            admitted = {
-                _project_of(entry.activity) for entry in page.entries
-                if entry.activity is not None and entry.activity.job_id not in known
-            }
-        refreshed: list[ActivitySnapshot] = [
-            self._service.activity_snapshot(project=project) for project in sorted(admitted)
-        ]
-        with self._changed:
             # Rows are kept in the order of their latest change, so Activity can order projects by recency.
             for entry in page.entries:
                 if entry.activity is not None:
                     self._rows.pop(entry.activity.job_id, None)
                     self._rows[entry.activity.job_id] = entry.activity
-            for snapshot in refreshed:
-                self._rows.update((row.job_id, row) for row in snapshot.rows)
             self._cursor = page.cursor
             self._changed.notify_all()
         for entry in page.entries:

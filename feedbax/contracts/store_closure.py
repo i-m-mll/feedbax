@@ -28,9 +28,15 @@ class ReceiptRoot(ReferenceValue):
         return self
 
 
+class PublicationRoot(ReferenceValue):
+    """A Train's newest publication, which holds every publication of its lineage."""
+
+    publication: ContentObjectRef
+
+
 class StoreClosureRef(ReferenceValue):
     schema_version: Literal["feedbax.store_closure_ref.v1"] = STORE_CLOSURE_REF_SCHEMA
-    roots: tuple[ReceiptRoot | ContentObjectRef | ContentTreeRef, ...] = Field(min_length=1)
+    roots: tuple[ReceiptRoot | PublicationRoot | ContentObjectRef | ContentTreeRef, ...] = Field(min_length=1)
     include_ancestry: StrictBool = False
     imported: StrictBool = Field(default=False, exclude_if=lambda imported: not imported)
     """On a run ref, that an import of a selection wrote it: the request's current result entered this Store whole, not

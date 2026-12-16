@@ -10,23 +10,21 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
-from feedbax.cli import main
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.compiler.model_document import (
     ModelCompilationProblem, complete_model_fields, lower_model_document, model_input_prototypes,
 )
-from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.contracts import request_identity
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.studio_place import StudioModelPlace
-from feedbax.contracts.model_attachment import MODEL_ATTACHMENT_BATCHES
 from feedbax.contracts.expression_values import LENGTH, TIME, ValueBase, ValueType
 from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
 from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command as run_command
 from tests.support.trial_replay import trial_rows
 from tests.support.component_owners import register_owners
 from feedbax.contracts.model_document import ModelComponent, ModelDocument
@@ -1585,8 +1583,8 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
 
 
 # Equivalent stored edits retain these managed requests with key-based external Model ports.
-_VARIANT_WIRE = "evaluate:9639be2fd8770cf032a7055146cfed2018d865dbddc07f8cd031d1eeed9e8805"
-_VARIANT_FIELD = "evaluate:a24a3598edd4ec0128bf40247db6cba2095d73b6054dc5ebcf0db4f925759da6"
+_VARIANT_WIRE = "evaluate:042370058610b0a7094b912499ed40a02eb1f8b5b9a4a088239202cd47204459"
+_VARIANT_FIELD = "evaluate:43b93e43567b27d2891f1568bcc5f5707d680cdb96ec5a65d11ddf08c2d28453"
 
 
 @pytest.mark.parametrize(("operation", "expected"), [
@@ -1663,22 +1661,6 @@ def _swept_attachments(raw, step, wire, attachments):
             "value": {**attachments, **authored.get("attachments", {})},
         },
     }}}}}}
-
-
-def test_evaluate_attachment_order_follows_effective_graph():
-    raw = model_project()
-    owner = attachment_owner("carry")
-    records = [
-        add_attachment(owner, "first", None),
-        add_attachment(owner, "second", None, 0.25),
-        add_attachment(owner, "following", "carry"),
-    ]
-    source = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower()
-    resolved = resolve_effective_model(
-        source, installed_component_registry(), tuple(MODEL_ATTACHMENT_BATCHES.validate_python({"step": records})["step"]),
-    )
-    controller = resolved.interior.components["wrapper"].interior.components["controller"]
-    assert [item.id for item in controller.interior.wires["carry"].attachments] == ["first", "second", "carry", "following"]
 
 
 @pytest.mark.parametrize("path", ["model_attachments.step", "model_attachments"])
@@ -2133,7 +2115,7 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_path, capsys, grouped):
+def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_path, grouped, backend_at):
     from tests.support.document_train_pair import authored_documents, document_project
 
     registry = new_application_registry_bundle()
@@ -2179,9 +2161,10 @@ def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_pa
         raw = folders.read(project).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
         plan = folders.read_plan(project, revision=None)
         assert next(run.request_id for run in plan.plan.runs if run.kind == "train") == train_before
-    assert main(["plan", str(folders.root / project)]) == 0
+    code, out, err = run_command(backend_at(folders.root), "plan", folders.root / project)
+    assert code == 0, err
     assert not plan.plan.diagnostics
-    assert set(line.split()[1] for line in capsys.readouterr().out.splitlines()) == {
+    assert set(line.split()[1] for line in out.splitlines()) == {
         run.request_id for run in plan.plan.runs
     }
     train = RunKey("default", "train", "default")

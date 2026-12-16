@@ -21,7 +21,7 @@ from feedbax.contracts.manifest import (
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import (
-    CompletionFileError, completion_checkpoint, completion_file, read_completion_bindings, verify_completion_files,
+    CompletionFileError, completion_checkpoint, completion_file, verify_completion_files,
 )
 from feedbax.persistence.canonical_train import (
     ResolvedTrainBinding,
@@ -275,9 +275,3 @@ def verify_training_model_product(root: Path, completion: dict) -> tuple[Product
         ),
         descriptor=model.encoding.model_dump(mode="json"),
     ), model
-
-
-def read_host_completion_binding() -> dict:
-    """Authenticate the single subject edge supplied to this worker delivery."""
-    (binding,) = read_completion_bindings()["bindings"]
-    return binding

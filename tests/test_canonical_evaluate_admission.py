@@ -18,7 +18,8 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.refusal import Refused
-from feedbax.jobs import JobConflict, JobService
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax import result_accounts
@@ -32,6 +33,7 @@ from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.trial_replay import trial_rows
 from tests.support.store_walk import held
 from tests.support.host import ended, admit, held_until_released, job_row, restart, run_job, token, wait_until
@@ -158,9 +160,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
     view = read_settled_project_plan(plan, jobs)
     with pytest.raises(Refused) as unconfirmed:
-        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
+        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), long_run=LONG_RUN_THRESHOLD, named=(baseline,))
     assert [refusal.model_dump() for refusal in unconfirmed.value.refusals] == [{
         "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": ({"variant": "default", "step": "train", "row": "default"},),
+        "reasons": ({"cause": "train"},),
     }]
     assert not host.jobs(project=plan.project_id)
 
@@ -291,7 +294,6 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             assert {key for key in descriptor.variables if key.startswith("/v1/model/")} == {
                 *reference.history, command_variable,
             }
-            assert descriptor.attrs["trial_record"]["observations"][command_origin] == command_variable
             np.testing.assert_allclose(dataset.data(command_variable)[0, 0], reference.retained[command_operand], atol=1e-7)
             state_axes = ("checkpoint", "condition", "trial", "state_time")
             for key, (_, _, units) in plant_fields.items():

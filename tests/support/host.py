@@ -50,10 +50,12 @@ from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
 from feedbax.file_feed import process_files as _process_files
 from feedbax.home import HOME_VARIABLE
-from feedbax.host.io import OWNER_ENV
+from feedbax.host.io import OWNER_ENV, private_directory
 from feedbax.host.protocol import HostCursor
 from scripts.full_suite import PROCESS_MARKS
+from feedbax.process_state import Launched
 from tests.support.hang import HANG_SECONDS
+from tests.support.reach import reached
 
 
 def no_guards(_project: str, _step: str) -> tuple:
@@ -88,6 +90,8 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 FOLLOWER_THREAD = "studio-job-activity"
+READER_THREADS = frozenset({"compile-session"})
+"""Threads that hold a project's reader and end by themselves, without its being closed."""
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
@@ -142,11 +146,11 @@ def _require_round(item: pytest.Item | None) -> None:
 
 
 def _recorded_launch(
-    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
+    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None, lock: int,
 ) -> subprocess.Popen:
     _require_round(_running)
     _client_starts.append(root.resolve())
-    return _launch_host(root, interpreter, env, owner=owner)
+    return _launch_host(root, interpreter, env, owner=owner, lock=lock)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -165,15 +169,12 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _launch(root: Path, env: Mapping[str, str]) -> _Started:
-    process = _launch_host(root, Path(sys.executable), env)
-    log_path = root / "host.log"
-    deadline = time.monotonic() + HANG_SECONDS
-    while (pid := _answering(root)) is None:
-        if process.poll() is not None:
-            raise AssertionError(f"The Host exited at start with status {process.returncode}; see {log_path}.")
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"The Host did not answer within {HANG_SECONDS} s; see {log_path}.")
-        time.sleep(_STEP_SECONDS)
+    log = private_directory(root) / "host.log"
+
+    def start(lock: int) -> Launched:
+        return Launched(_launch_host(root, Path(sys.executable), env, lock=lock).poll, log)
+
+    pid = reached(_client(root).kind(), start=start, log=log)["pid"]
     started = _Started(root.resolve(), env, pid)
     _started[started.root] = started
     return started
@@ -639,10 +640,48 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         # release their handles when collected.
         if isinstance(item, pytest.Function):
             item.funcargs.clear()
-        gc.collect()
+        let_go()
         if watches := _watched() - watched:
             pytest.fail(f"The test left the process's file source watching {sorted(watches)}; close each reader.")
     return result
+
+
+def let_go() -> None:
+    """Collect the readers nothing holds, once the threads that hold one only until they finish have finished: a
+    compile's, which works on after it has answered its last request, and the file source's follower, in a call to a
+    reader. Each is waited on by its state."""
+    for thread in threading.enumerate():
+        if thread.name in READER_THREADS:
+            thread.join(HANG_SECONDS)
+    files, follower = _process_files()
+    follower.delivered(files.journal.cursor, HANG_SECONDS)
+    _collect()
+
+
+def _collect() -> None:
+    """Collect every generation. While another thread is in a collection, which can yield to this one in a finalizer or
+    a callback, `gc.collect` returns at once and collects nothing; that collection's end is waited for."""
+    collected = False
+    ended = threading.Event()
+    here = threading.get_ident()
+
+    def seen(phase: str, info: Mapping[str, int]) -> None:
+        nonlocal collected
+        if phase == "stop":
+            ended.set()
+        elif threading.get_ident() == here and info["generation"] == 2:
+            collected = True
+
+    gc.callbacks.append(seen)
+    try:
+        while True:
+            gc.collect()
+            if collected:
+                return
+            if not ended.wait(HANG_SECONDS):
+                pytest.fail(f"Another thread has been collecting garbage for {HANG_SECONDS} s.")
+    finally:
+        gc.callbacks.remove(seen)
 
 
 def _watched() -> frozenset[str]:

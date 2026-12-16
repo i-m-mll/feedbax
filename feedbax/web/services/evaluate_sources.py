@@ -10,7 +10,7 @@ from feedbax.compiler.model_attachment import lower_model_difference_values, res
 from feedbax.compiler.model_document import ModelCompilationProblem
 from feedbax.compiler.model_edit import model_ungroup_eligibility
 from feedbax.contracts.project_resolution import diagnostic_refusal
-from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, AttachmentDifference
+from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload, model_keyed_collection,
@@ -20,8 +20,7 @@ from feedbax.contracts.model_edit import (
     VariantRuns, StudioEvaluateValueSource, StudioStepNameReference,
 )
 from feedbax.contracts.project import (
-    DifferenceNotApplied, Differences, LoadedModelDocument, Project, apply_differences, diff, member_name,
-    nearest_shared_base,
+    Differences, LoadedModelDocument, Project, diff, member_name,
 )
 from feedbax.planner.project_plan import EVALUATION_MODEL, ProjectPlan, RunKey, SelectedRunDefinition
 from feedbax.contracts.project_io import project_declaration_name
@@ -29,7 +28,7 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import ValueSource, pointer
-from feedbax.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_model_selection import selected_model
 from feedbax.web.services.axis_values import axis_values
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
@@ -57,19 +56,19 @@ def evaluate_value_source(
 @dataclass(frozen=True)
 class EvaluateReading:
     state: EvaluateModelState
-    differences: Differences
-    """What the read Model document changes on the trained model: its differences from ``shared``."""
-    shared: str | None
-    """The nearest document the read Model document shares with the subject's, when they differ."""
     model: ModelDocument | None
     """The effective Model in the compiler's form."""
+    subject: ModelDocument | None
+    """The Model the subject's values were learned in."""
+    changes: Differences
+    """What the Model that runs changes of ``subject``, before the run's own Model differences."""
 
 
 def read_evaluate_model(
     folders, project_id, body: EvaluateModelRequest, *, selected: ProjectPlan | None = None,
     model_document: str | None = None,
 ) -> EvaluateReading:
-    """The Model the selected Evaluate run evaluates: the trained model with the run's Model differences applied."""
+    """The Model the selected Evaluate run evaluates: the one it names, or its subject's, with the run's Model differences."""
     snapshot = folders.read(project_id, revision=body.revision)
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     step = snapshot.project.steps.get(key.step)
@@ -93,10 +92,10 @@ def read_evaluate_model(
     )
     differences = tuple(record for batch in effective.values() for record in batch)
     resolved = None
+    named = None
+    trained = None
     source = None
     field_sources = {}
-    changes: Differences = {}
-    shared = None
 
     def located(problem: ProjectDiagnostic) -> ProjectDiagnostic:
         return replace(problem, step=key.step, row=key.row, variant=key.variant)
@@ -107,25 +106,20 @@ def read_evaluate_model(
         read = definition.document_ids.get(EVALUATION_MODEL, subject)
         if model_document is not None and read != model_document:
             raise ProjectFolderInvalid("The selected run does not use this Model.")
-        authored = selected_model(definition, read)
-        project = selected.variant_projects[key.variant]
-        changed = _document_changes(project, subject, read, regions, authored)
-        if isinstance(changed, ProjectDiagnostic):
-            problems.append(located(changed))
-        else:
-            shared, changes = changed
-            try:
-                pinned = _read_changed_model(authored_model_payload(definition.pinned_model, components), changes, components)
-                pinned = pinned_model_labels(pinned, authored_pinned_model(project, read, regions, authored))
-                resolved = resolve_effective_model(
-                    pinned, components, lower_model_difference_values(pinned, components, differences),
-                    functions=functions,
-                )
-            except ValueError as error:
-                problems.append(located(ProjectDiagnostic(
-                    ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, diagnostic_detail(error), document=read,
-                    model_address=error.address if isinstance(error, ModelCompilationProblem) else None,
-                )))
+        own = selected_model(definition, read)
+        try:
+            trained = pinned_model_labels(
+                definition.pinned_model, authored_pinned_model(selected.variant_projects[key.variant], subject, regions),
+            )
+            named = _authored_model(own, components) if own is not None else trained
+            resolved = resolve_effective_model(
+                named, components, lower_model_difference_values(named, components, differences), functions=functions,
+            )
+        except ValueError as error:
+            problems.append(located(ProjectDiagnostic(
+                ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, diagnostic_detail(error), document=read,
+                model_address=error.address if isinstance(error, ModelCompilationProblem) else None,
+            )))
         editable &= not loaded.model.unresolved and loaded.model.pointer is None and read in snapshot.project.documents
     elif upstream := evaluate_subject(definition):
         producer, provenance = upstream
@@ -140,32 +134,28 @@ def read_evaluate_model(
             read = row.document_ids.get(EVALUATION_MODEL)
             if model_document is not None and read != model_document:
                 raise ProjectFolderInvalid("The selected run does not use this Model.")
-            if document and read and (model := selected_model(train, document)) is not None:
-                own = selected_model(definition, read)
-                changes_from_shared = _document_changes(snapshot.project, document, read, regions, own)
-                if isinstance(changes_from_shared, ProjectDiagnostic):
-                    if not any(problem.path == EVALUATION_MODEL for problem in problems):
-                        problems.append(located(changes_from_shared))
-                else:
-                    shared, changes = changes_from_shared
-                    try:
-                        base = _read_changed_model(model, changes, components)
-                        resolved = resolve_effective_model(
-                            base, components, lower_model_difference_values(base, components, differences),
-                            functions=functions,
-                        )
-                    except (DifferenceNotApplied, ModelCompilationProblem) as error:
-                        problems.append(located(ProjectDiagnostic(
-                            ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, str(error), document=read,
-                            model_address=error.address if isinstance(error, ModelCompilationProblem) else None,
-                        )))
+            learned = selected_model(train, document) if document else None
+            content = selected_model(definition, read) if read else None
+            if content is None and document == read:
+                content = learned
+            if content is not None:
+                try:
+                    trained = _authored_model(learned, components) if learned is not None else None
+                    named = _authored_model(content, components)
+                    resolved = resolve_effective_model(
+                        named, components, lower_model_difference_values(named, components, differences),
+                        functions=functions,
+                    )
+                except ValueError as error:
+                    problems.append(located(ProjectDiagnostic(
+                        ResolutionCode.INVALID_DOCUMENT, EVALUATION_MODEL, diagnostic_detail(error), document=read,
+                        model_address=error.address if isinstance(error, ModelCompilationProblem) else None,
+                    )))
     if definition is not None:
         for batch, records in effective.items():
             for index, record in enumerate(records):
                 site = ("payload", MODEL_ATTACHMENTS, batch, str(index))
-                origin = definition.sources.get(pointer((*site, "value"))) or definition.sources.get(
-                    pointer((*site, "op")),
-                )
+                origin = definition.sources.get(pointer((*site, "value")))
                 if origin is not None:
                     field_sources[record.address.to_text()] = evaluate_value_source(
                         selected, origin, variant=key.variant, evaluate_step=key.step,
@@ -173,17 +163,15 @@ def read_evaluate_model(
     return EvaluateReading(EvaluateModelState(
         revision=body.revision,
         editable=editable,
-        effective=tuple(record for record in differences if isinstance(record, AttachmentDifference)),
         resolved_model=StoredModelDocument.from_lowered(resolved, components) if resolved is not None else None,
         ungroup=model_ungroup_eligibility(resolved) if resolved is not None else (),
         source=source,
         field_sources=field_sources,
-        changed_from=shared,
         problems=[
             diagnostic_refusal(problem, declaration=project_declaration_name(project_id))
             for problem in problems
         ],
-    ), changes, shared, resolved)
+    ), resolved, trained, _model_changes(trained, named, components))
 
 
 def authored_pinned_model(
@@ -198,31 +186,19 @@ def authored_pinned_model(
     return StoredModelDocument.model_validate(selected)
 
 
-def _read_changed_model(payload, changes: Differences, components: ComponentRegistry) -> ModelDocument:
-    authored = apply_differences(payload, changes, keyed_collection=model_keyed_collection)
-    return StoredModelDocument.model_validate(authored).lower(components)
+def _authored_model(content: object, components: ComponentRegistry) -> ModelDocument:
+    return StoredModelDocument.model_validate(content).lower(components)
 
 
-def _document_changes(
-    project: Project, subject: str, read: str, regions: StoredRegionResolver, own: object = None,
-) -> tuple[str | None, Differences] | ProjectDiagnostic:
-    """The nearest document the read one shares with the subject's, and the run's copy of it, ``own`` when the run
-    reads one, differs from it by."""
-    if read == subject and own is None:
-        return None, {}
-    shared = nearest_shared_base(project.documents, subject, read)
-    if shared is None:
-        return ProjectDiagnostic(
-            ResolutionCode.BAD_REFERENCE, EVALUATION_MODEL, f"{read} shares no document with {subject}.", document=read,
-        )
-    composed = [compose_document(project.documents.get, name, regions=regions) for name in (shared, read)]
-    if bad := next((entry for entry in composed if isinstance(entry, ProjectDiagnostic)), None):
-        return replace(bad, path=EVALUATION_MODEL, document=read)
-    changes = diff(
-        composed[0].payload, own if isinstance(own, dict) else composed[1].payload,
+def _model_changes(
+    before: ModelDocument | None, after: ModelDocument | None, components: ComponentRegistry,
+) -> Differences:
+    if before is None or after is None or before == after:
+        return {}
+    return diff(
+        authored_model_payload(before, components), authored_model_payload(after, components),
         keyed_collection=model_keyed_collection,
     )
-    return (shared if changes or read != subject else None), changes
 
 
 def _editable(plan: ProjectPlan, key: RunKey, body: EvaluateModelRequest, *, has_problem: bool) -> bool:

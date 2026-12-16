@@ -6,6 +6,7 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from functools import cache, cached_property, partial
 from itertools import chain, count
 import logging
@@ -24,19 +25,21 @@ import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
+from feedbax._secure_fs import directory_operation
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.feeds import Journal, ReadAgain, weakly
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.artifact_custody import ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
-    NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
+    BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import (
@@ -102,6 +105,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationRead,
     StudioSavedEvaluationReplayRequest,
     StudioSavedEvaluationResult,
+    StudioRunAttempt,
     StudioSavedEvaluationRow,
     StudioResultNotice,
     StudioRunDetails,
@@ -144,7 +148,7 @@ from feedbax.planner.compile_session import Advanced, CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
-from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, diagnostic_refusal
 from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
@@ -169,24 +173,21 @@ from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
+from feedbax.persistence.dataset import dataset_member, open_stored_dataset, read_descriptor_object
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
-from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
+from feedbax.job_requests import JobConflict, ResumedRun
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     admission_steps,
     counted,
     AutomaticRuns,
     StepGuards,
-    ResumedRun,
     resumed_run,
-    JobConflict,
     job_missing,
     StoreReads,
-    host_absent,
     JobService,
     PlanRunAdmission,
     SideRunAdmission,
@@ -198,12 +199,16 @@ from feedbax.jobs import (
     saved_request_status,
     stream_events,
 )
+from feedbax.job_status import host_absent
+from feedbax.keeping import underway
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
+from feedbax.persistence.outputs import read_result
+from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
+from feedbax.persistence.trash import unreadable
+from feedbax.result_accounts import UNREAD, BoundBest, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -211,11 +216,14 @@ from feedbax.host.live_evaluate import live_objective_series
 from feedbax.contracts.rollout import CannotRun
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
+from feedbax.validity.admission import retired_form
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.job_activity import HostEvent, JobActivity
 from feedbax.web.services.kept_statuses import KeptStatuses
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
+from feedbax.web.services.plan_parts import PlanPart, held_parts, joined_lists, next_part
+from feedbax.web.services.project_folder import ProjectFolderService, SettledProjectPlan
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_members import figure_role_names
 
 if TYPE_CHECKING:
@@ -272,8 +280,6 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
-    problem: Refusal | None = None
-    """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
 @dataclass(frozen=True)
@@ -364,6 +370,19 @@ class ProjectPlanRead:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
 
+    @cached_property
+    def _step_statuses(self) -> dict[StepAt, dict[RunKey, PlanStatusRow]]:
+        return {}
+
+    def status_of(self, key: RunKey) -> PlanStatusRow:
+        """Planned run ``key``'s status, as `status_rows` gives its step's."""
+        at = key.variant, key.step
+        if (statuses := self._step_statuses.get(at)) is None:
+            statuses = self._step_statuses[at] = {
+                row.key: row for row in self.status_rows((at,)) if isinstance(row.key, RunKey)
+            }
+        return statuses[key]
+
     def trash_problems(self, steps: Collection[StepAt] | None) -> Iterator[ObjectInTrash]:
         """For each run of ``steps`` whose result has an object in the trash, the removal that holds it, once."""
         for row in self.settled.plan.rows_of(steps):
@@ -374,6 +393,29 @@ class ProjectPlanRead:
                 trash.within(at) for request in _row_requests(row)
                 if (attempts := self.jobs.by_request.get(request)) and (trash := attempts[-1].trash) is not None
             )
+
+    def remade_problems(self, steps: Collection[StepAt] | None) -> Iterator[NotReproducible]:
+        """For each run of ``steps``, and each Analyze element of one, whose result made an output again differently
+        from the result it superseded, the Problem naming that output."""
+        for row in self.settled.plan.rows_of(steps):
+            if isinstance(row, PlannedRun):
+                places = ((row.request_id, Place(variant=row.key.variant, step=row.key.step, row=row.key.row)),)
+            elif isinstance(row, PlannedAnalyzeRun):
+                places = tuple((element.request_id, Place(
+                    variant=row.key.variant, step=row.key.step, row=row.key.row,
+                    path=f"payload.operations.{key.name}", part=definition_place(
+                        ("payload", "operations", key.name), lambda _slot: None, element=key.name, element_name=element.label,
+                    ),
+                )) for key, element in row.elements.items())
+            else:
+                continue
+            for request, at in places:
+                result = next((
+                    attempt for attempt in reversed(self.jobs.by_request.get(request, ()))
+                    if attempt.status is JobStatus.SUCCEEDED
+                ), None)
+                if result is not None and result.differs:
+                    yield NotReproducible(output=result.differs[0], at=at)
 
     def latest_attempt(self, key: RunKey | ElementKey) -> PlanJobAttempt | None:
         """The latest attempt of a run's Train or Evaluate request, or of a Report, Synthesize or Analyze element's."""
@@ -594,10 +636,7 @@ class ProjectPlanRead:
             problems=[
                 *planned.problems,
                 *(problem for problem in self.evaluation_problems if includes(problem.at.variant, problem.at.step)),
-                *(
-                    problem for history in self.light.values()
-                    if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
-                ),
+                *(problem for problem in self.remade_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(problem for problem in self.trash_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
                     variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
@@ -676,7 +715,7 @@ def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
         request_id=run.request_id, trials=len(run.evaluation_trials),
         kept_bytes=run.kept_bytes,
         checkpoint_series=series, checkpoint_rule=rule,
-        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
+        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and planned.ranked_per
         else None,
     )
 
@@ -705,28 +744,42 @@ def plan_step_structure(
     )
 
 
-_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 _LIVE_ANALYSIS = frozenset({JobStatus.STARTING, JobStatus.RUNNING})
+
+
+def _with_packages(window_map, settled: SettledProjectPlan, whole: StudioPlanMap):
+    """What is sent of ``whole``, a step's share of the window map, alone: with the Problem of each package its own
+    name, which belongs to no step and is known only once one that names it has compiled, so the header may lack it."""
+    named = {problem.package for problem in whole.problems if problem.code == "missing_package"}
+    if not named:
+        return window_map
+    return window_map.model_copy(update={"problems": [
+        *(diagnostic_refusal(problem, declaration=project_declaration_name(settled.configuration.project))
+          for problem in settled.plan.project_diagnostics
+          if problem.code == ResolutionCode.PACKAGE_UNAVAILABLE and problem.package in named),
+        *window_map.problems,
+    ]})
+
+
+def _step_packages(settled: SettledProjectPlan, part: PlanPart, sent):
+    """``sent``, what a reader is sent of ``part`` alone, with the Problem of each package the part names."""
+    return sent.model_copy(update={"window_map": _with_packages(sent.window_map, settled, part.share.window_map)})
 
 
 def joined_structure(
     header: StudioPlanStructure, parts: Iterable[StudioPlanStructure], pending: Iterable[StepAt],
     order: Iterable[StepAt],
 ) -> StudioPlanStructure:
-    """``header`` with each step's share added in pipeline ``order``, and ``pending`` the steps that have none yet."""
+    """``header`` with what is sent of each step added in pipeline ``order``, and ``pending`` the steps that have no
+    part yet."""
     parts = tuple(parts)
-    lists = {
-        name: [*getattr(header.window_map, name), *(
-            item for part in parts for item in getattr(part.window_map, name)
-        )] if name not in _HEADER_ONLY else getattr(header.window_map, name)
-        for name in StudioPlanMap.model_fields
-    }
     return StudioPlanStructure(
         revision=header.revision,
         rows=[*header.rows, *(row for part in parts for row in part.rows)],
-        window_map=StudioPlanMap(**lists),
+        window_map=StudioPlanMap(**joined_lists((part.window_map for part in parts), header.window_map)),
         pending=_addresses(pending),
         order=_addresses(order),
+        parts=[stated for part in parts for stated in part.parts],
     )
 
 
@@ -818,8 +871,27 @@ class MachineFactsChanged:
     progress: frozenset[RequestId]
 
 
+@dataclass(frozen=True)
+class VenuesMoved:
+    """A journal value of ``ProjectRemoteRuns``: each venue's event cursor before and after a move of the followed
+    state; no ``before`` when the following started, whose cursors are where a follower begins."""
+
+    before: Mapping[tuple[UUID, str], int] | None
+    after: Mapping[tuple[UUID, str], int]
+
+    def ranges(self) -> Iterator[tuple[StudioVenueStream, int, int]]:
+        """Each venue's stream with the events it appended in the move: after one position and up to another."""
+        if self.before is None:
+            return
+        for (session, stream), cursor in self.after.items():
+            if (position := self.before.get((session, stream), 0)) != cursor:
+                yield StudioVenueStream(session_id=session, stream_id=stream), position, cursor
+
+
 VENUES = "venues"
-"""The journal name of a move of a venue's event cursor."""
+"""The journal name of a move of a venue's event cursor, and of the start of the following."""
+MACHINES = "machines"
+"""The journal name of any move of the followed state of the machines."""
 
 
 class JobEventRechecks:
@@ -870,13 +942,17 @@ class _SessionStructure:
     """What one compile session has said of its revision's plan structure, and its latest statuses."""
 
     header: StudioPlanStructure | None = None
-    steps: dict[StepAt, StudioPlanStructure] = field(default_factory=dict)
+    steps: dict[StepAt, PlanPart[StudioPlanStructure]] = field(default_factory=dict)
+    steps_before: dict[StepAt, PlanPart[StudioPlanStructure]] = field(default_factory=dict)
+    """For each step the state did not carry, the part the state before it held: what its own part is sent against."""
     published: list[StepAt] = field(default_factory=list)
     settled: SettledProjectPlan | None = None
     """The plan once the steps published so far had compiled."""
     order: tuple[StepAt, ...] = ()
-    checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = field(default_factory=dict)
-    """Each step's share of the checked plan, with the number of the check it came from."""
+    checked: dict[StepAt, tuple[int, PlanPart[StudioSavedTrainRuns]]] = field(default_factory=dict)
+    """Each step's part of the checked plan, with the number of the latest check that gave it."""
+    checked_before: dict[StepAt, PlanPart[StudioSavedTrainRuns]] = field(default_factory=dict)
+    """The checked part each step had before that one: in this state, or in the state before it."""
     check: _Check | None = None
     """The session's checks, once its statuses have been asked for."""
     failed: dict[StepAt, tuple[int, StudioCheckFailure]] = field(default_factory=dict)
@@ -890,29 +966,21 @@ def _held_check(kept: _SessionStructure, at: StepAt) -> int:
     return max(share[0] if share is not None else 0, failure[0] if failure is not None else 0)
 
 
-_RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
-
-
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
     failed: Iterable[tuple[StepAt, int, StudioCheckFailure]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
-    """The variants of ``header`` with each step's checked share added in pipeline ``order``, ``failed`` the steps
-    whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the request
-    started."""
+    """The variants of ``header`` with what is sent of each checked step added in pipeline ``order``, ``failed`` the
+    steps whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the
+    request started."""
     shares = tuple(shares)
-    maps = [share.window_map for _, _, share in shares]
-    assert all(map is not None for map in maps)
+    maps = [share.window_map for _, _, share in shares if share.window_map is not None]
     return StudioSavedTrainRuns(
         revision=revision,
         host_answered=all(share.host_answered for _, _, share in shares),
         rows=[row for _, _, share in shares for row in share.rows],
-        window_map=StudioProjectWindowMap(**{
-            name: getattr(header, name) if name in _RUNS_HEADER_ONLY else [
-                *(header.problems if name == "problems" else ()), *(item for map in maps for item in getattr(map, name)),
-            ]
-            for name in StudioProjectWindowMap.model_fields
-        }),
+        window_map=StudioProjectWindowMap(**joined_lists(maps, header)),
+        parts=[stated for _, _, share in shares for stated in share.parts],
         pending=_addresses(pending),
         step_checks=[
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
@@ -965,10 +1033,8 @@ def plan_map(
         step = plan.steps[variant, step_id]
         for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
             yield role, binding, False
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step_id) if project is not None else None
         numbers: Counter[str] = Counter()
-        for role, binding in patched_bindings(authored.sweep if authored is not None else None):
+        for role, binding in patched_bindings(step.sweep):
             numbers[role] += 1
             yield f"{role}:{numbers[role]}", binding, True
 
@@ -1460,7 +1526,6 @@ def _settled_checkpoint(binding: PlannedInput, producer: PlannedRow | None, jobs
 def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[RunSelectionRow, ...]:
     """Select a saved plan's dependencies in the same order as the submitted targets."""
     plan = read.settled.plan
-    statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
     evaluation_problems: dict[RunKey, str] = {}
     for problem in read.evaluation_problems:
         at = problem.at
@@ -1482,7 +1547,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
         prerequisites = tuple(producer for producer, settled in read.upstream_of(key).items() if not settled)
         for producer in prerequisites:
             visit(producer)
-        status = statuses[key]
+        status = read.status_of(key)
         reason = status.reason
         if status.on_run == "cannot":
             problems = plan.row_problems(key)
@@ -1533,17 +1598,17 @@ def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> 
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
-    viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
+    token: str, long_run: timedelta, named: Collection[RunKey], confirmed: Collection[RunKey] = (),
+    again: Collection[RunKey | ElementKey] = (), viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
-    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it; an Evaluate that starts makes
-    the outputs ``viewed`` names of it for a window (`JobService.admit_plan`). With ``side_run``, the one
-    target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
-    place. ``status`` hears what the admission waits for."""
+    rows ``again``, and a run that is long by ``long_run``, the home's Long Run Threshold now, starts only if the user
+    ``named`` or ``confirmed`` it; an Evaluate that starts makes the outputs ``viewed`` names of it for a window
+    (`JobService.admit_plan`). With ``side_run``, the one target is the row a side run was launched from, and the side
+    run's row in its edited plan is admitted in its place. ``status`` hears what the admission waits for."""
     named = set(named)
     again = set(again)
     selected = run_selection(read, targets)
@@ -1573,7 +1638,8 @@ def admit_run_selection(
     phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        again=again, viewed=viewed, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
+        again=again, viewed=viewed, until=until,
+        expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm, long_run),
         side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
@@ -1607,6 +1673,7 @@ def _analysis_status(
 class _SavedLightReceipt:
     settled: SettledProjectPlan
     store: ImmutableArtifactBlobProvider
+    ref: ContentObjectRef
     receipt: Success
     elements: tuple[PlannedElement, ...]
     """The planned elements whose current or previous result this is."""
@@ -1706,9 +1773,6 @@ class ProjectPlanService:
         woken = Event()
         host_cursor = host.cursor if host is not None else None
         machines_cursor = remote.journal.cursor if remote is not None else None
-        venues: dict[tuple[UUID, str], int] = {}
-        """Each venue's position, from its cursor when the follower starts."""
-
         def follow() -> None:
             nonlocal host_cursor, machines_cursor
             while True:
@@ -1738,16 +1802,15 @@ class ProjectPlanService:
                             for value in append.values.values():
                                 if isinstance(value, MachineFactsChanged) and self._shows(value.project, value.store):
                                     rechecks.add_facts(value.project, value.lifecycle, value.progress)
-                        if any(VENUES in append.names for append in answer.appends):
-                            self._venue_events(remote, venues, rechecks)
+                                elif isinstance(value, VenuesMoved):
+                                    self._venue_events(remote, value, rechecks)
                 rechecks.run(self)
 
         def stop() -> None:
+            self._closing.set()
             woken.set()
             thread.join()
 
-        if remote is not None:
-            venues.update(((source.session_id, source.stream_id), source.cursor) for source in remote.venue_cursors())
         thread = Thread(target=follow, name="plan-events", daemon=True)
         for journal in (host, remote.journal if remote is not None else None):
             if journal is not None:
@@ -1760,33 +1823,22 @@ class ProjectPlanService:
             kept = self._shown.get(project)
         return kept is not None and kept.settled is not None and kept.settled.store_path == store
 
-    def _venue_events(
-        self, remote: ProjectRemoteRuns, venues: dict[tuple[UUID, str], int], rechecks: JobEventRechecks,
-    ) -> None:
-        """Add to ``rechecks`` the events of the shown projects that each venue appended after ``venues``, its
-        position, which moves to the venue's cursor."""
+    def _venue_events(self, remote: ProjectRemoteRuns, moved: VenuesMoved, rechecks: JobEventRechecks) -> None:
+        """Add to ``rechecks`` the events of the shown projects that each venue appended in ``moved``."""
         with self._structures_lock:
             shown = tuple(self._shown)
-        for source in remote.venue_cursors():
-            key = (source.session_id, source.stream_id)
-            position = venues.get(key, 0)
-            if position == source.cursor:
-                continue
-            if not shown:
-                venues[key] = source.cursor
-                continue
-            try:
-                history = remote.venue_history(
-                    StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
-                    after=position, through=source.cursor, projects=shown,
-                )
-            except Exception:
-                # Its position stays, so the venue's next move reads these events again.
-                _log.exception("Could not read a machine's events")
-                continue
-            venues[key] = history.cursor
-            for event in history.events:
-                rechecks.add(event)
+        if not shown:
+            return
+        for stream, after, through in moved.ranges():
+            while after < through:
+                try:
+                    history = remote.venue_history(stream, after=after, through=through, projects=shown)
+                except Exception:
+                    _log.exception("Could not read a machine's events")
+                    break
+                after = history.cursor
+                for event in history.events:
+                    rechecks.add(event)
 
     def _kept_statuses(self, settled: SettledProjectPlan) -> KeptStatuses | None:
         """The statuses a check of ``settled`` keeps, once every host event is heard of; None before then."""
@@ -1889,28 +1941,55 @@ class ProjectPlanService:
                     self._structures.popitem(last=False)
             return kept
 
+    def _kept_parts[ShareT: (StudioPlanStructure, StudioSavedTrainRuns)](
+        self, parts_of: Callable[[_SessionStructure], Iterable[Mapping[StepAt, PlanPart[ShareT]]]],
+    ) -> list[Mapping[StepAt, PlanPart[ShareT]]]:
+        """What ``parts_of`` takes of each compile state kept, as it stands."""
+        with self._structures_lock:
+            states = tuple(self._structures.values())
+        found = []
+        for state in states:
+            with state.lock:
+                found.extend(dict(parts) for parts in parts_of(state))
+        return found
+
     def _states_advanced(self, settled: SettledProjectPlan, advanced: Advanced) -> None:
         """Give the advanced compile state the shares and statuses of the steps it carried: its base's, and a share
         made now for a carried step whose base has none kept."""
         with self._structures_lock:
             base = self._structures.get(advanced.base)
-        steps: dict[StepAt, StudioPlanStructure] = {}
-        checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = {}
+        steps: dict[StepAt, PlanPart[StudioPlanStructure]] = {}
+        steps_before: dict[StepAt, PlanPart[StudioPlanStructure]] = {}
+        checked: dict[StepAt, tuple[int, PlanPart[StudioSavedTrainRuns]]] = {}
+        checked_before: dict[StepAt, PlanPart[StudioSavedTrainRuns]] = {}
         failed: dict[StepAt, tuple[int, StudioCheckFailure]] = {}
         if base is not None:
+            def planned(at: StepAt) -> bool:
+                return (project := settled.plan.variant_projects.get(at[0])) is not None and at[1] in project.steps
+
             with base.lock:
-                steps = {at: share for at, share in base.steps.items() if at in advanced.carried}
-                checked = {at: share for at, share in base.checked.items() if at in advanced.carried}
+                steps = {at: part for at, part in base.steps.items() if at in advanced.carried}
+                steps_before = {
+                    at: part for at, part in (base.steps_before | base.steps).items()
+                    if at not in advanced.carried and planned(at)
+                }
+                checked = {at: part for at, part in base.checked.items() if at in advanced.carried}
+                checked_before = {
+                    at: part for at, part in (base.checked_before | {at: part for at, (_, part) in base.checked.items()}).items()
+                    if at not in checked and planned(at)
+                }
                 failed = {at: failure for at, failure in base.failed.items() if at in advanced.carried}
         for at in advanced.carried - steps.keys():
-            steps[at] = plan_step_structure(
+            steps[at] = next_part(at, plan_step_structure(
                 settled, at, settled.plan.parts[at].diagnostics, evaluation_tasks=self.jobs.registries.python_tasks,
-            )
+            ), None)
         kept = self._session_structure(advanced.session)
         with kept.lock:
             kept.settled = settled
             kept.steps.update(steps)
+            kept.steps_before.update(steps_before)
             kept.checked.update(checked)
+            kept.checked_before.update(checked_before)
             kept.failed.update(failed)
             kept.published.extend(at for at in settled.plan.parts if at in advanced.carried)
 
@@ -1919,14 +1998,16 @@ class ProjectPlanService:
         step to the revision's check."""
         kept = self._session_structure(compiled.session)
         for at in compiled.steps:
-            part = plan_step_structure(
+            share = plan_step_structure(
                 settled, at, compiled.diagnostics[at], evaluation_tasks=self.jobs.registries.python_tasks,
             )
+            before = kept.steps_before.get(at)
+            part = next_part(at, share, before)
             with kept.lock:
                 kept.steps[at] = part
             self.folders.step_events.publish(StudioPlanStepCompiled(
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
-                structure=part,
+                structure=_step_packages(settled, part, part.sent(before, settled.revision)),
             ))
         self._follow_store(settled.store_path)
         with kept.lock:
@@ -1942,25 +2023,32 @@ class ProjectPlanService:
             self._start_drain(kept, check)
 
     def check(
-        self, project_id: str, *, revision: str,
+        self, project_id: str, *, revision: str, held: frozenset[int] = frozenset(), start: bool = True,
     ) -> StudioSavedTrainRuns:
-        """At once, one saved revision's statuses: each step's latest checked share, and the others pending.
+        """At once, one saved revision's statuses: each step's latest checked part, and the others pending. A reader
+        that holds the parts ``held`` is sent what differs from them.
 
-        Starts the revision's compile if none is running, and a check of its statuses that supersedes the one before.
+        Starts the revision's compile if none is running, and a check of its statuses that supersedes the one before;
+        without ``start``, only when none has been started.
         The check reads each step's requests once the step has compiled, and sends each step's share to the event
         connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked.
         """
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
+        before = held_parts(self._kept_parts(lambda other: (
+            other.checked_before, {at: part for at, (_, part) in other.checked.items()},
+        )), held)
+        drains = False
         with kept.lock:
             header = self._header(kept, progress)
             kept.order = progress.order
             check = kept.check
-            if check is None:
-                check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
-            check.anew, check.admits, check.whole = True, True, check.whole + 1
-            check.first, check.automatic = None, AutomaticRuns()
-            start = self._queue(check, kept.published)
+            if check is None or start:
+                if check is None:
+                    check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
+                check.anew, check.admits, check.whole = True, True, check.whole + 1
+                check.first, check.automatic = None, AutomaticRuns()
+                drains = self._queue(check, kept.published)
             number = check.number
             shares, failed, pending = [], [], []
             for at in progress.order:
@@ -1973,11 +2061,11 @@ class ProjectPlanService:
                     pending.append(at)
         with self._structures_lock:
             self._shown[progress.prepared.project_id] = kept
-        if start:
+        if drains:
             self._start_drain(kept, check)
-        return joined_runs(
-            progress.prepared.revision, header.window_map, shares, failed, pending, number, progress.order,
-        )
+        revision = progress.prepared.revision
+        sent = [(at, checked, part.sent(before.get(at), revision)) for at, checked, part in shares]
+        return joined_runs(revision, header.window_map, sent, failed, pending, number, progress.order)
 
     def recheck(
         self, project_id: str, requests: Collection[RequestId], *, readers: bool, admits: bool = False,
@@ -2068,10 +2156,11 @@ class ProjectPlanService:
                 checked = None if check.anew else check.read
                 check.anew = False
                 settled = kept.settled
-                planned = {at: kept.steps[at].window_map for at in batch}
+                planned = {at: kept.steps[at].share.window_map for at in batch}
             assert settled is not None
             try:
-                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
+                with underway():
+                    self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
             except Exception as error:
                 if self._closing.is_set():
                     check.draining = False
@@ -2095,8 +2184,7 @@ class ProjectPlanService:
         batch_of: _Batch,
     ) -> None:
         batch = frozenset(planned)
-        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
-        openings = self._remote.opening_rows(settled) if self._remote is not None else None
+        remote, openings = self._remote.plan_facts(settled) if self._remote is not None else ((), None)
 
         number = batch_of.number
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
@@ -2122,11 +2210,18 @@ class ProjectPlanService:
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
             for at, map in planned.items()
         }
+        # Only the thread that drains the session's checks gives its steps a checked part.
+        parts = {}
+        for at, share in shares.items():
+            before = kept.checked[at][1] if at in kept.checked else kept.checked_before.get(at)
+            parts[at] = next_part(at, share, before), before
         with kept.lock:
             check.read = view
-            shares = {at: share for at, share in shares.items() if _held_check(kept, at) < number}
-            for at, share in shares.items():
-                kept.checked[at] = number, share
+            parts = {at: part for at, part in parts.items() if _held_check(kept, at) < number}
+            for at, (part, before) in parts.items():
+                kept.checked[at] = number, part
+                if before is not None:
+                    kept.checked_before[at] = before
             whole = False
             scoped = AutomaticRuns()
             if batch_of.whole == check.whole and check.admits:
@@ -2142,10 +2237,11 @@ class ProjectPlanService:
                 scoped = replace(automatic, keys=tuple(
                     key for key in automatic.keys if (key.variant, key.step) in batch_of.scope
                 ))
-        for (variant, step), share in shares.items():
+        for (variant, step), (part, before) in parts.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
-                step=StudioPlanStepAddress(variant=variant, step_id=step), check=number, runs=share,
+                step=StudioPlanStepAddress(variant=variant, step_id=step), check=number,
+                runs=_step_packages(settled, part, part.sent(before, settled.revision)),
             ))
         if scoped.keys:
             self.jobs.admit_automatic(self.folders, settled, scoped)
@@ -2176,8 +2272,7 @@ class ProjectPlanService:
             ))
         )
         status(f"Checking {counted(runs, 'run')}")
-        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
-        openings = self._remote.opening_rows(settled) if self._remote is not None else None
+        remote, openings = self._remote.plan_facts(settled) if self._remote is not None else ((), None)
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
@@ -2202,8 +2297,11 @@ class ProjectPlanService:
             at = None
         return StudioStoppedCheckpoint(at=at)
 
-    def structure(self, project_id: str, *, revision: str) -> StudioPlanStructure:
-        """At once, one saved revision's plan structure: the steps compiled so far, and the others pending.
+    def structure(
+        self, project_id: str, *, revision: str, held: frozenset[int] = frozenset(),
+    ) -> StudioPlanStructure:
+        """At once, one saved revision's plan structure: the steps compiled so far, and the others pending. A reader
+        that holds the parts ``held`` is sent what differs from them.
 
         Starts the revision's compile if none is running, and compiles nothing itself.
         """
@@ -2212,8 +2310,9 @@ class ProjectPlanService:
         with kept.lock:
             header = self._header(kept, progress)
             parts = dict(kept.steps)
+        before = held_parts(self._kept_parts(lambda other: (other.steps_before, other.steps)), held)
         return joined_structure(
-            header, (parts[at] for at in progress.order if at in parts),
+            header, (parts[at].sent(before.get(at), progress.prepared.revision) for at in progress.order if at in parts),
             (at for at in progress.order if at not in parts), progress.order,
         )
 
@@ -2221,7 +2320,7 @@ class ProjectPlanService:
         """Once ``step`` and the steps it reads have compiled, its share of the revision's plan structure, as its
         ``plan_step`` event carries it. The revision's compile session compiles that step before any other."""
         at = (variant, step)
-        self.folders.read_plan(project_id, revision=revision, steps={at})
+        settled = self.folders.read_plan(project_id, revision=revision, steps={at})
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
         with kept.lock:
@@ -2230,7 +2329,7 @@ class ProjectPlanService:
             raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
-            structure=part,
+            structure=_step_packages(settled, part, part.sent(None, settled.revision)),
         )
 
     def run_followed(self, project_id: str, *, revision: str, variant: str, step: str, row: str) -> StudioRunFollowed:
@@ -2241,9 +2340,7 @@ class ProjectPlanService:
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
             raise Refused(PlanHasNoRun(at=Place(variant=variant, step=step, row=row)))
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step) if project is not None else None
-        patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
+        patched = {role for role, _ in patched_bindings(plan.steps[variant, step].sweep)}
         roles: dict[str, list[StudioRunFollowedMember]] = {}
         for role, bound in getattr(planned, "inputs", {}).items():
             members = bound if isinstance(bound, tuple) else (bound,)
@@ -2280,7 +2377,7 @@ class ProjectPlanService:
             raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
-            planned=part.window_map,
+            planned=part.share.window_map,
         )
 
     def response(self, view: ProjectPlanRead, *, include_window_map: bool) -> StudioSavedTrainRuns:
@@ -2377,7 +2474,7 @@ class ProjectPlanService:
             if not nodes:
                 raise job_missing(job_id)
         return _SavedLightReceipt(
-            settled, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
+            settled, view.store, ref, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
         )
 
     def _nodes_showing(
@@ -2487,8 +2584,9 @@ class ProjectPlanService:
             settled = saved.settled
             held = self.jobs.read_plan_attempts(
                 project=settled.project_id, store=settled.store_path, requests={request},
-            ).held
-            if request not in held:
+            ).held_facts
+            item = read_result(SuccessView(store), saved.ref, held).item(role, product.name)
+            if item is None or item.state != "held":
                 raise Refused(OutputNotKept(
                     producer=request, outputs=(f"{role}/{product.name}",),
                     descriptor=self.operation_dataset(project, revision, job_id, role),
@@ -2541,7 +2639,8 @@ class ProjectPlanService:
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
         """The figure of job ``body.job_id`` drawn as each condition's mean, as `StudioFigureMean`. It renews the hold on
         the outputs of every request it reads, which the window renews while it shows it; an output the Store does not
-        keep and the Host no longer holds is refused as `output_not_kept`."""
+        keep and the Host no longer holds is refused as `output_not_kept`, a Store file that cannot be read as
+        `store_unreadable` or `object_in_trash`, and a Mean the trials cannot take as `cannot_run`."""
         from feedbax.host.light_worker import dataset_producers, render_saved_figure
 
         saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
@@ -2559,9 +2658,11 @@ class ProjectPlanService:
                 b'{"figure":' + content + b',"holds":' + json.dumps(holds).encode() + b"}", "application/json",
             )
         except CannotRun as error:
-            raise ProjectFolderInvalid(str(error)) from error
-        except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
+            raise Refused(CannotRunRequest(detail=error.reason)) from error
+        except Unreadable as error:
+            raise Refused(error.refusal) from error
+        except OSError as error:
+            raise Refused(unreadable(error)) from error
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""
@@ -2881,6 +2982,11 @@ def _settled_metric_members[T](members: tuple[T, ...], check: Callable[[T], bool
     return tuple(passing)
 
 
+_HELD_STATUSES = frozenset({JobStatus.FAILED, JobStatus.STOPPED, JobStatus.INTERRUPTED, JobStatus.CORRUPT})
+"""How a machine's attempt that ended without success is shown while its record is held."""
+
+
+@directory_operation()
 def read_settled_project_plan(
     settled: SettledProjectPlan, reader: PlanJobReader, *,
     remote_attempts: Sequence[StudioActivityJob] = (),
@@ -2921,18 +3027,40 @@ def read_settled_project_plan(
         for observed in remote_attempts:
             if observed.request_id not in requests:
                 continue
-            local = by_request.get(observed.request_id, ())
+            if observed.status in _HELD_STATUSES and (
+                current := view.authored_ref(observed.request_id)
+            ) is not None and current != observed.admitted_over:
+                # Held for a Resume, which an attempt that a later result here followed does not take.
+                continue
+            # The Store's held attempt of a Train is known here only by its publications; a machine's observation
+            # also says how it ended.
+            local = tuple(
+                attempt for attempt in by_request.get(observed.request_id, ())
+                if attempt.job_id != observed.job_id or attempt.host_job or attempt.successful_receipt is not None
+            )
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
             at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))
             by_request[observed.request_id] = (*local[:at], PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
-                target=observed.target,
+                target=observed.target, allowed_actions=tuple(observed.allowed_actions),
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
                 trash=observed.trash,
             ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
+    # As `remote_continued`: a Resume on a machine, approved or admitted there, takes the attempt it continues.
+    continued = {
+        *(job.continues for job in remote_attempts if not job.unpublished),
+        *(row.continues for row in (openings or {}).values() if row.status != JobStatus.FAILED),
+    } - {None}
+    if continued:
+        jobs = replace(jobs, by_request=MappingProxyType({
+            request: tuple(
+                replace(attempt, allowed_actions=tuple(action for action in attempt.allowed_actions if action != "resume"))
+                if attempt.job_id in continued else attempt for attempt in attempts
+            ) for request, attempts in jobs.by_request.items()
+        }))
     if checked is not None:
         jobs = checked.jobs.joined(jobs)
     history = {**(checked.history if checked is not None else {}), **_train_history(settled, jobs, view, runs)}
@@ -3036,8 +3164,9 @@ def _light_histories(
     view: ResultView, nodes: Mapping[RunKey | ElementKey, PlannedRun | PlannedElement],
     known: Mapping[RunKey | ElementKey, LightHistory],
 ) -> Mapping[RunKey | ElementKey, LightHistory]:
-    """The histories of ``nodes`` added to ``known``, the histories of the requests they read from other steps."""
-    histories: dict[RunKey | ElementKey, LightHistory] = dict(known)
+    """The histories of ``nodes`` added to ``known``, the histories of the requests they read from other steps. A
+    history ``known`` holds of one of ``nodes`` is an earlier read's, which these replace."""
+    histories: dict[RunKey | ElementKey, LightHistory] = {key: history for key, history in known.items() if key not in nodes}
 
     def visit(key: RunKey | ElementKey) -> LightHistory:
         if key in histories:
@@ -3072,11 +3201,10 @@ def _light_history(
     plan = settled.plan
     attempts = jobs.by_request.get(node.request_id, ())
     current = next((attempt for attempt in reversed(attempts) if attempt.light_success is not None), None)
-    superseded = _superseded(view, current)
     addressed = jobs.by_address.get(plan_attempt_key(key), ())
     prior = next((attempt for attempt in reversed(addressed) if (
-        attempt.light_success is not None and attempt != current
-    )), None) or superseded
+        attempt.light_success is not None and (current is None or attempt.job_id != current.job_id)
+    )), None) or _superseded(view, current)
     changed = None
     if prior is not None and not attempts:
         assert prior.light_success is not None
@@ -3093,23 +3221,22 @@ def _light_history(
         attempts, success=current, changed=changed is not None,
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
-    released = current is not None and _released(current, jobs)
-    result = _light_result(settled, current, released=released)
+    released = current is not None and _released(current, jobs, view)
+    result = _light_result(settled, current, view, released=released)
     if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
-        status, reason, result, _light_result(settled, prior.read() if prior is not None else None), changed,
-        _not_reproducible(node, current, superseded),
+        status, reason, result, _light_result(settled, prior.read() if prior is not None else None, view), changed,
     )
 
 
-def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts) -> bool:
+def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts, view: ResultView) -> bool:
     """Whether a result's output was not kept and the Host no longer holds it."""
     assert attempt.light_success is not None
-    return attempt.request_id not in jobs.held and any(
-        isinstance(product, NotKeptProduct)
-        for members in attempt.light_success.products.values() for product in members
-    )
+    if not any(isinstance(product, NotKeptProduct) for members in attempt.light_success.products.values() for product in members):
+        return False
+    ref = view.attempt_ref(attempt.job_id)
+    return ref is not None and any(item.state == "not_kept" for item in read_result(view, ref, jobs.held_facts).items())
 
 
 def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAttempt | None:
@@ -3129,43 +3256,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
     return PlanJobAttempt(
         success.attempt, JobStatus.SUCCEEDED, None, None, None, standing.receipt,
         light_success=success, provenance=standing.provenance, request_id=request, target=success.target,
-        evidence=standing.evidence,
     )
-
-
-def _not_reproducible(
-    node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
-) -> Refusal | None:
-    """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
-    on the same target and recorded another output, where either output is not kept."""
-    if current is None or superseded is None or not isinstance(node, PlannedElement):
-        return None
-    now, before = current.light_success, superseded.light_success
-    assert now is not None and before is not None and superseded.successful_receipt is not None
-    if (
-        now.supersedes is None or now.supersedes.sha256 != superseded.successful_receipt.manifest_sha256
-        or now.target != before.target or current.evidence is None or superseded.evidence is None
-        or current.evidence.code != superseded.evidence.code
-    ):
-        return None
-    differing = next((
-        name for name, members in now.products.items()
-        if (earlier := before.products.get(name)) is not None and len(earlier) == len(members)
-        and any(
-            (isinstance(a, NotKeptProduct) or isinstance(b, NotKeptProduct)) and a.recorded.sha256 != b.recorded.sha256
-            for a, b in zip(members, earlier, strict=True)
-        )
-    ), None)
-    if differing is None:
-        return None
-    run = node.key.run
-    return NotReproducible(operation=node.label or node.key.name, output=differing, at=Place(
-        variant=run.variant, step=run.step, row=run.row, path=f"payload.operations.{node.key.name}",
-        part=definition_place(
-            ("payload", "operations", node.key.name), lambda _slot: None,
-            element=node.key.name, element_name=node.label,
-        ),
-    ))
 
 
 def _operation_values(
@@ -3193,18 +3284,46 @@ def _operation_value(value: bool | int | float | complex) -> JsonValue:
 
 
 def _light_products(success: Success) -> dict[str, str | None]:
-    """The roles of a result that Studio reads, each with its entry file unless it is a dataset."""
+    """The roles of a result that Studio reads, each with its entry file unless it is a dataset; none whose output is
+    stored in a form the present code no longer reads."""
     if success.request.id.startswith(("analyze:", "synthesize:")):
         return {
             role: None for role, members in success.products.items()
             if len(members) == 1 and members[0].recorded.media_type == DATASET_MEDIA_TYPE
         }
     entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
-    return {role: entry for role, entry in entries.items() if role in success.products}
+    return {
+        role: entry for role, entry in entries.items()
+        if role in success.products
+        and all(retired_form(item.name, item.recorded.media_type) is None for item in success.products[role])
+    }
+
+
+def _drawn_from(view: SuccessView, success: Success) -> list[str]:
+    """The attempts that made the data a figure was drawn from: following each bound dataset or metric history back
+    through the receipts of the outputs it was derived from, the attempt of the first that was derived from none. A
+    bound receipt need not be its attempt's committed one, as after a release; one the Store no longer holds names
+    no attempt."""
+    producers: dict[str, tuple[str, ...]] = {}
+
+    def lineage(member: BoundMember) -> tuple[str, ...]:
+        if member.selection is None or member.content.media_type not in {
+            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+        }:
+            return ()
+        ref = member.selection.receipt
+        if ref.sha256 not in producers:
+            if (receipt := view.held_receipt(ref)) is None:
+                return ()
+            sources = tuple(job for group in receipt.inputs.values() for parent in group for job in lineage(parent))
+            producers[ref.sha256] = sources or (receipt.attempt,)
+        return producers[ref.sha256]
+
+    return list(dict.fromkeys(job for members in success.inputs.values() for member in members for job in lineage(member)))
 
 
 def _light_result(
-    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, *, released: bool = False,
+    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, view: SuccessView, *, released: bool = False,
 ) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
@@ -3218,7 +3337,8 @@ def _light_result(
     }
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
-        products=products, validity=attempt.validity, provenance=attempt.provenance,
+        products=products, drawn_from=_drawn_from(view, success) if PLOTLY_FIGURE_ROLE in products else [],
+        validity=attempt.validity, provenance=attempt.provenance,
         size_bytes=sum(product.recorded.size for members in success.products.values() for product in members),
         not_kept=released,
     )
@@ -3238,26 +3358,32 @@ def step_trials(
     plan: ProjectPlan, rows: Sequence[PlannedRow], jobs: PlanJobAttempts | None, tasks: PythonTaskRegistry,
 ) -> StudioStepTrials:
     conditions = _task_conditions(plan, tasks)
-    first, *others = [tuple(conditions(row) or ()) for row in rows] or [()]
+    # Runs of one Task state the same object, so each distinct list is read once, however many runs state it.
+    lists = {id(ids): ids for ids in (conditions(row) or () for row in rows)}
+    first, *others = lists.values() or [()]
+    first = tuple(first)
+    common = set(first).intersection(*others)
     parts = rows[0].trial_names if rows else None
-    stated = [
-        trial for trial in _named_trials(first, parts or numbered_trial_parts(first))
-        if all(trial.id in other for other in others)
-    ]
+    stated = [trial for trial in _named_trials(first, parts or numbered_trial_parts(first)) if trial.id in common]
     recorded: list[list[StudioTrialName]] = []
     indices: dict[tuple[tuple[str, str | None], ...], int] = {}
+    named: dict[tuple[tuple[str, ...], int | tuple[str, ...]], int] = {}
+    """The index of each list of trials already named, by its ids and what named them."""
     results = {}
     for run in rows:
         if jobs is None or not isinstance(run, PlannedRun) or run.kind != "evaluate":
             continue
-        names = run.trial_names or numbered_trial_parts(run.evaluation_trials)
         for shown in _evaluation_successes(run, jobs):
             if shown is None or not isinstance(detail := (attempt := shown.read()).evaluation_detail(), EvaluationDetail):
                 continue
-            trials = _named_trials(detail.trials, names)
-            index = indices.setdefault(tuple((trial.id, trial.name) for trial in trials), len(recorded))
-            if index == len(recorded):
-                recorded.append(trials)
+            source = detail.trials, id(run.trial_names) if run.trial_names else run.evaluation_trials
+            if (index := named.get(source)) is None:
+                trials = _named_trials(detail.trials, run.trial_names or numbered_trial_parts(run.evaluation_trials))
+                index = named[source] = indices.setdefault(
+                    tuple((trial.id, trial.name) for trial in trials), len(recorded),
+                )
+                if index == len(recorded):
+                    recorded.append(trials)
             results[attempt.job_id] = index
     return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
 
@@ -3297,7 +3423,7 @@ def _evaluation_standing(
                 )
                 producers = () if has_terminal else (request,)
             case BestRank(candidates=candidates):
-                producers = tuple(candidate.reference.request_id for candidate in candidates)
+                producers = tuple(candidate.request_id for candidate in candidates)
             case _:
                 producers = ()
         if is_synthesized_model_product(subject):
@@ -3391,6 +3517,7 @@ def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
     return _with_results(
         StudioSavedEvaluationRow, standing.planned, status=standing.status, reason=standing.reason,
         can_run=standing.can_run, result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
+        attempt=StudioRunAttempt.model_validate(standing.latest, from_attributes=True) if standing.latest is not None else None,
     )
 
 
@@ -3411,7 +3538,7 @@ def _evaluation_run_detail(
     return StudioRunDetail(
         key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
         result=_result_detail(success, subject) if success is not None else None,
-        previous=_result_detail(prior, None) if prior is not None and prior.successful_receipt is not None else None,
+        previous=_result_detail(prior, subject) if prior is not None and prior.successful_receipt is not None else None,
         bound_subject=_planned_bound(latest.bound(), subject) if latest is not None else None,
     )
 
@@ -3489,12 +3616,22 @@ def _subject_checkpoint_path(settled: SettledProjectPlan, run: PlannedRun, plann
     return "/inputs/subject/checkpoint"
 
 
-def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
-    """An attempt's bound rank, keyed by the member it fills: a request keys a rank by its position, the plan by its
-    selection too."""
-    if bound is None or planned is None:
-        return bound
-    return bound.model_copy(update={"key": planned.member.key})
+def _planned_bound(bound: BoundBest | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
+    """An attempt's bound rank, named by the plan: the member it fills, and the run of the candidate whose Train
+    request won. None when the plan's rank lists no such candidate."""
+    if bound is None or planned is None or not isinstance(rank := planned.member.reference, BestRank):
+        return None
+    position = next((
+        i for i, candidate in enumerate(rank.candidates) if candidate.request_id == bound.producer_request_id
+    ), None)
+    if position is None:
+        return None
+    winner = planned.candidates[position]
+    return StudioBoundBestSubject(
+        key=planned.member.key, variant=winner.variant, row=winner.row, consumer_job_id=bound.consumer_job_id,
+        producer_job_id=bound.producer_job_id, producer_request_id=bound.producer_request_id,
+        completed_updates=bound.completed_updates, selection_sha256=bound.selection_sha256,
+    )
 
 
 def _train_history(

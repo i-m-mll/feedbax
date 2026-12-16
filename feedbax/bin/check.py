@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from feedbax.bin.project_commands import CommandOutput, file_unavailable
+from feedbax.bin.project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 _FINDING_WORDS = {
@@ -20,46 +20,21 @@ def _absent(path: Path) -> bool:
     return False
 
 
-def configure_parser(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "project_dir", nargs="?", type=Path, default=Path("."),
-        help="Project declaration file or directory to search upward (default: current directory).",
-    )
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument(
-        "--store", action="store_true",
-        help="Also verify every object in the Store, every closure its references reach, and every tensor.",
-    )
-    action.add_argument("--attempt", help="Verify only this committed result and its bound inputs.")
-    action.add_argument("--fix-declaration", action="store_true", help="Re-save the project declaration in canonical form.")
-    parser.description = (
-        "Check the project's files and advise on them, and report damage already recorded in its Store. "
-        "Store objects are read only with --store or --attempt."
-    )
-    parser.epilog = (
-        "Exit codes:\n"
-        "  0  Success. The requested scope checked.\n"
-        "  1  Damaged objects: recorded in the Store, or found by --store or --attempt.\n"
-        "  2  Invalid project, selection, or incomplete check scope."
-    )
-
-
-def run(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.application.composition import load_application
+def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.application.project_parsimony import restated_default_advice
-    from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.bin.family_advice import step_family_advice, unrolled_family_advice
     from feedbax.bin.label_advice import redundant_label_advice
-    from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
+    from feedbax.contracts.project_io import locate_text_project
     from feedbax.contracts.store_check import AttemptScope, CheckResult, ProjectScope, StoreScope
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.contracts.refusal import Refused, StoreCheckRefused
     from feedbax.persistence.store_check import check_store, recorded_damage
     from feedbax.web.families import family_refused
 
+    folders = backend.state.project_folders
     try:
-        root, declaration = locate_text_project(args.project_dir)
-        project = read_text_project_snapshot(root, declaration=declaration)
+        root, declaration = locate_text_project(backend.cwd / args.project_dir)
+        project = folders.read_native(root, declaration=declaration)
         store = ImmutableArtifactBlobProvider(project.store_path)
         if not args.store and args.attempt is None:
             report = CheckResult(store=str(store.root), scope=ProjectScope(kind="project"), findings=recorded_damage(store))
@@ -75,10 +50,8 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         raise (family_refused(error) or Refused(StoreCheckRefused(detail=str(error)))) from error
 
     if args.fix_declaration:
-        from feedbax.project_folder import resave_project_declaration
-
         try:
-            updated = resave_project_declaration(project)
+            updated = folders.resave_declaration(project)
         except OSError as error:
             raise file_unavailable(error, project.root / project.declaration) from error
         if updated is not project:
@@ -86,7 +59,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         project = updated
 
     if args.attempt is None:
-        regions = StoredRegionRegistries(load_application().bundle)
+        regions = folders.regions
         advice = (
             *unrolled_family_advice(project.project, regions), *step_family_advice(project.project, regions),
             *redundant_label_advice(project.project), *restated_default_advice(project, regions),

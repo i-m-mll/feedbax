@@ -45,7 +45,6 @@ from feedbax.compiler.prototypes import (
     subgraph_input_prototypes,
     validate_or_add_input_shape,
 )
-from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
 
 
 class ParameterResolutionError(ValueError):
@@ -103,7 +102,7 @@ def resolve_component_node(
 ) -> ComponentSpec:
     declarations = {} if declarations is None else declarations
     declaration = _declaration(node.type, registry, declarations)
-    if registry.should_resolve_component_spec(node.type, revision=node.revision):
+    if registry.should_resolve_component_spec(node.type):
         params, lowering_metadata = split_lowering_metadata(node.type, node.params, declaration)
         resolution = registry.resolve_component_spec(
             node.type,
@@ -173,7 +172,7 @@ def _prototype_signature(proto: Any) -> Any:
     )
 
 
-def _prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
+def prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
     """What resolution reads of prototypes: the shapes and dtypes of array leaves, and other leaves' values."""
     leaves, structure = jt.flatten(dict(prototypes))
     return structure, tuple(
@@ -531,7 +530,7 @@ class _Completion:
                     return False
             from feedbax.compiler.serialization import _materialize_component_param_value
 
-            params = _materialize_component_param_value(node.params, declarations={}, path=())
+            params = _materialize_component_param_value(node.params)
             try:
                 outputs = fn(params, inputs)
             except MissingPrototypeInput as exc:
@@ -714,12 +713,11 @@ def resolve_graph_parameters(
     """
     registry = component_registry
     key = (
-        id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
+        id(registry), content_key(graph), prototype_key(input_prototypes), identities_resolved,
         jax.config.jax_enable_x64,
     )
     if (kept := RESOLUTIONS.get(key)) is None:
-        resolved = graph if identities_resolved else materialize_additive_channel_adapters(graph)
-        state = _Completion(resolved, registry, "/graph", identities_resolved)
+        state = _Completion(graph, registry, "/graph", identities_resolved)
         while state.advance(input_prototypes):
             pass
         kept = registry, state.finish()

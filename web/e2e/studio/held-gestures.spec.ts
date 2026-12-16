@@ -1,10 +1,10 @@
-import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSideRunLaunch } from '../../src/generated/studioContracts';
+import { expect, jobTimeout, test } from './fixtures/studio';
+import type { StudioJobSubmission, StudioProjectSnapshot, StudioSideRunLaunch } from '../../src/generated/studioContracts';
 import { isPlan } from './fixtures/heldRequest';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { palette, readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 import type { Page } from '@playwright/test';
-import { stepKeys } from './fixtures/stored';
+import { stepKeys, trainPlan } from './fixtures/stored';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** Gestures made while an edit is saving run once it saves, in the order made, each on the state it finds. */
@@ -247,4 +247,34 @@ test('Run with Changes chosen while the plan of an edit loads opens once it load
   await expect(dialog).toBeHidden();
   expect(launches).toHaveLength(1);
   expect(launches[0]).toMatchObject({ revision, patches: { 'training_config.n_batches': { value: 5 } } });
+});
+
+// Catches: a Stop made before the run's step is checked that does nothing, or that stops the run more than once.
+test('Stop pressed before its step is checked stops the run once, when the check arrives', { tag: '@jobs' }, async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '100000'));
+  const plan = await trainPlan(request, projectPath, snapshot.revision);
+  const run = await request.post(`${projectPath}/train-runs`, { data: {
+    revision: snapshot.revision, run_keys: [plan.rows[0].key], token: crypto.randomUUID(),
+  } });
+  expect(run.status(), await run.text()).toBe(202);
+  const job = (await run.json() as StudioJobSubmission).items[0].job_id!;
+  const status = async () =>
+    (await trainPlan(request, projectPath, snapshot.revision)).rows[0].attempts?.at(-1)?.status;
+  await expect.poll(status, { timeout: jobTimeout }).toBe('running');
+  const stops: unknown[] = [];
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === '/api/jobs/stop') stops.push(sent.postDataJSON());
+  });
+
+  const release = await holdRequests(page, (url, method) => url.pathname === `${projectPath}/train-runs` && method !== 'POST');
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await runsTable(page).getByRole('button').first().click();
+  await page.keyboard.press('Meta+Period');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(stops).toEqual([]);
+  release();
+
+  await expect.poll(status, { timeout: jobTimeout }).toBe('stopped');
+  expect(stops).toEqual([expect.objectContaining({ job_ids: [job] })]);
 });

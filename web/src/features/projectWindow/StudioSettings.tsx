@@ -12,12 +12,12 @@ import { Select } from '@/components/ui/Select';
 import { Table, TableCell, TableHeaderCell, TableRow } from '@/components/ui/Table';
 import { ValueField } from '@/components/values/ValueField';
 import { rawField } from '@/components/values/adapters/raw';
-import type { JsonValue } from '@/generated/studioContracts';
+import { defaultLongRunThreshold, defaultPlanAfterUpdate, type JsonValue } from '@/generated/studioContracts';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
-import { setRemovalThreshold, useRemovalThreshold } from '@/features/projectFolder/runRemoval';
 import {
   appearanceChoices, resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
+import { durationSetting, readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
 import { setHelpShown, useHelpShown } from '@/help/studioHelp';
 import { studioShortcuts } from './studioCommands';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -125,15 +125,18 @@ function HelpRow() {
   );
 }
 
-function ThresholdRow() {
-  const seconds = useRemovalThreshold();
+/** An app setting that is a duration, stored under its name as a number of `unit`. */
+function DurationRow({ setting, unit, fallback }: {
+  setting: 'longRunThreshold' | 'planAfterUpdate'; unit: 'second' | 'day'; fallback: number;
+}) {
+  const stored = useSyncExternalStore((notify) => subscribeSettings(window, notify), () => durationSetting(readSettings(window)[setting], fallback));
   const [draft, setDraft] = useState<number | null>();
   return (
-    <SettingRow {...studioLabel('removalThreshold')}>
-      <NumberField aria-label={studioName('removalThreshold')} className="w-20" min={0} step={1} value={draft === undefined ? seconds : draft}
+    <SettingRow {...studioLabel(setting)}>
+      <NumberField aria-label={studioName(setting)} className="w-20" min={0} step={1} value={draft === undefined ? stored : draft}
         onValueChange={setDraft}
-        onValueCommitted={(next) => { setDraft(undefined); if (next !== null) setRemovalThreshold(next); }} />
-      <span className="text-shell-muted">{studioUnit('second')}</span>
+        onValueCommitted={(next) => { setDraft(undefined); if (next !== null) void writeSetting(window, setting, next); }} />
+      <span className="text-shell-muted">{studioUnit(unit)}</span>
     </SettingRow>
   );
 }
@@ -195,7 +198,11 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
         </div>
       ),
     },
-    { id: 'runs', title: studioName('runs'), help: 'runs', rows: <div className="shell-settings__rows"><ThresholdRow /><RunMemoryRow /></div> },
+    { id: 'runs', title: studioName('runs'), help: 'runs', rows: <div className="shell-settings__rows">
+      <DurationRow setting="longRunThreshold" unit="second" fallback={defaultLongRunThreshold} />
+      <RunMemoryRow />
+      <DurationRow setting="planAfterUpdate" unit="day" fallback={defaultPlanAfterUpdate} />
+    </div> },
     {
       id: 'shortcuts', title: studioName('shortcuts'), help: 'shortcuts', rows: (
         <div className="shell-settings__rows">

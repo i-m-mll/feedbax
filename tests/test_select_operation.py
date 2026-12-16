@@ -14,10 +14,12 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
+from feedbax.contracts.project_resolution import diagnostic_refusal
+from feedbax.contracts.refusal import NoSuchOutput
 from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.operation_runtime import run_operation
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -185,7 +187,7 @@ def test_planned_selection_keeps_schema_and_restricts_known_trial_labels(registr
     element = plan.elements[ElementKey(RunKey("default", "analyze", "default"), "slice")]
     selected = element.datasets["dataset"]
     assert selected.schema_ids == input_port.schema_ids == (STATES_SCHEMA,)
-    assert selected.variables == input_port.variables
+    assert selected.variables.keys() <= input_port.variables.keys()
     assert selected.coordinates["trial"].inline_values == input_port.coordinates["trial"].inline_values[1:]
     remaining, = selected.coordinates["trial"].inline_values
     assert selected.value_labels["trial"] == {remaining: input_port.value_labels["trial"][remaining]}
@@ -199,38 +201,48 @@ def test_known_empty_selection_has_one_plan_problem(registry):
     assert "no members" in problem.detail
 
 
-def test_select_keeps_the_fields_a_figure_reads_from_a_stack(registry):
-    """A figure still binds the same trace when the first trial in each source is excluded."""
+def _layer(y, mark="line", group=("member", "trial")):
+    return {"data": ["traces"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"trace": {
+        "role": "traces", "panel": "panel", "mark": mark, "group": list(group),
+        "encode": {"x": "transition_end" if mark == "line" else "trial", "y": y},
+    }}}
+
+
+def test_a_reader_of_a_selection_names_only_what_its_job_opens(registry):
+    """[issue:ff5803d]: a figure over a select of an Evaluate's runs that names a field the select does not open is
+    refused at its input, directly or through a second select; one that names a field it opens compiles, and the
+    select's job opens it. Caught: a figure that compiles and then fails in its job for want of the field."""
     raw = _fixture(_operation({"kind": "position", "from": 1}))
     raw["steps"]["second-rollout"] = deepcopy(raw["steps"]["rollout"]) | {"label": "Second rollout"}
     raw["steps"]["analyze"]["inputs"]["states"] = [{"step": "rollout"}, {"step": "second-rollout"}]
-    figure = {
-        "data": ["traces"],
-        "layout": {"target": {"row": 1, "col": 1}},
-        "layers": {"trace": {
-            "role": "traces", "panel": "target", "mark": "line", "group": ["member", "trial"],
-            "select": {"checkpoint": {"index": 0}, "condition": {"index": 0}},
-            "encode": {
-                "x": "transition_end",
-                "y": {"variable": "/v1/task/output/target_pos", "select": {"xy": {"index": 0}}},
-            },
-        }},
+    analysis = raw["documents"]["dynamics-analysis"]["payload"]
+    analysis["operations"]["again"] = _operation({"kind": "position", "from": 0}) | {
+        "label": "Again", "inputs": {"dataset": {"element": "slice", "product": "dataset"}},
     }
-    raw["documents"]["dynamics-analysis"]["payload"]["views"] = {
-        name: {"label": label, "inputs": {"traces": source}, "figure": figure}
-        for name, label, source in (
-            ("before", "All trials", {"input": "states"}),
-            ("after", "Selected trials", {"element": "slice", "product": "dataset"}),
+    target = {"variable": "/v1/task/output/target_pos", "select": {"xy": {"index": 0}}}
+    analysis["views"] = {
+        name: {"label": name, "inputs": {"traces": {"element": element, "product": "dataset"}}, "figure": figure}
+        for name, element, figure in (
+            ("target", "slice", _layer(target)),
+            ("target-again", "again", _layer(target)),
+            ("total", "slice", _layer("objective/total", mark="points", group=("member",))),
         )
     }
     plan = compile_project(Project.model_validate(raw), registry)
-    assert not plan.diagnostics, plan.diagnostics
     row = RunKey("default", "analyze", "default")
-    for name in ("before", "after"):
-        assert plan.elements[ElementKey(row, name)].kind == "render"
-    selected = plan.elements[ElementKey(row, "slice")].datasets["dataset"]
-    assert selected.variables["/v1/task/output/target_pos"].dims[0] == "source"
-    assert len(selected.coordinates["trial"].inline_values) == 1
+    refused = {
+        problem.element: diagnostic_refusal(problem, declaration="project.json") for problem in plan.diagnostics
+    }
+    assert refused.keys() == {"target", "target-again"}, plan.diagnostics
+    for name, producer in (("target", "slice"), ("target-again", "again")):
+        refusal = refused[name]
+        assert isinstance(refusal, NoSuchOutput) and refusal.at.path == f"payload.views.{name}.inputs.traces"
+        assert refusal.producer == plan.elements[ElementKey(row, producer)].request_id
+    selection = plan.elements[ElementKey(row, "slice")]
+    assert "objective/total" in selection.datasets["dataset"].variables
+    assert "/v1/task/output/target_pos" not in selection.datasets["dataset"].variables
+    assert all(binding.items == ("summary",) for binding in selection.inputs["dataset"])
+    assert plan.elements[ElementKey(row, "total")].kind == "render"
 
 
 _ANY = DatasetInputPort(label="Dataset", schema_ids="any", replicates="all")

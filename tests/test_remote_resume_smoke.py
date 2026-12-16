@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.project import Project
+from feedbax.desktop.release import AppPaths
 from feedbax.web.app import create_app
 from feedbax.orchestration.session import ProviderResource
 from scripts.remote_resume_smoke import (
@@ -41,13 +42,14 @@ CUT = 2 * INTERVAL
 
 @contextmanager
 def _studio(app, **timing) -> Iterator[tuple[Studio, Path]]:
-    """The smoke's client of ``app``, served as the desktop app serves it, and the app's control socket."""
+    """The smoke's client of ``app``, served as the desktop app serves it, and the home the app serves."""
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
-        control = Path(short) / "service.sock"
+        home = Path(short).resolve()
+        control = AppPaths.resolve(instance_root=home).service_socket
         with desktop_service(app, control):
             studio = Studio(partial(open_window, control), **timing)
             try:
-                yield studio, control
+                yield studio, home
             finally:
                 studio.close_windows()
 
@@ -127,10 +129,10 @@ def test_quote_reaches_studio_as_a_window_and_opens_nothing(tmp_path, capsys):
     from scripts.remote_resume_smoke import main
 
     owner, provider, profile, _, prompts = loopback_owner(tmp_path)
-    with _studio(create_app(projects_dir=tmp_path / "projects", remote_runs=owner)) as (_, control):
+    with _studio(create_app(projects_dir=tmp_path / "projects", remote_runs=owner)) as (_, home):
         try:
             code = main([
-                "--quote", "--control", str(control), "--venue", f"loopback:{profile.id}",
+                "--quote", "--home", str(home), "--venue", f"loopback:{profile.id}",
                 "--workdir", str(tmp_path / "work"), "--updates", "200",
             ])
         finally:
@@ -546,3 +548,18 @@ def test_preflight_requires_the_commit_a_budget_and_nothing_left_open(tmp_path, 
     else:
         with pytest.raises(StudioFailed, match="Preflight"):
             run()
+
+
+@pytest.mark.parametrize("script", ["remote_resume_smoke", "remote_packing_measure"])
+def test_a_script_names_its_home_or_does_not_run(script, capsys):
+    import importlib
+
+    parse = importlib.import_module(f"scripts.{script}")._arguments
+    base = ["--commit", "abcdef0", "--workdir", "/nowhere"] + (["--venue", "runpod:m"] if script == "remote_resume_smoke" else ["runpod:m"])
+    with pytest.raises(SystemExit):
+        parse(base)
+    assert "--home" in capsys.readouterr().err
+    assert parse([*base, "--installed"]).installed
+    assert parse([*base, "--home", "/h"]).home == Path("/h")
+    with pytest.raises(SystemExit):
+        parse([*base, "--home", "/h", "--installed"])

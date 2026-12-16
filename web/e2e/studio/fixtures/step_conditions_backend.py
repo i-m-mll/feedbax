@@ -1,4 +1,4 @@
-"""Run the real Studio backend with the conditions a test gives its steps.
+"""Run the real Studio with the conditions a test gives its steps.
 
 - Every Train fails at once with the worker's typed failure, so a submitted Train's runs are `failed` with the Host's
   reason.
@@ -17,6 +17,7 @@ from pytest import MonkeyPatch
 from tests.support import minimal_worker
 from tests.support.browser_seed_actions import NonSeed
 from web.e2e.studio.fixtures.held_compile_backend import hold_gates, wait_while
+from web.e2e.studio.fixtures.studio_service import run
 
 
 def _hold_admission(gate: Path) -> None:
@@ -45,30 +46,22 @@ def _fail_checks(fault: Path) -> None:
     ProjectPlanService._check_steps = failing
 
 
-def __getattr__(name: str):
-    if name != "app":
-        raise AttributeError(name)
-    from feedbax.web.serve import studio_app
+ENTRY = "web.e2e.studio.fixtures.step_conditions_backend"
+
+
+def desktop_app():
+    from web.e2e.studio.fixtures.studio_service import desktop_app
 
     home = Path(os.environ["FEEDBAX_STUDIO_TEST_HOME"]).resolve()
     hold_gates(home)
     _hold_admission(home / "admission-gate")
     _fail_checks(home / "check-fault")
     minimal_worker.train_with(MonkeyPatch(), home, fail=True)
-    globals()["app"] = app = studio_app()
-    return app
+    return desktop_app()
 
 
-def serve() -> int:
-    from scripts.studio_dev import main
-
-    if "FEEDBAX_OWNER_PID" not in os.environ:
-        raise SystemExit("The step-conditions fixture requires an owning test runner.")
-    return main(backend_app="web.e2e.studio.fixtures.step_conditions_backend:app")
-
-
-ACTIONS = {"serve": NonSeed(serve, "starts a Studio backend whose Trains fail and whose compile, checks and admission a test can hold, and whose checks it can fail")}
+ACTIONS = {"service": NonSeed(lambda: run(ENTRY), "starts a Studio whose Trains fail and whose compile, checks and admission a test can hold, and whose checks it can fail")}
 
 
 if __name__ == "__main__":
-    raise SystemExit(ACTIONS["serve"].command())
+    run(ENTRY)

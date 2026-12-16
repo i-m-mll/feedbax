@@ -12,8 +12,8 @@ from importlib.resources import files
 from hashlib import sha256
 from typing import Any, cast
 
-from pydantic import BaseModel, TypeAdapter
-from pydantic_core import to_json
+from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic_core import from_json, to_json
 
 from feedbax._recent import Recent
 from feedbax.contracts._request_codec import (
@@ -24,7 +24,7 @@ from feedbax.contracts._request_codec import (
     same_typed_value,
 )
 from feedbax.contracts.base import sha256_bytes
-from feedbax.contracts.identity import Identified, content_digest
+from feedbax.contracts.identity import Identified, content_digest, freeze_json
 from feedbax.contracts.canonical_json import (
     CanonicalJsonError,
     canonical_json_v2_bytes,
@@ -36,6 +36,7 @@ from feedbax.contracts.request_refs import (
     EffectiveBindingId,
     EffectiveInputs,
     by_member,
+    given,
     InputMember,
     ProductRef,
     RequestId,
@@ -207,29 +208,22 @@ def generate_identity_fields() -> dict[str, Any]:
     return describe_models(roots)
 
 
-def _validated_inputs(inputs: RequestInputs) -> RequestInputs:
+def _validated_inputs(kind: RequestKind, inputs: RequestInputs) -> RequestInputs:
     groups = _INPUTS.validate_python(inputs)
     for role, members in groups.items():
         if not members:
             raise ValueError(f"Input role {role!r} must have at least one member")
         if len({member.key for member in members}) != len(members):
             raise ValueError(f"Duplicate input key in role {role!r}")
+        if given(kind, members) != members:
+            raise ValueError(f"Input role {role!r} states more than its reader is given")
     return groups
 
 
-def request_id(
-    kind: RequestKind, spec: dict[str, Any], inputs: RequestInputs, *, storage_schema: str = _STORAGE_SCHEMA,
-) -> RequestId:
-    """Hash an already normalized spec projection and the resolved input references."""
-    if kind not in REQUEST_KINDS:
-        raise ValueError(f"Unknown request kind: {kind!r}")
-    preimage = _request_preimage(kind, spec, inputs, storage_schema)
-    return kind + ":" + sha256_bytes(canonical_json_v2_bytes(preimage))
-
-
-def _member_labels(member: InputMember) -> dict[str, Any]:
-    """A member's labels, which decide how a stacked input is laid out and so are part of what is computed."""
-    return member.model_dump(mode="json", include={"labels"})
+def _member_identity(member: InputMember) -> dict[str, Any]:
+    """A member's key, unless it is read alone, and its labels, which decide how a stacked input is laid out and so
+    are part of what is computed."""
+    return member.model_dump(mode="json", include={"key", "labels"})
 
 
 def _request_preimage(
@@ -239,7 +233,6 @@ def _request_preimage(
     references = {
         role: [
             {
-                "key": member.key,
                 "reference": (
                     (
                         {"sha256": member.reference.sha256, "tree": True}
@@ -249,11 +242,11 @@ def _request_preimage(
                     if isinstance(member.reference, ContentRef)
                     else encode(member.reference, type(member.reference), pins)
                 ),
-                **_member_labels(member),
+                **_member_identity(member),
             }
             for member in members
         ]
-        for role, members in _validated_inputs(inputs).items()
+        for role, members in _validated_inputs(kind, inputs).items()
     }
     preimage = {"identity": _IDENTITY, "kind": kind, "spec": spec, "inputs": references}
     if storage_schema != _STORAGE_SCHEMA:
@@ -354,7 +347,7 @@ def encode_request(
         canonical_trial = spec.trial_documents.without_task_labels()
         if canonical_trial is not spec.trial_documents:
             spec = spec.model_copy(update={"trial_documents": canonical_trial})
-    inputs = _validated_inputs(inputs)
+    inputs = _validated_inputs(kind, inputs)
     pins = _pins()
     reused = {}
     reused_members: dict[tuple[str, ...], _EncodedMember] = {}
@@ -456,7 +449,7 @@ def restore_request(request_id: RequestId, data: bytes, read_document: Callable[
 
     Stored bytes need `decode_request`.
     """
-    kind, spec, inputs = _restore_request(strict_json_loads(data), read_document)
+    kind, spec, inputs = _restore_request(from_json(data), read_document)
     return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=request_id)
 
 
@@ -465,9 +458,9 @@ def restore_encoded_spec(data: bytes, read_document: Callable[[str], bytes]) -> 
 
     It differs from the spec that was encoded, for example in a Model's names. Stored bytes need `decode_request`, which
     also checks that they encode the spec they give. Specs decoded with equal `trial_documents` share them, and equal
-    documents within them are one object.
+    documents within them are one object; so are equal members of `params`, and equal items of those.
     """
-    return _restore_request(strict_json_loads(data), read_document)[1]
+    return _restore_request(from_json(data), read_document)[1]
 
 
 def _restore_request(
@@ -491,6 +484,7 @@ def _restore_request(
     ):
         raise ValueError("Invalid stored request input groups")
     inputs = _validated_inputs(
+        kind,
         {
             role: tuple(decode(member, InputMember, fields) for member in group)
             for role, group in input_groups.items()
@@ -508,6 +502,15 @@ def _restore_request(
         if sha256_bytes(document) != digest:
             raise ValueError(f"Invalid request document bytes for {name}")
         spec_payload[name] = _read_object(document)
+    if descriptor.spec_type in (EvaluationRequestSpec, AnalysisRequestSpec):
+        params = spec_payload.get("params", {})
+        if not isinstance(params, dict):
+            raise ValueError("Invalid stored request params")
+        restored = decode(spec_payload | {"params": {}}, descriptor.spec_type, fields)
+        spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
+        return kind, spec.model_copy(update={"params": freeze_json({
+            name: _shared_parameter(value) for name, value in params.items()
+        })}), inputs
     if descriptor.spec_type not in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
         restored = decode(spec_payload, descriptor.spec_type, fields)
         return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
@@ -526,9 +529,38 @@ def _restore_request(
     spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
     assert isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec))
     projection = restored["trial_documents"]
-    trial = _RestoredTrial(projection, _shared_trial_documents(spec.trial_documents, projection))
+    trial = _RestoredTrial(freeze_json(projection), _shared_trial_documents(spec.trial_documents, projection))
     _RESTORED_TRIALS.put(trial_key, trial)
     return kind, spec.model_copy(update={"trial_documents": trial.documents}), inputs
+
+
+_PARAMETERS: Recent[bytes, list | dict] = Recent(4096)
+"""Lists and mappings in the `params` of decoded Evaluate and Analyze requests, by the digest of their JSON."""
+
+
+def _shared_parameter(value: JsonValue) -> JsonValue:
+    """``value``, a member of a stored request's `params`, or an equal one decoded before; its items are shared too.
+
+    Stored `params` are plain JSON: they hold no pinned model to fill, so their stored form is the decoded one.
+    """
+    if not isinstance(value, (list, dict)):
+        return value
+    digest = sha256(to_json(value)).digest()
+    if (found := _PARAMETERS.get(digest)) is None:
+        found = freeze_json(list(map(_shared_item, value)) if isinstance(value, list) else {
+            name: _shared_item(item) for name, item in value.items()
+        })
+        _PARAMETERS.put(digest, found)
+    return found
+
+
+def _shared_item(item: JsonValue) -> JsonValue:
+    if not isinstance(item, (list, dict)):
+        return item
+    digest = sha256(to_json(item)).digest()
+    if (found := _PARAMETERS.get(digest)) is None:
+        _PARAMETERS.put(digest, found := freeze_json(item))
+    return found
 
 
 @dataclass(frozen=True)
@@ -613,7 +645,7 @@ def effective_binding_id(
                     "key": member.key,
                     "content": member.content.model_dump(mode="json"),
                     "descriptor": member.descriptor,
-                    **_member_labels(sources[role][member.key]),
+                    **sources[role][member.key].model_dump(mode="json", include={"labels"}),
                 }
                 for member in members
             ]

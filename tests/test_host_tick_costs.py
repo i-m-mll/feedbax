@@ -2,14 +2,20 @@
 separately, and that the jobs it starts and blocks stay right wherever a job ends, publishes or gains an edge."""
 
 from contextlib import closing
+import json
 import sys
 
 import pytest
 
+from feedbax.host import conversions
+from feedbax.host.bindings import forget_superseded
 from feedbax.host.protocol import Edge, Job, Launch
 from feedbax.host.records import AdmissionItem
 from feedbax.host.store import Store
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.request_restatement import Conversion, _record
 from tests.support.host import vm_steps
+from tests.support.open_requests import launch as naming
 
 LAUNCH = Launch((sys.executable, "-c", ""))
 
@@ -162,3 +168,143 @@ def test_an_idle_tick_reads_no_waiting_edge_and_an_event_reads_only_its_producer
             large.ingest(large.get("resumed"), "publication", {"key": "checkpoint"})
         tick(large)
         assert sorted(read) == sorted((f"waiting-{n}", "producer") for n in range(2000 if grown == "waiting" else 50))
+
+
+def _reading_host(path, *, finished: int, launch_bytes: int, failed: int = 0) -> Store:
+    """A Host holding one output of `made`, read by one queued job and by `finished` jobs that succeeded and `failed`
+    attempts of one reader that failed with no checkpoint, every launch padded to `launch_bytes`, with two queued jobs
+    that read nothing held, in two compute slots. The jobs that may run or be resumed read through `job_reads`, as
+    admission writes it; a job that succeeded or cannot be resumed has no rows there."""
+    store = Store(path)
+    launch = json.dumps({"warm_entrypoint": None, "payload": {"padding": "x" * launch_bytes}})
+    jobs = [("made", "request-made", "succeeded")]
+    jobs += [(f"read-{n}", f"request-read-{n}", "succeeded") for n in range(finished)]
+    jobs += [("free", "request-free", "queued"), ("reader", "request-reader", "queued"), ("other", "request-other", "queued")]
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}',?)",
+            [(job_id, request, launch, state) for job_id, request, state in jobs],
+        )
+        store.db.execute(
+            "INSERT INTO held_outputs VALUES ('store', 'request-made', 'out', 'out', 'made', ?, 1)", ("ab" * 32,),
+        )
+        store.db.executemany(
+            "INSERT INTO job_reads(job, request) VALUES (?, ?)",
+            [("reader", "request-made"), ("other", "request-free")],
+        )
+    for n in range(failed):
+        with store.db:
+            store.db.execute(
+                "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}','queued')",
+                (f"attempt-{n}", "request-attempted", launch),
+            )
+            store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, 'request-made')", (f"attempt-{n}",))
+            forget_superseded(store.db, "store", "request-attempted")
+            store.finished(store.get(f"attempt-{n}"), {"outcome": "failed", "error": {"code": "worker_exit", "message": ""}})
+    store.policy(compute=2)
+    return store
+
+
+@pytest.mark.parametrize("grown", ["finished", "launch_bytes", "failed"])
+def test_the_order_of_ready_jobs_and_a_release_cost_the_same_however_many_jobs_ended_or_large_their_launches(
+    tmp_path, grown,
+):
+    """Caught: a reader found by decoding launches, or by walking every job that ever read a held output, including
+    each failed attempt of a reader."""
+    small = _reading_host(tmp_path / "small.sqlite3", finished=20, launch_bytes=100)
+    large = _reading_host(tmp_path / "large.sqlite3", **{"finished": 20, "launch_bytes": 100} | {grown: 500 if grown == "failed" else 2000})
+    with closing(small.db), closing(large.db):
+        for store in (small, large):
+            assert [row["id"] for row in store.ready()] == ["reader", "free"]
+            assert store.held.release() == []
+        assert _cost(large, large.ready) <= 1.5 * _cost(small, small.ready)
+        assert _cost(large, large.held.release) <= 1.5 * _cost(small, small.held.release)
+
+
+def _queue(store: Store, root: str, store_id: str | None, *jobs: str, launch_bytes: int = 10_000) -> None:
+    """Queue ``jobs``, whose launches name the Store at ``root``, as admission does."""
+    with store.db:
+        for job in jobs:
+            store.insert_queued({
+                "id": job, "project": "p", "store_id": store_id, "request": f"evaluate:{job}", "slot": "compute",
+                "launch": json.loads(naming(root, launch_bytes)), "data": {},
+            })
+
+
+def _settling_cost(directory, *, queued: int, launch_bytes: int, stores: int = 1) -> int:
+    """The SQLite steps, and the bytes of launches decoded, of the settling one tick does, once the Host has read
+    ``queued`` jobs of each of ``stores`` converted Stores, one of which has started since."""
+    store = Store(directory / "host.sqlite")
+    decoded = 0
+
+    def extract(document, path):
+        nonlocal decoded
+        decoded += len(document or "")
+        return (json.loads(document)["payload"] or {}).get(path.rsplit(".", 1)[1]) if document else None
+
+    with closing(store.db):
+        for index in range(stores):
+            root = directory / f"results-{index}"
+            root.mkdir()
+            provider = ImmutableArtifactBlobProvider(root)
+            _record(provider, Conversion())
+            _queue(store, str(root), provider.store_id, *(f"{index}-{n}" for n in range(queued)), launch_bytes=launch_bytes)
+        named = conversions.QueuedStores(store.db)
+
+        def settle() -> None:
+            for root in named.roots():
+                conversions.settle_reached(store.db, root)
+
+        settle()
+        with store.db:
+            store.db.execute("UPDATE jobs SET state='running' WHERE id='0-0'")
+            store.ingest(store.get("0-0"), "progress", {"completed": 1})
+        store.db.create_function("json_extract", 2, extract, deterministic=True)
+        steps, _ = vm_steps(store.db, settle)
+        return steps + decoded
+
+
+def test_the_settling_of_a_tick_costs_the_same_however_many_jobs_are_queued_or_large_their_launches(tmp_path):
+    """Caught: each scheduler pass, five a second on the writer thread, decodes the launch of every queued job to find
+    which Stores they name."""
+    def cost(name: str, **sizes: int) -> int:
+        (tmp_path / name).mkdir()
+        return _settling_cost(tmp_path / name, **{"queued": 10, "launch_bytes": 10_000} | sizes)
+
+    small = cost("small")
+    assert cost("stores", stores=3) > 1.5 * small
+    assert cost("queued", queued=1000) <= 1.5 * small
+    assert cost("launches", launch_bytes=100_000) <= 1.5 * small
+
+
+def test_a_store_converted_while_jobs_are_queued_is_settled_before_the_next_pass(tmp_path):
+    """Caught: a Store is forgotten while a queued job names it (when the job that stood for it starts, when a copy of
+    it with the same key ends first, or when a lost worker returns a job to the queue), so the scheduler reads a
+    request from before the Store's conversion."""
+    root, copy = str(tmp_path / "results"), str(tmp_path / "copy")
+    provider = ImmutableArtifactBlobProvider(root)
+    key = provider.store_id
+    store = Store(tmp_path / "host.sqlite")
+    with closing(store.db):
+        named = conversions.QueuedStores(store.db)
+        assert named.roots() == []
+        _queue(store, root, key, "first", "second")
+        assert named.roots() == [root]
+        _queue(store, copy, key, "copied")
+        assert sorted(named.roots()) == sorted([root, copy])
+        with store.db:
+            store.finished(store.get("copied"), {"outcome": "failed"})
+            store.db.execute("UPDATE jobs SET state='running' WHERE id='second'")
+        assert named.roots() == [root]
+        with store.db:
+            store.db.execute("UPDATE jobs SET state='assigned' WHERE id='first'")
+        named.roots()
+        with store.db:
+            store.db.execute("UPDATE jobs SET state='queued' WHERE id='first'")
+        with store.db:
+            store.db.execute("UPDATE jobs SET submitted_at_ms=1")
+        _record(provider, Conversion())
+        for path in named.roots():
+            conversions.settle_reached(store.db, path)
+        assert _states(store, "first", "second") == ["failed", "running"]
+        assert named.roots() == [] and store.ready() == []

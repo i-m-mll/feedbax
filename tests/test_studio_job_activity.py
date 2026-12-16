@@ -16,7 +16,8 @@ from feedbax.host.records import AdmissionItem
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.feeds import Changed, Cursor, Journal, ReadAgain
 from feedbax.host.store import Store
-from feedbax.jobs import ActivityEntry, ActivityPage, ActivitySnapshot, host_cursor, wire_cursor
+from feedbax.jobs import ActivityEntry, ActivityPage, ActivitySnapshot
+from feedbax.job_status import host_cursor, wire_cursor
 from feedbax.web.app import create_app
 from feedbax.web.services.job_activity import JobActivity
 from tests.support.hang import HANG_SECONDS
@@ -62,7 +63,7 @@ class _ReplacedJobs:
     def _row(job: str) -> StudioActivityJob:
         return StudioActivityJob.model_construct(job_id=job, project_id="p")
 
-    def activity_snapshot(self, *, project=None) -> ActivitySnapshot:
+    def activity_snapshot(self) -> ActivitySnapshot:
         return self._read(lambda store: ActivitySnapshot(
             Cursor(store.instance, store.head()),
             tuple(self._row(row[0]) for row in store.db.execute("SELECT id FROM jobs")),

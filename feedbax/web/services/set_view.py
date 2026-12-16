@@ -22,17 +22,17 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.request_specs import DocumentTrainingConfig
-from feedbax.contracts.set_document import SetEntry, read_set, readable_step_model, step_training
+from feedbax.contracts.set_document import SetEntry, read_set, step_models, step_training
 from feedbax.contracts.train_settings import authored_train_settings_model, setting_schema_node
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
 from feedbax.contracts.studio_sets import (
     SetChangeMark, StudioSetChange, StudioSetIndex, StudioSetIndexValue, StudioSetMember, StudioSetMemberValue,
-    StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewRequest,
+    StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewModel, StudioSetViewRequest,
 )
 
 from feedbax.planner.project_plan import RunKey
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 
 IN_TRIALS_PROBLEM = "This step uses the Set in trials, and this change applies only between runs."
 MISSING_PROBLEM = "The Model this step reads does not have this part."
@@ -54,7 +54,7 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
         document = read_set(project.documents.get, body.set)
     except ValueError as error:
         raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
-    model = readable_step_model(project, body.step)
+    models = step_models(project, body.step)
     if body.run is None:
         uses = step_set_fields(project.steps, body.step)
     else:
@@ -64,15 +64,17 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
         plan = folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
         uses = plan.run_set_fields(key)
     in_trials = any(field.axis.set == body.set for field in uses.values())
-    base = _Model(model[1], components) if model is not None else None
     training = _Training(step_training(project, body.step), folders.registries.training_methods)
     labels: dict[str, None] = {}
-    entries = []
-    for key, entry in document.entries.items():
+    for entry in document.entries.values():
         labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
-        entries.append(_entry(key, entry, base, training, in_trials))
+    drawn = [(name, _Model(payload, components)) for name, payload in models] or [(None, None)]
     return StudioSetView(
-        set=body.set, label=project.documents[body.set].label, variable_labels=list(labels), entries=entries,
+        set=body.set, label=project.documents[body.set].label, variable_labels=list(labels),
+        models=[StudioSetViewModel(
+            document=name, label=project.documents[name].label if len(drawn) > 1 else None,
+            entries=[_entry(key, entry, base, training, in_trials) for key, entry in document.entries.items()],
+        ) for name, base in drawn],
         placements=trial_set_fields(project, uses, body.set),
     )
 
@@ -406,13 +408,10 @@ def _fallback(element) -> str:
 
 
 def entries_between_runs(project, step: str, name: str, components: ComponentRegistry) -> list[str]:
-    """The labels of the Set's entries with a change that applies only between runs on the step's Model."""
+    """The labels of the Set's entries with a change that applies only between runs on one of the step's Models."""
     document = read_set(project.documents.get, name)
-    model = readable_step_model(project, step)
-    if not document.entries or model is None:
-        return []
-    base = _Model(model[1], components)
+    bases = [_Model(payload, components) for _, payload in step_models(project, step)]
     return [
         entry.label for entry in document.entries.values()
-        if entry.training or any(change.between_runs for change in _changes(entry, base, False))
+        if entry.training or any(change.between_runs for base in bases for change in _changes(entry, base, False))
     ]

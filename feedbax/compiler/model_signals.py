@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import jax.tree_util as jtu
@@ -11,6 +11,7 @@ import jax.tree_util as jtu
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.graph_schema import _component_port_dimension
 from feedbax._frozen_json import FrozenObject
+from feedbax.compiler.interface_part import InterfaceModel, interface_model
 from feedbax.compiler.model_ports import ModelRegistryPorts, derives_input_width
 from feedbax.compiler.resolution import GraphParameterResolution
 from feedbax.contracts.acausal import AcausalGraphSpec
@@ -81,7 +82,7 @@ class ModelSignalTable:
     _claims: Mapping[str, Mapping[SignalLeafPath, _Facts]] = field(default_factory=dict)
     _structured_bases: Mapping[str, str] = field(default_factory=dict)
     _scopes: dict[Hashable, ModelMeasureScope] = field(default_factory=dict, init=False, compare=False, repr=False)
-    """Each Model's measure scope over these signals, by the Model's content: built once, so its names are shared."""
+    """Each Model's measure scope over these signals, by its interface's content: built once, so its names are shared."""
 
     def at(self, address: ModelAddress) -> ResolvedSignalLeaf | None:
         element = address.element
@@ -216,14 +217,15 @@ def model_wire_paths(
 
 
 def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
-    """Expose one name per readable output leaf, retaining IDs and display paths separately: once for each Model."""
-    key = content_key(model)
+    """Expose one name per readable output leaf, retaining IDs and display paths separately: once for each interface."""
+    part = interface_model(model)
+    key = content_key(part)
     if (scope := signals._scopes.get(key)) is None:
-        scope = signals._scopes.setdefault(key, _model_measure_scope(model, signals))
+        scope = signals._scopes.setdefault(key, _model_measure_scope(part, signals))
     return scope
 
 
-def _model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
+def _model_measure_scope(model: InterfaceModel, signals: ModelSignalTable) -> ModelMeasureScope:
     names: list[ScopedValue] = []
     paths: dict[str, tuple[str, ...]] = {}
     leaves: dict[str, ResolvedSignalLeaf] = {}
@@ -519,6 +521,23 @@ def wire_label(
     return f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
 
 
+def authored_wire_label(
+    model: ModelDocument, scope: tuple[str, ...], wire_id: str, authority: ModelRegistryPorts,
+) -> str | None:
+    """The label of a wire of ``model``, or None where it has no such wire."""
+    owner: ModelDocument | CompositeComponent = model
+    for name in scope:
+        if not isinstance(child := owner.interior.components.get(name), CompositeComponent):
+            return None
+        owner = child
+    if (wire := owner.interior.wires.get(wire_id)) is None:
+        return None
+    return wire_label(owner, wire_id, (
+        _display_port_label(owner, wire.source, "output", authority),
+        _display_port_label(owner, wire.target, "input", authority),
+    ))
+
+
 def delay_carry_label(
     owner: ModelDocument | CompositeComponent, wire_id: str, delay_id: str, authority: ModelRegistryPorts,
 ) -> str | None:
@@ -771,7 +790,10 @@ class _Resolve:
         dims = UNITS.get(unit) if unit is not None else None
         if unit is not None and dims is None:
             self.problem(address, f"Unknown expression unit {unit!r}")
-        stated = _Facts.from_claim(claim.model_copy(update={"unit": unit, "space": claim.space or properties.space}))
+        stated = replace(
+            _Facts.from_claim(claim), dimensions=dims.dimensions if dims else None, unit=unit,
+            space=claim.space or properties.space,
+        )
         base, shape = port.prototypes.get(path, (None, None))
         proto = _Facts(base, shape)
         if not connected and shape is not None and not _shape_accepts(claim.shape, shape):

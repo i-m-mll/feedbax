@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.dataset import DatasetDescriptor, DatasetProductRef
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, DatasetProductRef
+from feedbax.contracts.effective_success import BoundMember, ReceiptProduct
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.dataset import Dataset, Index, TensorLoader
@@ -33,6 +34,21 @@ def encode_dataset(dataset: Dataset) -> EncodedArrayContainer:
         {name: np.asarray(dataset.data(name)) for name in descriptor.tensor_names},
         metadata=descriptor.json_value(),
     )
+
+
+def dataset_member(member: BoundMember | ReceiptProduct) -> DatasetProductRef:
+    """Read the shared retained Dataset product encoding used by Evaluate and Analyze."""
+    descriptor = member.descriptor
+    content = member.content if isinstance(member, BoundMember) else member.recorded
+    if (
+        content.media_type != DATASET_MEDIA_TYPE
+        or not isinstance(descriptor, dict)
+        or descriptor.keys() != {"descriptor_sha256"}
+    ):
+        raise ValueError(
+            "Dataset input or output requires typed content and an array descriptor digest"
+        )
+    return DatasetProductRef.model_validate({"content": content, **descriptor})
 
 
 def read_descriptor_object(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> DatasetDescriptor:

@@ -15,7 +15,7 @@ def seed(home: str, project_id: str):
         steps.pop(name, None)
     steps["train_b"] = deepcopy(steps["train"]) | {
         "label": "Train b",
-        "sweep": {"axes": {"rate": {"path": "settings.optimizer.learning_rate.value", "values": [0.001, 0.003]}}},
+        "sweep": {"axes": {"rate": {"path": "settings.optimizer.learning_rate.value", "values": [0.002, 0.003]}}},
     }
     conditions = steps["conditions"]
     conditions["label"] = "Conditions"

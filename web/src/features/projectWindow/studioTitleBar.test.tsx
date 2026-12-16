@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useStudioTitleBar } from './studioTitleBar';
@@ -10,25 +10,20 @@ afterEach(() => {
   delete document.documentElement.dataset.shellHost;
 });
 
-function Bar({ name }: { name: string }) {
+function Bar() {
   const bar = useRef<HTMLElement>(null);
-  useStudioTitleBar(bar, name);
+  useStudioTitleBar(bar);
   return <header ref={bar} data-shell-drag-region>
-    <h1>{name}</h1>
+    <h1>project</h1>
     <button type="button">Open command palette</button>
   </header>;
 }
 
-it('publishes the title and drags the native window from the bar', async () => {
+it('drags the native window from the bar', () => {
   const windowAction = vi.fn(async () => {});
   vi.stubGlobal('__FEEDBAX_STUDIO_MENU__', { windowAction });
   document.documentElement.dataset.shellHost = 'native';
-  const view = render(<Bar name="original" />);
-  view.rerender(<Bar name="renamed" />);
-  await waitFor(() => expect(windowAction.mock.calls).toEqual([
-    [{ kind: 'title', title: 'original' }], [{ kind: 'title', title: 'renamed' }],
-  ]));
-  windowAction.mockClear();
+  render(<Bar />);
 
   fireEvent.mouseDown(screen.getByRole('button'), { button: 0, detail: 1 });
   fireEvent.mouseDown(screen.getByRole('heading'), { button: 0, detail: 1 });
@@ -36,6 +31,6 @@ it('publishes the title and drags the native window from the bar', async () => {
 });
 
 it('leaves a browser title bar to the browser', () => {
-  render(<Bar name="project" />);
+  render(<Bar />);
   expect(fireEvent.mouseDown(screen.getByRole('heading'), { button: 0, detail: 1 })).toBe(true);
 });

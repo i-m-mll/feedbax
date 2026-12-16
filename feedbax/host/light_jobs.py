@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -14,14 +14,12 @@ from feedbax.analysis.report_document import (
 )
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
     EvaluationClosure,
     ExcludedProduct,
-    LightOrigins,
     NotKeptProduct,
     Products,
     ReceiptProduct,
@@ -30,6 +28,7 @@ from feedbax.contracts.effective_success import (
     success_content_ref,
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
+from feedbax.contracts.job_inputs import JobInputs, Members, Pinned
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
 from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
@@ -51,7 +50,7 @@ from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
@@ -114,30 +113,18 @@ class LightDelivery(StrictModel):
         return value
 
 
-class LightCompletionBindings(StrictModel):
-    bindings: tuple[dict, ...]
-    origins: LightOrigins
-
-
-def bound_checkpoints(
-    delivery: LightDelivery, bindings: Sequence[Mapping[str, object]],
-) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
-    """The exact checkpoint input's members and closure: admission's, or else those the Host bound to the input's
-    waiting edge."""
-    if not bindings:
-        return delivery.checkpoints, delivery.closure
-    if delivery.checkpoints or len(bindings) != 1:
-        raise ValueError("Analyze requires one exact checkpoint binding")
-    (binding,) = bindings
-    closure = binding["closure"]
-    return (
-        tuple(BoundMember.model_validate(item) for item in binding["checkpoints"]),
-        EvaluationClosure.model_validate(closure) if closure is not None else None,
-    )
+def checkpoint_input(inputs: JobInputs) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
+    """A light job's exact checkpoint input, from its delivered inputs: its members and their closure, or none."""
+    match inputs.model:
+        case None:
+            return (), None
+        case Pinned(_, Members(members, closure)):
+            return members, closure
+        case _:
+            raise ValueError("A light job's model input is its exact checkpoint input.")
 
 
 _PRODUCTS = TypeAdapter(Products)
-_ORIGINS = TypeAdapter(LightOrigins)
 _PROVIDER = TypeAdapter(DistributionSource)
 
 
@@ -298,21 +285,6 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     return output
 
 
-def dataset_member(member: BoundMember | ReceiptProduct) -> DatasetProductRef:
-    """Read the shared retained Dataset product encoding used by Evaluate and Analyze."""
-    descriptor = member.descriptor
-    content = member.content if isinstance(member, BoundMember) else member.recorded
-    if (
-        content.media_type != DATASET_MEDIA_TYPE
-        or not isinstance(descriptor, dict)
-        or descriptor.keys() != {"descriptor_sha256"}
-    ):
-        raise ValueError(
-            "Dataset input or output requires typed content and an array descriptor digest"
-        )
-    return DatasetProductRef.model_validate({"content": content, **descriptor})
-
-
 def report_artifacts(
     store: ImmutableArtifactBlobProvider,
     spec: ReportRequestSpec,
@@ -410,7 +382,7 @@ def _verify_dataset_output(
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
-    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
         if restriction_of is not None:
@@ -519,17 +491,16 @@ def publish_light_success(
     payload: Mapping[str, object],
     job_id: str,
     request_id: str,
-    origins: Mapping[str, object],
+    inputs: JobInputs,
     products: object,
     *,
-    checkpoint_bindings: tuple[dict, ...] = (),
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
-) -> list[str | int]:
-    """Bind the same exact inputs independently and commit the Host-accepted attempt.
+) -> PublishedSuccess:
+    """Bind the delivered ``inputs`` independently and commit the Host-accepted attempt.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
@@ -539,7 +510,6 @@ def publish_light_success(
         raise ValueError("Light delivery differs from the Host request ID")
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     result = _PRODUCTS.validate_python(products)
-    exact_origins = _ORIGINS.validate_python(origins)
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(delivery.request)
@@ -560,9 +530,9 @@ def publish_light_success(
             for product in ordered
         ):
             raise ValueError("The products' custody differs from what the delivery produces.")
-        checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
+        checkpoints, closure = checkpoint_input(inputs)
         _, bindings, excluded = bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
+            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
             items=delivery.items,
         )
         if view.attempt_ref(job_id) is None:
@@ -574,9 +544,8 @@ def publish_light_success(
                     store, request, bindings, product, definition,
                     scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                 )
-        success = view.publish_bound(
+        return view.publish_bound(
             delivery.request, attempt=job_id, products=result, bindings=bindings,
             provider=provider_trace, target=target,
             execution_evidence=execution_evidence, excluded=excluded,
         )
-    return success.ref.model_dump(mode="json")

@@ -14,9 +14,8 @@ from feedbax.runtime.graph import (
     Wire,
     init_state_from_component,
 )
-from feedbax.runtime.iteration import run_component
-from feedbax.runtime.iteration import iterate_component
-from feedbax.runtime.where_selectors import attr_str_tree_to_where_func
+from tests.support.iteration import run_component
+from tests.support.iteration import iterate_component
 
 
 class Increment(Component):
@@ -646,51 +645,6 @@ def test_graph_step_acyclic_returns_empty_cycle_values():
     assert outputs["out"] == jnp.array(6.0)
 
 
-class _GraphWithDuplicateNet(Graph):
-    """Graph fixture whose field and executable node intentionally diverge."""
-
-    net: Component
-
-    def __init__(self):
-        executable_net = _Scaler(2.0)
-        stale_field_net = _Scaler(5.0)
-        super().__init__(
-            nodes={"net": executable_net},
-            wires=(),
-            input_ports=("input",),
-            output_ports=("out",),
-            input_bindings={"input": ("net", "x")},
-            output_bindings={"out": ("net", "y")},
-        )
-        self.net = stale_field_net
-
-
-def test_attr_string_where_prefers_graph_node_over_duplicate_field():
-    graph = _GraphWithDuplicateNet()
-    where = attr_str_tree_to_where_func("net")
-
-    assert where(graph) is graph.nodes["net"]
-    assert where(graph) is not graph.net
-
-
-def test_attr_string_filter_spec_targets_executable_graph_node():
-    graph = _GraphWithDuplicateNet()
-    where = attr_str_tree_to_where_func("net")
-    filter_spec = eqx.tree_at(
-        where, jax.tree.map(lambda _: False, graph), replace_fn=lambda x: jax.tree.map(lambda _: True, x)
-    )
-
-    assert filter_spec.nodes["net"].factor is True
-    assert filter_spec.net.factor is False
-
-
-def test_attr_string_where_supports_explicit_nodes_index_path():
-    graph = _GraphWithDuplicateNet()
-    where = attr_str_tree_to_where_func("nodes['net'].factor")
-
-    assert where(graph) == graph.nodes["net"].factor
-
-
 def test_recurrent_wire_and_external_input_cannot_share_a_target():
     cyclic = _make_cyclic_graph()
     with pytest.raises(ValueError, match=r"a\.x.*b\.y"):
@@ -700,33 +654,6 @@ def test_recurrent_wire_and_external_input_cannot_share_a_target():
             input_ports=("input",),
             input_bindings={"input": ("a", "x")},
         )
-
-
-def test_graph_surgery_rejects_competing_wire_and_preserves_recurrent_delay():
-    graph = _make_cyclic_graph()
-    with pytest.raises(ValueError, match=r"a\.x.*b\.y.*a\.y"):
-        graph.add_wire(Wire("a", "y", "a", "x"))
-
-    graph = graph.remove_wire(graph.wires[-1]).add_wire(
-        Wire(
-            "b",
-            "y",
-            "a",
-            "x",
-            temporality="recurrent",
-            recurrent_initializer={"kind": "constant", "value": 4.0},
-        )
-    )
-    modified = graph.insert_between(
-        "double", _Scaler(2.0), "b", "y", "a", "x", input_port="x", output_port="y"
-    )
-    outputs, _ = modified(
-        {},
-        init_state_from_component(modified),
-        key=jax.random.PRNGKey(0),
-        n_steps=3,
-    )
-    assert jnp.array_equal(outputs["out"], jnp.array([5.0, 6.0, 7.0]))
 
 
 def test_graph_input_recurrent_initializer_seeds_call_once_from_trial_input() -> None:

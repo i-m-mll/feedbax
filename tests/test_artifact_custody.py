@@ -153,6 +153,27 @@ def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path)
     assert path.read_bytes() == data
 
 
+def test_a_borrow_survives_a_write_of_its_bytes_and_notices_a_replaced_file(tmp_path: Path) -> None:
+    """Caught: a reader of an object fails when another writer of the same bytes freshens the object, as a job that
+    publishes a dataset equal to the one it reads does; or a borrow stops noticing that its file was replaced."""
+    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
+    data = b"read while written again"
+    ref = provider.store_object(data)
+    path = _artifact_path(provider.root, ref.sha256)
+
+    with provider.open_owned_object(ref):
+        provider.store_object(data)
+        provider.freshen(ref)
+        os.chmod(path, 0o666)
+        provider.store_object(data)
+
+    with pytest.raises(ArtifactBlobIntegrityError):
+        with provider.open_owned_object(ref):
+            replacement = path.with_name("replacement")
+            replacement.write_bytes(data)
+            os.replace(replacement, path)
+
+
 @pytest.mark.parametrize(
     "explicit_root",
     [

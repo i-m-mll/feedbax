@@ -17,7 +17,8 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
 from feedbax.contracts.refusal import JobMissing, Refused
-from feedbax.jobs import JobConflict, JobService, stream_events
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -196,7 +197,7 @@ _Events.append = append
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {row.job_id: row.placement for row in jobs.activity_snapshot(project=plan.project_id).rows}[evaluation] == "live"
+    assert {row.job_id: row for row in jobs.activity_snapshot().rows}[evaluation].placement == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)
@@ -268,22 +269,13 @@ _Events.append = append
     ]
     assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
-    from feedbax.contracts.receipt_validity import ResultReplay
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
-    from feedbax.host.evaluate_worker import check_evaluate
 
     assert not [path.name for path in (store.root / "refs" / "execution" / "staged").glob(f"*{evaluation}*")]
     for raw in accepted_points:
         accepted = BoundLiveEvaluationPoint.model_validate(raw)
         assert isinstance(accepted.result, ScoredEvaluationPoint)
         assert read_live_evaluation_evidence(store, accepted).attempt == evaluation
-
-    checked = check_evaluate(ResultReplay(
-        store_root=plan.store_path,
-        request_id=rows["baseline"].request_id, receipt=first.ref, checks=("code", "environment"),
-    ))
-    assert checked.code is not None and checked.code.outcome == "equal"
-    assert checked.environment is not None and checked.environment.outcome == "unavailable"
 
 
 def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypatch):

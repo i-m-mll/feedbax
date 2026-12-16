@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectWindow, ProjectWindowPalette } from './ProjectWindow';
+import { ProjectWindow, ProjectWindowPage } from './ProjectWindow';
 import { defaultProjectWindowState } from './projectWindowState';
 import { bindStudioCommand, type StudioCommand } from './studioCommands';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 type Snapshot = NonNullable<Parameters<NonNullable<Window['__FEEDBAX_STUDIO_MENU__']>['publish']>[0]>;
 
@@ -13,7 +14,7 @@ function studio(
     bindStudioCommand('run', run), bindStudioCommand('stop', () => {}, { enabled: false }),
   ],
 ) {
-  return <ProjectWindowPalette><ProjectWindow state={defaultProjectWindowState} onStateChange={() => {}}
+  return <ProjectWindowPage><ProjectWindow state={defaultProjectWindowState} onStateChange={() => {}}
     projectName={projectName} views={{ available: withScene ? ['runs', 'scene'] : ['runs'], absent: {} }}
     renderView={() => ({ body: <input aria-label="Training field" /> })}
     map={<button>Map item</button>} mapDrawer={null} compactMap={<button>Compact item</button>}
@@ -21,11 +22,11 @@ function studio(
     commands={[
       ...commands,
       ...(rename ? [bindStudioCommand('rename', rename)] : []),
-    ]} /></ProjectWindowPalette>;
+    ]} /></ProjectWindowPage>;
 }
 
 function setup() {
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
 }
 
@@ -168,4 +169,29 @@ it('routes File Rename to the focused project', async () => {
   await waitFor(() => expect(item(bridge.latest(), 'rename')?.enabled).toBe(false));
   bridge.select('rename', bridge.latest()!.scope);
   expect(rename).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { host: 'desktop', keys: { openProject: true, closeProject: true } },
+  { host: 'browser', keys: { openProject: false, closeProject: false } },
+] as const)('lists Open Project and Close Project in the $host palette, keyed only where the File menu owns the keys', async ({ host, keys }) => {
+  setup();
+  HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  HTMLDialogElement.prototype.close = function close() { this.open = false; };
+  const windowAction = vi.fn(async () => {});
+  if (host === 'desktop') vi.stubGlobal('__FEEDBAX_STUDIO_MENU__', { publish: async () => {}, windowAction });
+  render(studio(vi.fn()));
+  expect(fireEvent.keyDown(document.body, { key: 'o', code: 'KeyO', metaKey: true })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: 'w', code: 'KeyW', metaKey: true })).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: studioName('commandPalette') }));
+  const option = (id: string) => document.querySelector(`[cmdk-item][data-value="${id}"]`);
+  for (const [id, keyed] of Object.entries(keys)) {
+    expect(option(id)?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(!!option(id)?.querySelector('kbd')).toBe(keyed);
+  }
+  if (host === 'desktop') {
+    act(() => { fireEvent.click(option('closeProject')!); });
+    await waitFor(() => expect(windowAction).toHaveBeenCalledWith({ kind: 'closeProject' }));
+  }
+  expect(windowAction).not.toHaveBeenCalledWith({ kind: 'openProject' });
 });

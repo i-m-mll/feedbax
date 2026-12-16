@@ -30,13 +30,6 @@ from .geometry import (
     PointMassRadialGeometry,
 )
 
-# Musculoskeletal models
-from .musculoskeletal import (
-    MusculoskeletalState,
-    RigidTendonMusculoskeletalArm,
-    CompliantTendonMusculoskeletalArm,
-)
-
 # Analytical musculoskeletal plant (pure JAX, no MuJoCo)
 from .analytical_plant import AnalyticalMusculoskeletalPlant, AnalyticalMuscleState
 

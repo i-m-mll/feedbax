@@ -561,6 +561,10 @@ class TaskDocument(ValueRecord):
         """Use stable Task variable, epoch, and signal keys in scientific requests."""
         if all(member.name == member.id for group in (self.variables, self.epochs, self.signals) for member in group):
             return self
+        return self._named_by_key()
+
+    @derived_once
+    def _named_by_key(self) -> "TaskDocument":
         return self.model_copy(update={
             field: tuple(member if member.name == member.id else member.model_copy(update={"name": member.id})
                          for member in group)

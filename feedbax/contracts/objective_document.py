@@ -66,7 +66,7 @@ class StoredObjectiveTerm(_TermFields[StoredExpression, StoredWindow], StoredFam
             "window": lambda window: window.lower() if window is not None else None,
         }, id=key, name=self.label, family=family, weight=lower_expression(self.weight))
         if "weight" not in self.model_fields_set:
-            term.model_fields_set.discard("weight")
+            return ObjectiveTerm.model_construct(_fields_set=term.model_fields_set - {"weight"}, **term.__dict__)
         return term
 
     @classmethod

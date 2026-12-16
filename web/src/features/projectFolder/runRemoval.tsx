@@ -1,28 +1,18 @@
-import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import type {
   StudioProjectFilePatch, StudioProjectWindowMapRow, StudioSavedTrainKey, StudioSavedTrainRuns, AttemptProvenance,
 } from '@/generated/studioContracts';
+import { defaultLongRunThreshold } from '@/generated/studioContracts';
 import { reviewRemovedRuns } from '@/api/studioAuthoring';
-import { readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
+import { durationSetting, readSettings } from '@/appearance/appSettings';
 import { studioFormat } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { StudioName } from '@/help/StudioName';
 
-const defaultThreshold = 30;
-
-/** Seconds a removed run's result must have taken for its removal to be confirmed. Train results always are. */
-export function removalThreshold(view: Window = window) {
-  const seconds = readSettings(view).removalThreshold;
-  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? seconds : defaultThreshold;
-}
-
-export function setRemovalThreshold(seconds: number, view: Window = window) {
-  void writeSetting(view, 'removalThreshold', seconds);
-}
-
-export function useRemovalThreshold() {
-  return useSyncExternalStore((notify) => subscribeSettings(window, notify), () => removalThreshold());
+/** The Long Run Threshold: a run that took at least this many seconds is long, as the backend judges it. A Train always is. */
+export function longRunThreshold(view: Window = window) {
+  return durationSetting(readSettings(view).longRunThreshold, defaultLongRunThreshold);
 }
 
 /** Selects the window-map rows a command removes. */
@@ -76,7 +66,7 @@ export const RunRemovalContext = createContext<ConfirmRunRemoval | null>(null);
 
 /**
  * The one confirmation for commands that remove runs: it asks only when a removed run holds a Train result or a
- * result that took at least the removal threshold, by the plan `read` gives of the latest revision. Results stay in the
+ * result that took at least the Long Run Threshold, by the plan `read` gives of the latest revision. Results stay in the
  * Store; Undo restores the runs. The window draws `dialog` and passes `confirm` to its commands, through
  * `RunRemovalContext` or directly.
  */
@@ -84,7 +74,7 @@ export function useRunRemovalDialog(read: () => Promise<StudioSavedTrainRuns>) {
   const [asking, setAsking] = useState<{ count: number; training: boolean; answer(remove: boolean): void }>();
   const confirm = useCallback<ConfirmRunRemoval>(async (removal) => {
     if (!removal) return true;
-    const threshold = removalThreshold();
+    const threshold = longRunThreshold();
     const plan = await read();
     if (!removalCost(plan, () => true, threshold).costly) return true;
     const removes = typeof removal === 'function' ? removal : await removal.review();

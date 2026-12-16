@@ -13,14 +13,16 @@ from its last renewal, and does not expire while a job of its request is live.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+import json
 import os
 from pathlib import Path
 import sqlite3
 import time
 
 from feedbax._atomic import sync_directory
-from feedbax.host.bindings import LIVE, may_run, reads
+from feedbax.host.bindings import LIVE, readers
+from feedbax.host.records import HeldRequests, HeldTotals
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_DIRECTORY = "held"
@@ -32,41 +34,43 @@ HOLD_SECONDS = 600.0
 RELEASED = "released"
 """The kind of the event the Host appends on the producing job when it deletes a held output; its data is empty."""
 
-# A job that may still run and reads the held output of `held` needs it.
+# A job that may still run and reads the held output of `held` needs it; `job_reads` holds only such jobs.
 _READ = f"""EXISTS (
-    SELECT 1 FROM jobs reader
-    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND {reads('reader', 'held.request')}
+    SELECT 1 FROM {readers('held.request')}
+    WHERE reader.store_id = held.store_id
 )"""
 # Of those, a reader that ended without success, which Dismiss would let go.
 _READ_FAILED = f"""EXISTS (
-    SELECT 1 FROM jobs reader
-    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND reader.state NOT IN {LIVE}
-    AND {reads('reader', 'held.request')}
+    SELECT 1 FROM {readers('held.request')}
+    WHERE reader.store_id = held.store_id AND reader.state NOT IN {LIVE}
 )"""
 _VIEWED = "EXISTS (SELECT 1 FROM viewer_holds hold WHERE hold.store_id = held.store_id AND hold.request = held.request)"
 _NEEDED = f"({_READ} OR {_VIEWED})"
 
 
-def held_state(db: sqlite3.Connection, store_id: str) -> dict:
-    """What the Host holds, as a plan read and an admission see it: the size of the outputs it holds for the Store
-    `store_id`, by producer request; the bytes of every held object; and of those, the bytes of the objects a run that
-    ended without success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
-    requests: dict[str, int] = {}
-    sizes: dict[str, int] = {}
-    failed: set[str] = set()
-    for held_store, request, digest, size, read_failed in db.execute(
-        f"SELECT store_id, request, sha256, size, {_READ_FAILED} FROM held_outputs held"
+def held_requests(db: sqlite3.Connection, store_id: str, requests: Iterable[str]) -> HeldRequests:
+    """The outputs the Host holds for the Store `store_id` of each of `requests` that has one, each one's size by its
+    digest. A request's entry changes only with an event of that request: the terminal event of the job that installs
+    its output, and the `RELEASED` event of the release that deletes it."""
+    held: HeldRequests = {}
+    for request, digest, size in db.execute(
+        """SELECT held.request, held.sha256, held.size FROM json_each(?) asked
+           CROSS JOIN held_outputs held ON held.store_id=? AND held.request=asked.value""",
+        (json.dumps(sorted(requests)), store_id),
     ):
-        if held_store == store_id:
-            requests[request] = requests.get(request, 0) + size
-        sizes[digest] = size
-        if read_failed:
-            failed.add(digest)
-    return {
-        "requests": requests, "bytes": sum(sizes.values()),
-        "failed_bytes": sum(size for digest, size in sizes.items() if digest in failed),
-    }
+        held.setdefault(request, {})[digest] = size
+    return held
 
+
+def held_totals(db: sqlite3.Connection) -> HeldTotals:
+    """The bytes of every object the Host holds, and of those, the bytes of the objects a run that ended without
+    success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
+    total, failed = db.execute(
+        f"""SELECT coalesce(sum(size), 0), coalesce(sum(size) FILTER (WHERE read_failed), 0) FROM (
+                SELECT max(size) AS size, max({_READ_FAILED}) AS read_failed FROM held_outputs held GROUP BY sha256
+            )"""
+    ).fetchone()
+    return {"bytes": total, "failed_bytes": failed}
 
 
 class HeldOutputs:
@@ -176,24 +180,43 @@ class HeldOutputs:
         included; return the (Store id, request, role, name) of each output deleted."""
         with self.db:
             self._expire()
-            released = self.db.execute(
+            released = self._delete(self.db.execute(
                 f"SELECT store_id, request, role, name, sha256, job FROM held_outputs held WHERE NOT {_NEEDED}"
-            ).fetchall()
-            now = self.clock()
-            self.db.executemany(
-                "INSERT INTO events(job, project, kind, data, time) SELECT id, project, ?, '{}', ? FROM jobs WHERE id=?",
-                [(RELEASED, now, job) for job in dict.fromkeys(row[5] for row in released)],
-            )
-            self.db.executemany(
-                "DELETE FROM held_outputs WHERE store_id=? AND request=? AND role=? AND name=?",
-                [row[:4] for row in released],
-            )
-        for digest in {row[4] for row in released} | self.replaced:
-            if self.db.execute("SELECT 1 FROM held_outputs WHERE sha256=?", (digest,)).fetchone() is None:
-                self._path(digest).unlink(missing_ok=True)
+            ).fetchall())
+        self._unlink({row[4] for row in released} | self.replaced)
         self.replaced.clear()
         self.changed = False
         return [tuple(row[:4]) for row in released]
+
+    def drop_gone(self, store_id: str, request: str, outputs: Iterable[str]) -> None:
+        """Delete the record of each of `outputs` (``role/name``) of `request` whose object is gone from held custody,
+        so that a reader that finds the output not kept demands it again. Run inside the caller's transaction."""
+        rows = self.db.execute(
+            "SELECT store_id, request, role, name, sha256, job FROM held_outputs WHERE store_id=? AND request=?",
+            (store_id, request),
+        ).fetchall()
+        wanted = set(outputs)
+        gone = [row for row in rows if f"{row[2]}/{row[3]}" in wanted and not self._path(row[4]).exists()]
+        self._delete(gone)
+        self.changed = True
+
+    def _delete(self, rows: list[tuple]) -> list[tuple]:
+        """Delete the records `rows` (Store id, request, role, name, digest, job), each producing job recording a
+        `RELEASED` event."""
+        now = self.clock()
+        self.db.executemany(
+            "INSERT INTO events(job, project, kind, data, time) SELECT id, project, ?, '{}', ? FROM jobs WHERE id=?",
+            [(RELEASED, now, job) for job in dict.fromkeys(row[5] for row in rows)],
+        )
+        self.db.executemany(
+            "DELETE FROM held_outputs WHERE store_id=? AND request=? AND role=? AND name=?", [row[:4] for row in rows],
+        )
+        return rows
+
+    def _unlink(self, digests: set[str]) -> None:
+        for digest in digests:
+            if self.db.execute("SELECT 1 FROM held_outputs WHERE sha256=?", (digest,)).fetchone() is None:
+                self._path(digest).unlink(missing_ok=True)
 
     def reconcile(self) -> None:
         """Make the held objects equal to the records: delete each file no record names, and each record whose file

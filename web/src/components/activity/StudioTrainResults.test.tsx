@@ -14,6 +14,7 @@ vi.mock('@/hooks/useStudioJobs', () => ({
   useStudioJobActions: () => ({ refresh: vi.fn() }),
   useStudioJobConnection: () => 'connected',
   useTrainMetricHistories: () => ({ retained: new Map(), error: undefined, retry: vi.fn() }),
+  useMachinesShown: () => {},
   useStudioRunEvents: () => ({
     events: [{ kind: 'progress', request_id: 'train:source', job_id: 'train', data: { completed: 0, metrics: {} } }],
     error: null, isPending: false, retry: vi.fn(),

@@ -63,7 +63,7 @@ def _publish(store: ImmutableArtifactBlobProvider, title: str, attempt: str, pro
 
 def _read(store: ImmutableArtifactBlobProvider, title: str, producer: PublishedSuccess, attempt: str) -> PublishedSuccess:
     reference = ProductRef(request_id=producer.receipt.request.id, role="output")
-    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(key="data", reference=reference),)}))
+    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(reference=reference),)}))
     summary = document_product(store, "summary", json.dumps({"kind": title}).encode())
     return SuccessView(store).publish(request, attempt=attempt, products={"report": (summary,)})
 
@@ -153,7 +153,7 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
     store = fixture.store
     title = "bound-before-keep"
     reference = ProductRef(request_id=fixture.producer.receipt.request.id, role="output")
-    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(key="data", reference=reference),)}))
+    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(reference=reference),)}))
     _, bound = SuccessView(store).bind(request)
 
     kept = _keep(fixture)
@@ -485,7 +485,8 @@ def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp
 def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_path, state):
     """Caught: a reader that has not started yet, is ending, or ended without success and may run again not counted
     as reading, so that the release removes the output it will read; or a finished reader still counted."""
-    from feedbax.host.bindings import bindings
+    from feedbax.host.bindings import bindings, record_reads
+    from feedbax.host.protocol import LIGHT_ENTRYPOINT
     from feedbax.host.store import Store
 
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
@@ -497,7 +498,7 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
     host = Store(tmp_path / "host.sqlite")
 
     def job(job_id, request, state, *, retained=None, outcome=None):
-        launch = {"payload": {"request": own, "retained": retained or {}}}
+        launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"request": own, "retained": retained or {}}}
         return (job_id, "p", request, json.dumps(launch), "light", json.dumps({"label": f"Gain · {job_id}"}), state,
                 store.read_store_id(), None if outcome is None else json.dumps(outcome))
 
@@ -516,6 +517,9 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
             "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
             [("reading", "producer-01"), ("done", "idle-01")],
         )
+        for reader in ("reading", "pinning"):
+            row = host.get(reader)
+            record_reads(host.db, reader, row["request"], json.loads(row["launch"]))
     planned = plan_release(
         store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released(None, _OUTPUT))),
         bindings=bindings(host.db, store.read_store_id()),
@@ -864,7 +868,7 @@ def test_a_retired_result_leaves_the_content_input_and_evidence_another_result_s
     def publish(title: str, attempt: str) -> PublishedSuccess:
         reference = ContentRef(sha256=shared.sha256, size=shared.size_bytes)
         request = store_request(store, encode_request(
-            report_request(title), {"data": (InputMember(key="data", reference=reference),)},
+            report_request(title), {"data": (InputMember(reference=reference),)},
         ))
         _, bindings = SuccessView(store).bind(request)
         staged = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=AttemptProvenance(

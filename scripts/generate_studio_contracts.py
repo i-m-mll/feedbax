@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterable
+from datetime import timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, TypeAliasType, get_args
@@ -60,9 +61,9 @@ from feedbax.contracts.time_units import TimeValue
 from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
-from feedbax.desktop.preferences import register_preferences
+from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
 from feedbax.studio.library import first_train_task
-from feedbax.web.api import folders
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from feedbax.web.app import create_app
 from scripts.studio_json_schema import emit_contracts
 
@@ -235,7 +236,6 @@ def _refusal_texts() -> str:
 def served_app() -> FastAPI:
     """The routes the desktop backend serves, without starting it."""
     app = create_app(projects_dir=Path())
-    app.include_router(folders.router)
     register_preferences(app, Path())
     register_last_seen(app, Path())
     return app
@@ -358,6 +358,8 @@ def generate() -> str:
         f"{_refusal_texts()}\n"
         f"{_step_kinds()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
+        f"export const defaultLongRunThreshold = {LONG_RUN_THRESHOLD.total_seconds():g};\n"
+        f"export const defaultPlanAfterUpdate = {PLAN_AFTER_UPDATE / timedelta(days=1):g};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"

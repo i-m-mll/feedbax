@@ -19,6 +19,7 @@ from feedbax.contracts.project_io import load_text_project
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.store_format import STORE_FORMAT
 from tests.support.hang import HANG_SECONDS
 
 
@@ -37,16 +38,17 @@ def test_authored_store_retains_identity_refs_and_the_same_object_after_move(tmp
     monkeypatch.chdir(tmp_path)
 
     store = ImmutableArtifactBlobProvider(load_text_project(root).store_path)
-    identity = store.store_id
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 3, "id": identity}
+    identity = store.ensure_stored_id()
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": STORE_FORMAT, "id": identity}
     assert store.compare_and_swap_ref(
         "fixtures/dataset", expected=None, replacement=binding.model_dump(mode="json")
     )
     relocated = root.rename(tmp_path / "relocated")
 
     reopened = ImmutableArtifactBlobProvider(load_text_project(relocated).store_path)
-    assert reopened.store_id == identity
-    assert ImmutableArtifactBlobProvider(tmp_path / "other").store_id != identity
+    assert reopened.read_stored_id() == identity
+    assert reopened.store_id != store.store_id
+    assert ImmutableArtifactBlobProvider(tmp_path / "other").read_stored_id() != identity
     assert reopened.root == relocated.resolve() / "local/store"
     restored = DatasetProductRef.model_validate(reopened.read_ref("fixtures/dataset"))
     assert restored == binding

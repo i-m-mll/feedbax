@@ -50,6 +50,7 @@ from seal import (
     PACKAGES,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
+    SERVICE_PROTOCOL,
     RUNTIME_BUNDLE,
     RUNTIME_IDENTIFIER,
     RUNPOD_ENVIRONMENT,
@@ -302,11 +303,19 @@ def _exported_wheels(stage: Path) -> dict[str, dict]:
 
 
 def stage_numerical_wheels(cache: Path) -> Path:
-    """Download the locked MJX CPU wheels once per `uv.lock` and return their manifest."""
+    """Download the locked MJX CPU wheels once per `uv.lock` and return their manifest. Wheels staged for other locks
+    are removed."""
     lock_sha256 = sha256(ROOT / "uv.lock")
     directory = cache / lock_sha256
-    if (directory / "manifest.json").is_file():
-        return directory / "manifest.json"
+    if not (directory / "manifest.json").is_file():
+        _stage_wheels(cache, directory, lock_sha256)
+    for other in cache.iterdir():
+        if other != directory and not other.name.startswith("."):
+            discard(other)
+    return directory / "manifest.json"
+
+
+def _stage_wheels(cache: Path, directory: Path, lock_sha256: str) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=cache))
     try:
@@ -329,7 +338,6 @@ def stage_numerical_wheels(cache: Path) -> Path:
     finally:
         if stage.exists():
             shutil.rmtree(stage)
-    return directory / "manifest.json"
 
 
 def _unpack_python(destination: Path) -> None:
@@ -732,6 +740,8 @@ def _write_background_activity(contents: Path, identifier: str, version: str, bu
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
         "ExitTimeOut": 45,
+        # Without it launchd throttles the job's processor and disk use, and every process it starts inherits that.
+        "ProcessType": "Interactive",
     }))
     return relative
 
@@ -851,7 +861,7 @@ def package(
             build.numerical = _numerical_wheels(toolchain.numerical_manifest, after.wheels)
         native_build = build.native_build if "launcher" not in kept else base.manifest["native_build"]
         manifest = {
-            "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identity.bundle_id,
+            "schema": RELEASE_SCHEMA, "service_protocol": SERVICE_PROTOCOL, "bundle_id": identity.bundle_id,
             "version": identity.version, "build_number": identity.build_number,
             "source_commit": build.target.revision,
             "platform": {"architecture": "arm64", "minimum_macos": MINIMUM_MACOS},

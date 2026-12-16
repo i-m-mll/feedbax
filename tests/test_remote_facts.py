@@ -5,24 +5,11 @@ from uuid import uuid4
 import pytest
 
 from feedbax.contracts.store_closure import StoreClosureRef
-from feedbax.contracts.execution_target import ExecutionTargets
-from feedbax.contracts.jobs import JobStatus, RemoteHeldAttempt, RemoteRunsState
+from feedbax.contracts.jobs import JobStatus
+from feedbax.orchestration.session import HeldAttempt
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.web.services.remote_runs import remote_facts
-
-REQUEST = "train:" + "a" * 64
-
-
-def _interrupted(attempt: str) -> dict:
-    """An attempt as a machine last reported it: interrupted after it published checkpoints up to update 1150."""
-    return {
-        "id": attempt, "project": "project", "store_id": None, "request": REQUEST, "slot": "gpu", "state": "interrupted",
-        "stop_mode": None, "delivery": 1, "worker_pid": None, "submitted_at_ms": 1, "ended_at_ms": 2,
-        "data": {"run_key": "train", "stage_id": "train", "scenario_id": "default", "label": "Train", "coordinates": {}}, "progress": {"fraction": 0.5, "completed": 1150, "total": 2300},
-        "outcome": None, "checkpoint": {"completed_updates": 1150}, "phase": None, "train_entry": None,
-        "train_entry_error": None, "continues": None, "continued": False, "edges": [],
-    }
-
+from tests.support.held import interrupted
 
 @pytest.mark.parametrize("store_kept", ["no entry", "no Store", "an unreadable entry"])
 def test_an_attempt_whose_store_holds_no_checkpoint_reads_with_none(tmp_path, store_kept):
@@ -34,13 +21,9 @@ def test_an_attempt_whose_store_holds_no_checkpoint_reads_with_none(tmp_path, st
     if store_kept == "an unreadable entry":
         closure = StoreClosureRef(roots=(provider.store_object(b"not an entry"),)).model_dump(mode="json")
         assert provider.compare_and_swap_ref("jobs/lost", expected=None, replacement=closure)
-    state = RemoteRunsState(
-        version=1, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
-        machines=[], queued=[], openings=[], cursors=[],
-        held=[RemoteHeldAttempt(session_id=uuid4(), store=str(store), attempt=_interrupted("lost"))],
-    )
+    held = HeldAttempt(uuid4(), store, interrupted("lost"))
 
-    (facts,) = remote_facts(state)[("project", str(store))].values()
+    (facts,) = remote_facts(None, (held,))[("project", str(store))].values()
 
     (attempt,) = facts.attempts
     if store_kept == "an unreadable entry":

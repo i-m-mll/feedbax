@@ -301,10 +301,31 @@ fn build_menu(
     Ok(menu)
 }
 
+/// A shown name from Studio's vocabulary, which the web interface reads too.
+fn studio_name(id: &str) -> &'static str {
+    static NAMES: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            #[derive(Deserialize)]
+            struct Vocabulary {
+                name: HashMap<String, String>,
+            }
+            serde_json::from_str::<Vocabulary>(include_str!(
+                "../../../web/src/components/activity/vocabulary.json"
+            ))
+            .expect("Studio vocabulary")
+            .name
+        })
+        .get(id)
+        .unwrap_or_else(|| panic!("Studio vocabulary has no name {id}"))
+}
+
 pub fn install(app: &AppHandle, service: Submenu<tauri::Wry>) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, OPEN_PROJECT_ID, "Open…", true, Some("CmdOrCtrl+O"))?;
-    let new = MenuItem::with_id(app, NEW_PROJECT_ID, "New", true, Some("CmdOrCtrl+N"))?;
-    let close = MenuItem::with_id(app, CLOSE_PROJECT_ID, "Close", false, Some("CmdOrCtrl+W"))?;
+    let item =
+        |id, name, enabled, key| MenuItem::with_id(app, id, studio_name(name), enabled, Some(key));
+    let open = item(OPEN_PROJECT_ID, "openProject", true, "CmdOrCtrl+O")?;
+    let new = item(NEW_PROJECT_ID, "newProject", true, "CmdOrCtrl+N")?;
+    let close = item(CLOSE_PROJECT_ID, "closeProject", false, "CmdOrCtrl+W")?;
     let recent = Submenu::new(app, "Open Recent", false)?;
     let file = Submenu::with_items(app, "File", true, &[&new, &open, &recent, &close])?;
     app.set_menu(build_menu(app, &service, &file, None, 0)?)?;
@@ -532,8 +553,10 @@ pub fn publish_studio_menu(
 pub enum WindowAction {
     Drag {},
     Zoom {},
-    Title { title: String },
+    RepresentedDocument {},
     InterfaceNotes { outcome: MountOutcome },
+    OpenProject {},
+    CloseProject {},
 }
 
 #[tauri::command]
@@ -569,15 +592,14 @@ fn apply_window_action(window: &WebviewWindow, action: WindowAction) -> Result<(
     }
     let run = || -> tauri::Result<()> {
         match action {
-            WindowAction::Title { title } if valid_project_title(&title) => {
-                crate::project_document::ProjectDocuments::refresh(window);
-            }
-            WindowAction::Title { .. } => {
-                return Err(std::io::Error::other("Invalid Studio project title").into());
+            WindowAction::RepresentedDocument {} => {
+                crate::project_document::ProjectDocuments::moved(window)
             }
             WindowAction::InterfaceNotes { outcome } => {
                 crate::interface_notes::reported(window.app_handle(), &outcome)
             }
+            WindowAction::OpenProject {} => crate::open_start(window.app_handle()),
+            WindowAction::CloseProject {} => window.close()?,
             action if window.is_focused()? && !window.is_fullscreen()? => match action {
                 WindowAction::Drag {} => window.start_dragging()?,
                 WindowAction::Zoom {} if window.is_resizable()? => {
@@ -594,14 +616,6 @@ fn apply_window_action(window: &WebviewWindow, action: WindowAction) -> Result<(
         Ok(())
     };
     run().map_err(|error| error.to_string())
-}
-
-fn valid_project_title(title: &str) -> bool {
-    let mut bytes = title.bytes();
-    bytes
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 pub fn dispatch(app: &AppHandle, menu_id: &str) -> tauri::Result<()> {
@@ -747,15 +761,28 @@ mod tests {
     }
 
     #[test]
+    fn file_menu_titles_are_in_the_vocabulary() {
+        for name in ["newProject", "openProject", "closeProject"] {
+            assert!(!studio_name(name).is_empty());
+        }
+    }
+
+    #[test]
     fn window_action_cannot_name_another_target() {
-        for kind in ["drag", "zoom"] {
+        for kind in [
+            "drag",
+            "zoom",
+            "openProject",
+            "closeProject",
+            "representedDocument",
+        ] {
             assert!(
                 serde_json::from_value::<WindowAction>(serde_json::json!({"kind": kind})).is_ok()
             );
         }
         for action in [
             serde_json::json!({"kind":"drag","label":"another-window"}),
-            serde_json::json!({"kind":"title","title":"project","path":"/another/project"}),
+            serde_json::json!({"kind":"representedDocument","path":"/another/project"}),
             serde_json::json!({"kind":"close"}),
         ] {
             assert!(
@@ -763,9 +790,6 @@ mod tests {
                 "{action}"
             );
         }
-        assert!(valid_project_title("untitled-0123"));
-        assert!(!valid_project_title("invalid\nTitle"));
-        assert!(!valid_project_title("-title"));
     }
 
     #[test]

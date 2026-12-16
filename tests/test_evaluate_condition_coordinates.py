@@ -19,13 +19,11 @@ from feedbax.contracts.figure_document import FigureBindingError, StoredFigureDo
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
-from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.execution.trial_execution import TrialExecution
-from feedbax.host.light_jobs import dataset_member
-from feedbax.host.light_worker import replay_light
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -275,7 +273,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         report_row, = [row for row in window(after.revision)["rows"] if row["key"]["step"] == "report"]
         assert report_row["status"] == "stale"
         assert report_row["light"]["changed"]["place"] == {"part": "input", "role": "peaks"}
-        regenerated = submit(after.revision, "rename-trial-coordinate-report", ("report",))
+        submit(after.revision, "rename-trial-coordinate-report", ("report",))
         report_row, = [row for row in window(after.revision)["rows"] if row["key"]["step"] == "report"]
         report_url = report_row["light"]["result"]["products"]["report"]
         html = client.get(report_url)
@@ -284,14 +282,6 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         exported = expect(client.get(f"{report_url.removesuffix('report.html')}{asset}"))
         assert {trace["name"] for trace in exported["data"]} == {"Port", "Rightward"}
 
-        current_request = after.plan.row(report).request_id
-        published = SuccessView(store).read_attempt(regenerated[current_request])
-        checked = replay_light(ResultReplay(
-            store_root=store.root,
-            request_id=current_request, receipt=published.ref,
-            checks=("environment",),
-        ), "trial-coordinate-report-quick-replay")
-        assert checked.environment.outcome == "equal", checked
 
 
 def _runtime_bindings(plan, run, store):

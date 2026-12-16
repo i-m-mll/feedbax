@@ -7,31 +7,38 @@ shows, not the Host's other jobs or the submissions it accepted before.
 """
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
+from threading import Semaphore
 
 import pytest
 
-from feedbax.feeds import Cursor
+from feedbax.feeds import Cursor, Journal
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, ladder
-from feedbax.jobs import JobService, host_cursor, take_custody
+from feedbax.host.store import Store
+from feedbax.host_evidence import KeptHostEvidence
+from feedbax.jobs import JobService, resumed_run, take_custody
+from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
-from feedbax.persistence.train_job import read_train_job_entry
+from feedbax.persistence.receipt_summaries import _studio
+from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
+from feedbax.web.services.job_activity import JobActivity
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.open_requests import PRODUCER, PROJECT, Cost, CountedHost, open_requests, values
 from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 from tests.support.exact_operation_checkpoint import PROBE
@@ -44,8 +51,9 @@ SHORT, LONG = 4, 8
 
 @pytest.fixture
 def collected(tmp_path, monkeypatch):
-    """Two Trains of SHORT and LONG updates run on another Host and collected here, and one Analyze of each that
-    reads its update 2, run here. Yields this Host, the project, its Store and each Analyze's request."""
+    """Two Trains of SHORT and LONG updates run on another Host and collected here, the long one in two attempts (Run
+    Until SHORT, then Resume), and one Analyze of each that reads its update 2, run here. Yields this Host, the
+    project, its Store, each Analyze's request and each Train's newest attempt."""
     install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
     registries = application_registries()
     folders = ProjectFolder(tmp_path / "projects", registries)
@@ -77,23 +85,27 @@ def collected(tmp_path, monkeypatch):
         assert not review.plan.diagnostics, [(d.path, d.detail) for d in review.plan.diagnostics]
         return review, {row.key.step: row.key for row in review.plan.rows}
 
-    def settled(client, job):
+    def settled(client, job, state="succeeded"):
         def read():
             (found,) = client.jobs(job_id=job, include_launch=True)
             return found if found["outcome"] is not None else None
 
         row = wait_until(read)
-        assert row["state"] == "succeeded", row["outcome"]
+        assert row["state"] == state, row["outcome"]
         return row
 
     with inline_host_at(tmp_path / "venue") as venue:
         review, keys = save(tmp_path / "venue-results")
-        items = JobService(venue, registries).admit_plan(
-            folders, review, run_keys=(keys["short"], keys["long"]), token=token("venue"),
+        service = JobService(venue, registries)
+        (short,) = service.admit_plan(folders, review, run_keys=(keys["short"],), token=token("venue")).items
+        (first,) = service.admit_plan(
+            folders, review, run_keys=(keys["long"],), token=token("venue-until"), until=SHORT,
         ).items
-        trained = {
-            json.loads(item.run_key.split("/")[0])[1]: settled(venue, item.job_id) for item in items
-        }
+        stopped = settled(venue, first.job_id, "stopped")
+        resumed = service.resume(
+            resumed_run(review, keys["long"]), stopped["id"], token("venue-resume"), guards=(),
+        )
+        trained = {"short": settled(venue, short.job_id), "long": settled(venue, resumed.job_id)}
     with inline_host_at(tmp_path / "here") as here:
         local, keys = save(tmp_path / "results")
         jobs = JobService(here, registries)
@@ -150,6 +162,13 @@ def test_a_snapshot_hashes_the_checkpoints_it_selects_and_a_repeated_one_hashes_
             assert _snapshot(host, local, read)["checkpoint_differences"] == {}
         assert not hashed, f"a repeated read of {name} hashed {sum(hashed.values())} objects"
     assert first["read-short"] == first["read-long"], first
+    _studio.cache_clear()
+    for name, read in reads.items():
+        forget_read_objects(monkeypatch)
+        _snapshot(host, local, read)
+        with _hashed(monkeypatch) as hashed:
+            assert _snapshot(host, local, read)["checkpoint_differences"] == {}
+        assert not hashed, f"a read of {name} after its rebuild hashed {sum(hashed.values())} objects"
 
 
 def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, monkeypatch):
@@ -159,8 +178,8 @@ def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, mon
     assert _snapshot(host, local, read)["checkpoint_differences"] == {}
     store = ImmutableArtifactBlobProvider(local.store_path)
     (checkpoint,) = (
-        checkpoint for checkpoint in read_train_job_entry(store, trains["long"]).checkpoints
-        if checkpoint.pointer.completed_updates == 2
+        job.recovery for job in publications(store, read_train_job(store, trains["long"]).ref)
+        if job.recovery.pointer.completed_updates == 2
     )
     manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
     (arrays,) = (file.object for file in store.get_tree(manifest.model.tree).files
@@ -183,6 +202,14 @@ def _studio_record(project: str, store: str, runs: dict) -> dict:
     }
 
 
+def _row_data(address: str, store: str) -> dict:
+    """What a Studio job at ``address`` of ``store`` states."""
+    return {
+        "run_key": address, "manifest_root": store, "label": address, "stage_id": "train", "scenario_id": "default",
+        "coordinates": {},
+    }
+
+
 def _admit_rows(
     host: HostClient, name: str, project: str, store: str, addresses: list[str], *, actor: bool = True,
     waiting_on: str | None = None,
@@ -195,11 +222,7 @@ def _admit_rows(
                 f"{name}-{address}", _FAILS, project=project, request=f"train:{name}-{address}",
                 edges=(Edge(waiting_on),) if waiting_on is not None else (),
             ),
-            data={
-                "run_key": address, "manifest_root": store, "label": address, "stage_id": "train",
-                "scenario_id": "default", "coordinates": {},
-                **({"actor": {"client": "cli", "label": "probe"}} if actor else {}),
-            },
+            data=_row_data(address, store) | ({"actor": {"client": "cli", "label": "probe"}} if actor else {}),
         )
         for address in addresses
     ]
@@ -211,14 +234,6 @@ def _admit_rows(
         for job in jobs:
             wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
     return jobs
-
-
-def _nodes(value) -> int:
-    if isinstance(value, dict):
-        return 1 + sum(_nodes(item) for item in value.values())
-    if isinstance(value, list):
-        return 1 + sum(_nodes(item) for item in value)
-    return 1
 
 
 def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) -> dict[str, int]:
@@ -247,7 +262,7 @@ def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) ->
 
         def counted(op, **request):
             reply = call(op, **request)
-            replies[op] += _nodes(reply)
+            replies[op] += values(reply)
             return reply
 
         host._call = counted
@@ -280,7 +295,7 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
         ladder.STEPS[0](database)
 
     def activity(host):
-        rows = JobService(host, new_application_registry_bundle()).activity_snapshot(project=project).rows
+        rows = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
         return {row.job_id: (row.earlier_definition, row.actor and row.actor.label) for row in rows}
 
     with inline_host_at(root) as host:
@@ -290,6 +305,151 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
             record=_studio_record(project, store, {address: {"request_id": a.request, "reused_job_id": a.id}}),
         )
         assert activity(host) == {a.id: (False, "probe"), b.id: (True, "probe")}
+
+
+def test_a_window_following_activity_holds_what_a_fresh_read_gives_after_each_submission(tmp_path):
+    """Caught: a submission changes which request is current at an address, by a new job, a reuse or a live job
+    attached there, and an open window keeps the earlier definition of the rows at that address."""
+    project, store = "probe", str(tmp_path / "results")
+    release = tmp_path / "release"
+    with inline_host_at(tmp_path / "host") as host:
+        (a,) = _admit_rows(host, "a", project, store, ["x"])
+        (b,) = _admit_rows(host, "b", project, store, ["x"])
+        gate = inline_job("gate", held_until_released(release), project=project)
+        host.admit(token("gate"), [AdmissionItem(gate.id, gate)], record={})
+        wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
+        (live,) = _admit_rows(host, "live", project, store, ["z"], waiting_on=gate.id)
+
+        def new(name: str, address: str):
+            return AdmissionItem(address, replace(
+                live, id=name, request=f"train:{name}", data=live.data | {"run_key": address, "label": name},
+            )), {"request_id": f"train:{name}"}
+
+        def reused(job):
+            return AdmissionItem("x", disposition="reused"), {"request_id": job.request, "reused_job_id": job.id}
+
+        attached = AdmissionItem("x", replace(live, id="other", data=live.data | {"run_key": "x"})), {"request_id": live.request}
+        service = JobService(host, new_application_registry_bundle())
+        activity = JobActivity(service, Journal("backend", 64))
+
+        def current() -> set[str]:
+            """The jobs at x that Activity shows as of the current definition."""
+            return {row.job_id for row in activity.snapshot().jobs if row.run_key == "x" and not row.earlier_definition}
+
+        try:
+            assert current() == {b.id}
+            for name, submitted, shown in (
+                ("new", [new("c", "x")], {"c"}),
+                ("new and reused", [new("d", "y"), reused(a)], {a.id}),
+                ("reused", [reused(b)], {b.id}),
+                ("new and attached", [new("e", "w"), attached], set()),
+                ("reused again", [reused(b)], {b.id}),
+                ("unchanged", [reused(b)], {b.id}),
+            ):
+                head = host.ping()["stream_id"], host.events(None)["cursor"]
+                host.admit(
+                    token(name), [item for item, _ in submitted],
+                    record=_studio_record(project, store, {item.run_key: run for item, run in submitted}),
+                )
+                activity.advance()
+                fresh = service.activity_snapshot().rows
+                assert {row.job_id: row for row in activity.snapshot().jobs} == {row.job_id: row for row in fresh}, name
+                assert current() == shown, name
+                if name == "unchanged":
+                    assert (host.ping()["stream_id"], host.events(None)["cursor"]) == head
+            assert not any(
+                event.kind == "redefined" for job in (a, b) for event in service.run_events(job.id)
+            )
+        finally:
+            activity.close()
+            release.touch()
+
+
+class _FollowedHost(CountedHost):
+    """A counted Host whose wait for an event ends when the test says the Host has one."""
+
+    def __init__(self, database: Path) -> None:
+        super().__init__(database)
+        self.closed = False
+        self.wrote = Semaphore(0)
+
+    def events(self, after, *, projects=(), limit: int = 256, wait: float = 0):
+        if not self.closed:
+            self.wrote.acquire()
+        return super().events(after, projects=projects, limit=limit, wait=wait)
+
+    def close(self) -> None:
+        self.closed = True
+        self.wrote.release()
+
+
+def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int = 10, history: int = 0) -> Cost:
+    """What a window's Activity reads after a submission that admits one job and reuses a result at ``named`` addresses,
+    each with an ended job of request a and one of request b, where ``changed`` of them get another current request; on a Host with
+    ``others`` open jobs of the same project and ``history`` ended ones, each with a submission of its own."""
+    opened = open_requests(directory, readers=others // 2, ended=history)
+
+    def submit(name: str, request: Callable[[int], str]) -> int:
+        """Reuse ``request`` of each address there and admit a job ``name``, and return how many events that writes."""
+        made = replace(
+            inline_job(name, "pass", project=PROJECT, request=f"train:{name}"), data=_row_data(name, opened.store),
+        )
+        store = Store(opened.database)
+        with closing(store.db):
+            before = store.head()
+            store.admit(
+                name, [item.to_payload() for item in (
+                    AdmissionItem(name, made), *(AdmissionItem(f"at-{n}", disposition="reused") for n in range(named)),
+                )],
+                _studio_record(PROJECT, opened.store, {name: {"request_id": made.request}} | {
+                    f"at-{n}": {"request_id": f"train:{request(n)}-{n}"} for n in range(named)
+                }),
+            )
+            return store.head() - before
+
+    store = Store(opened.database)
+    with closing(store.db), store.db:
+        store.db.executemany(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+               VALUES (?, ?, ?, '{}', 'compute', ?, 'failed', 1, 2, '{"outcome": "failed"}')""",
+            [
+                (f"{kind}-{n}", PROJECT, f"train:{kind}-{n}", json.dumps(_row_data(f"at-{n}", opened.store)))
+                for n in range(named) for kind in "ab"
+            ],
+        )
+    assert submit("first", lambda n: "b") == named + 1
+    assert submit("unchanged", lambda n: "b") == 1
+    host = _FollowedHost(opened.database)
+    activity = JobActivity(JobService(host, new_application_registry_bundle()), Journal("backend", 4096))  # type: ignore[arg-type]
+
+    def current() -> set[str]:
+        return {
+            row.job_id for row in activity.snapshot().jobs if row.run_key.startswith("at-") and not row.earlier_definition
+        }
+
+    try:
+        assert current() == {f"b-{n}" for n in range(named)}
+        host.counted()
+        assert submit("later", lambda n: "a" if n < changed else "b") == 2 * changed + 1
+        host.wrote.release()
+        wait_until(lambda: current() == {f"{'a' if n < changed else 'b'}-{n}" for n in range(named)})
+        return host.counted()
+    finally:
+        host.close()
+        activity.close()
+
+
+def test_a_window_reads_the_rows_a_submission_redefines_and_no_other_job_of_the_project(tmp_path):
+    """Caught: a submission makes a window's Activity read every job of the project again (5.4 MB at 1,000 open on 15
+    Dec), or writes an event for each row it names whose definition it leaves as it was."""
+    base = _redefinition(tmp_path / "base", changed=1)
+    two = _redefinition(tmp_path / "two", changed=2)
+    assert (base.rows, two.rows) == (3, 5)
+    assert two.values > 1.4 * base.values
+    for name, sizes in {"open": {"others": 1000}, "history": {"history": 2000}, "submission": {"named": 1000}}.items():
+        large = _redefinition(tmp_path / name, changed=1, **sizes)
+        assert (large.ops, large.rows, large.values) == (base.ops, base.rows, base.values), name
+        assert large.steps <= 1.5 * base.steps, (name, large.steps, base.steps)
 
 
 def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity(tmp_path, monkeypatch):
@@ -308,7 +468,7 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
             )
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
         service = JobService(host, new_application_registry_bundle())
-        assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
+        assert [row.job_id for row in service.activity_snapshot().rows] == [shown.id]
         page = service.activity_page(after=Cursor(host.ping()["stream_id"], 0), wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
 
@@ -319,7 +479,6 @@ def _evidence_reply(tmp_path: Path, *, succeeded: int, failed: int, monkeypatch)
     import logging
 
     from feedbax.host import daemon
-    from feedbax.host_evidence import KeptHostEvidence
 
     monkeypatch.setattr(daemon, "SLOW_OPERATION_SECONDS", 0.0)
     project, store = "probe", str(tmp_path / f"results-{succeeded}-{failed}")
@@ -391,9 +550,13 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
 
     from datetime import UTC, datetime
 
+    import inspect
+
+    from feedbax.host import conversions
     from feedbax.host_evidence import _LAUNCH_READ
     from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.request_restatement import RECORD_REF, Conversion, _record as record_conversion
 
     name = f"{asked}-{others}-{history}"
     project, root = "probe", tmp_path / f"results-{name}"
@@ -417,6 +580,31 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         receipts[ref.sha256] += 1
         return read_receipt(view, ref)
 
+    settling: Counter[str] = Counter()
+    init, read_store_id, read_named_ref, settle = (
+        ImmutableArtifactBlobProvider.__init__, ImmutableArtifactBlobProvider.read_store_id,
+        ImmutableArtifactBlobProvider.read_ref, conversions.settle_conversion,
+    )
+
+    def in_settling() -> bool:
+        return any(frame.function == "recorded_conversion" for frame in inspect.stack(0)[1:4])
+
+    def opened(provider, *args, **kwargs):
+        settling["opens"] += in_settling()
+        return init(provider, *args, **kwargs)
+
+    def identified(provider):
+        settling["id reads"] += in_settling()
+        return read_store_id(provider)
+
+    def read_ref(provider, name):
+        settling["record reads"] += name == RECORD_REF
+        return read_named_ref(provider, name)
+
+    def settled(*args):
+        settling["settles"] += 1
+        return settle(*args)
+
     with inline_host_at(tmp_path / f"host-{name}") as host:
         jobs = [job for made in attempts.values() for job in made]
         for attempt in range(history):
@@ -439,8 +627,14 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
             )
         for request, made in attempts.items():
             store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
+        record_conversion(store, Conversion())
+        host.output_facts(project=project, manifest_root=str(root), requests=[])
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
+            patch.setattr(ImmutableArtifactBlobProvider, "__init__", opened)
+            patch.setattr(ImmutableArtifactBlobProvider, "read_store_id", identified)
+            patch.setattr(ImmutableArtifactBlobProvider, "read_ref", read_ref)
+            patch.setattr(conversions, "settle_conversion", settled)
             reply = host.jobs_snapshot(
                 project=project, include_launch=True, launch_states=_LAUNCH_READ, requests=requests[:asked],
                 standing_root=str(root), checkpoint_admission=(str(root), requests[:asked]),
@@ -451,6 +645,7 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         *(attempts[request][-1].id for request in requests[:asked]), live.id, gate.id,
     }
     return {
+        **settling,
         "jobs": len(rows), "launches": sum("launch" in row for row in rows), "receipts": sum(receipts.values()),
         "bytes": len(json.dumps({**reply, "cursor": None, "jobs": [
             {key: value for key, value in row.items() if key not in _VOLATILE} for row in rows
@@ -462,8 +657,13 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
     tmp_path, monkeypatch,
 ):
     """Caught: a standing read returns, reads the receipt of, or sends the launch of every earlier attempt of a
-    request or the jobs of requests it did not ask for, so that its cost follows the project's history."""
+    request or the jobs of requests it did not ask for, so that its cost follows the project's history; or settling
+    the conversion of the Store it names, which the Host has settled, costs more than one open, one id read and one read
+    of the record's ref, or writes."""
     base = _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=1)
+    assert {key: base.get(key, 0) for key in ("opens", "id reads", "record reads", "settles")} == {
+        "opens": 1, "id reads": 1, "record reads": 1, "settles": 0,
+    }, base
     assert _standing_read(tmp_path, monkeypatch, asked=3, others=0, history=1)["jobs"] == base["jobs"] + 1
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=3, history=1) == base
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=3) == base
@@ -472,19 +672,15 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
 def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_other_job(tmp_path):
     """Caught: retire's Host question returning the project's other jobs or a reader that can no longer run, or
     missing a job that may still run and reads a selected request."""
-    from feedbax.host.protocol import Launch
-
     release = tmp_path / "release"
     project = "probe"
     with inline_host_at(tmp_path / "host") as host:
         producer = inline_job("producer", "pass", project=project, request="analyze:producer")
         reader = inline_job("reader", "pass", project=project, request="analyze:reader", edges=(Edge(producer.id),))
         other = inline_job("other", "pass", project=project, request="analyze:other")
-        held = inline_job("held", held_until_released(release), project=project, request="analyze:pinning")
-        held = replace(held, launch=Launch(
-            held.launch.argv, cwd=held.launch.cwd, warm_entrypoint=held.launch.warm_entrypoint,
-            payload={"retained": {"analyze:producer": {}}},
-        ))
+        held = inline_job(
+            "held", held_until_released(release), project=project, request="analyze:pinning", edges=(Edge(producer.id),),
+        )
         host.admit(token("jobs"), [AdmissionItem(job.id, job) for job in (producer, reader, other)], record={})
         for job in (producer, reader, other):
             wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
@@ -498,3 +694,55 @@ def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_oth
         wait_until(lambda: host.jobs(job_id=held.id)[0]["outcome"])
         reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
         assert {job["id"] for job in reply["jobs"]} == {producer.id}
+
+
+def _open_costs(directory: Path, *, readers: int, ended: int) -> dict[str, Cost]:
+    """What a backend's evidence reads cost on a Host whose running producer ``readers`` queued Evaluates read, after
+    ``ended`` jobs: bringing the evidence of every open request current after one progress event of the producer, after
+    one of the producer and one of a reader, and after one queued job ends; and a first read of ten requests."""
+    opened = open_requests(directory, readers=readers, ended=ended)
+    host = CountedHost(opened.database)
+
+    def read(kept: KeptHostEvidence, requests: list[str]) -> Cost:
+        held = kept.read(
+            host, project=PROJECT, root=opened.store, store_id=opened.store_id, requests=requests,
+        ).get("held")
+        assert held is not None and set(held) == {request for request in requests if request.startswith("evaluate:held-")}
+        return host.counted()
+
+    def progress(store: Store, *jobs: str) -> None:
+        for job in jobs:
+            store.ingest(store.get(job), "progress", {"fraction": 0.5, "completed": 1, "total": 2})
+
+    kept, every = KeptHostEvidence(), [
+        PRODUCER, *(f"{kind}-{n}" for kind in ("evaluate:reader", "analyze:summary") for n in range(readers)),
+    ]
+    read(kept, every)
+    costs = {}
+    for name, write in {
+        "progress": lambda store: progress(store, "producer"),
+        "two changed": lambda store: progress(store, "producer", "reader-0"),
+        "ended": lambda store: store.finished(store.get("summary-0"), {"outcome": "failed"}),
+    }.items():
+        store = Store(opened.database)
+        with closing(store.db), store.db:
+            write(store)
+        costs[name] = read(kept, every)
+    costs["ten asked"] = read(KeptHostEvidence(), [f"evaluate:{kind}-{n}" for kind in ("reader", "held") for n in range(5)])
+    return costs
+
+
+def test_one_changed_job_costs_a_whole_project_reader_one_request_however_many_are_open(tmp_path):
+    """Caught: a progress event of a running producer makes `feedbax status` read every request that reads it again
+    (21.8 MB at 1,000 open on 15 Dec), or an evidence read walks every live job or every held output and its readers."""
+    small = _open_costs(tmp_path / "small", readers=10, ended=0)
+    assert small["progress"].read == [PRODUCER]
+    assert small["two changed"].read == [PRODUCER, "evaluate:reader-0"]
+    assert small["two changed"].steps > 1.5 * small["progress"].steps
+    assert small["two changed"].values > 1.5 * small["progress"].values
+    for name, sizes in {"open": {"readers": 1000, "ended": 0}, "history": {"readers": 10, "ended": 2000}}.items():
+        large = _open_costs(tmp_path / name, **sizes)
+        for read, cost in large.items():
+            assert cost.read == small[read].read, (name, read)
+            assert cost.steps <= 1.5 * small[read].steps, (name, read, cost.steps, small[read].steps)
+            assert cost.values <= 1.5 * small[read].values, (name, read, cost.values, small[read].values)

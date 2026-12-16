@@ -19,13 +19,10 @@ from feedbax.builtins.acausal.translational import (
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.domain import MECHANICS_DOMAIN_ID
-from feedbax.contracts.graph import ComponentSpec, GraphSpec
+from feedbax.contracts.graph import ComponentSpec
 from feedbax.compiler.acausal_compiler import compile_acausal_graph
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import installed_component_registry
-from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.mechanics.muscle_config import default_6muscle_2link_moment_arms
-from feedbax.mechanics.analytical_plant import AnalyticalMusculoskeletalPlant
 
 
 pytestmark = pytest.mark.usefixtures("enable_jax_x64")
@@ -142,82 +139,6 @@ def test_preformed_muscle_leaf_activation_drives_conserving_force() -> None:
 
     assert flexor[-1, 1] > 0.0
     assert extensor[-1, 1] < 0.0
-
-
-def test_analytical_musculoskeletal_plant_builds_and_steps_from_graph_spec() -> None:
-    registry = _registry()
-    spec = GraphSpec(
-        nodes={
-            "plant": ComponentSpec(
-                type="feedbax.AnalyticalMusculoskeletalPlant",
-                params={"dt": 0.01, "n_steps": 2},
-                input_ports=["excitation"],
-                output_ports=["effector", "state"],
-            )
-        },
-        input_ports=["excitation"],
-        output_ports=["effector"],
-        input_bindings={"excitation": ("plant", "excitation")},
-        output_bindings={"effector": ("plant", "effector")},
-    )
-
-    graph = spec_to_graph(spec, registry)
-    plant = graph.nodes["plant"]
-    assert isinstance(plant.plant, AnalyticalMusculoskeletalPlant)
-    assert plant.input_ports == ("excitation",)
-    assert plant.backend is not None
-    assert plant.backend.sub_dt == pytest.approx(0.005)
-
-    state = graph.init_state(key=jax.random.PRNGKey(0))
-    outputs, _ = graph(
-        {"excitation": jnp.zeros(plant.plant.input_size)},
-        state,
-        key=jax.random.PRNGKey(1),
-    )
-    assert "effector" in outputs
-    assert graph_to_spec(graph, registry).nodes["plant"].type == "feedbax.AnalyticalMusculoskeletalPlant"
-
-
-def test_registered_analytical_plant_projects_integrated_activations() -> None:
-    registry = _registry()
-    key = jax.random.PRNGKey(0)
-
-    def step_from_zero(clip_states, excitation):
-        spec = GraphSpec(
-            nodes={
-                "plant": ComponentSpec(
-                    type="feedbax.AnalyticalMusculoskeletalPlant",
-                    params={
-                        "dt": 0.02,
-                        "tau_act": 0.01,
-                        "solver_type": "euler",
-                        "clip_states": clip_states,
-                    },
-                    input_ports=["excitation"],
-                    output_ports=["effector", "state"],
-                )
-            },
-            input_ports=["excitation"],
-            output_ports=["state"],
-            input_bindings={"excitation": ("plant", "excitation")},
-            output_bindings={"state": ("plant", "state")},
-        )
-        graph = spec_to_graph(spec, registry)
-        state = graph.init_state(key=key)
-        outputs, _ = graph({"excitation": jnp.full(6, excitation)}, state, key=key)
-        return outputs["state"].plant
-
-    projected = step_from_zero(True, 1.0)
-    unprojected = step_from_zero(False, 1.0)
-    np.testing.assert_allclose(projected.muscles.activations, np.ones(6))
-    np.testing.assert_allclose(unprojected.muscles.activations, np.full(6, 2.0))
-
-    in_range = step_from_zero(True, 0.25)
-    np.testing.assert_allclose(in_range.muscles.activations, np.full(6, 0.5))
-    for actual, expected in zip(
-        jax.tree.leaves(in_range), jax.tree.leaves(step_from_zero(False, 0.25)), strict=True
-    ):
-        np.testing.assert_allclose(actual, expected)
 
 
 def test_mechanics_domain_registry_entries_compile_or_template_build() -> None:

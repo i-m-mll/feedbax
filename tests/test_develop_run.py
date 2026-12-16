@@ -9,9 +9,13 @@ import sys
 
 import pytest
 
-from scripts.develop_run import Commit, Origin, Refused, RunRecord, Started, Told, develop_run
 from scripts import post_merge
+from scripts.develop_run import (
+    KEPT_RUNS, Checkout, Commit, Failure, Finding, Findings, Flaky, Origin, Refused, RunRecord, Started, Told,
+    attribute, develop_run, new_run_folder, settle,
+)
 from scripts.post_merge import Job, Run, trigger
+from scripts.pytest_watch import Ending, Result
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.host import wait_until
 
@@ -23,6 +27,7 @@ class Issue:
     title: str
     priority: str
     caused_by: tuple[str, ...]
+    body: str = ""
     open: bool = True
     comments: list[str] = field(default_factory=list)
 
@@ -43,11 +48,14 @@ class FakeLedger:
 
     def file_issue(self, title: str, body: str, priority: str, caused_by: Sequence[str]) -> str:
         issue = f"i{len(self.issues):06d}"
-        self.issues[issue] = Issue(title, priority, tuple(caused_by))
+        self.issues[issue] = Issue(title, priority, tuple(caused_by), body)
         return issue
 
     def comment(self, issue: str, body: str) -> None:
         self.issues[issue].comments.append(body)
+
+    def naming(self, test: str) -> str | None:
+        return next((issue for issue in sorted(self.open_issues()) if test in self.issues[issue].title), None)
 
     def is_open(self, issue: str) -> bool:
         return self.issues[issue].open
@@ -142,7 +150,7 @@ FLAKY_TEST = """import os
 
 
 def test_alone_only():
-    assert "FEEDBAX_DEVELOP_RUN_WANTED" in os.environ
+    assert "FEEDBAX_PYTEST_WANTED" in os.environ
 """
 
 
@@ -157,28 +165,25 @@ def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_and_get_one
     run = Runner(repo, tmp_path, ledger)
 
     run()
-    assert len(ledger.issues) == 2
-    [broken] = [issue for issue, state in ledger.issues.items() if state.priority == "urgent"]
-    [flaky] = [issue for issue, state in ledger.issues.items() if state.priority == "high"]
-    assert ledger.sessions == [] and len(ledger.issues[broken].comments) == 1
-    assert ledger.issues[flaky].comments == []
+    by_priority = {state.priority: issue for issue, state in ledger.issues.items()}
+    broken, one_run = by_priority["urgent"], by_priority["normal"]
+    assert len(ledger.issues) == 2 and ledger.sessions == [] and len(ledger.issues[broken].comments) == 1
 
     ledger.refuse = False
     run()
-    assert len(ledger.issues) == 2 and run.checkouts == 1
-    assert sorted(ledger.sessions) == sorted([f"develop-run {broken}", f"develop-run {flaky}"])
-    assert len(ledger.issues[flaky].comments) == 2
+    [flaky] = ledger.open_issues() - {broken}
+    assert ledger.issues[flaky].priority == "high" and not ledger.issues[one_run].open
+    assert ledger.sessions == [f"develop-run {broken}"] and run.checkouts == 1
 
     ledger.issues[broken].open = False
     run()
     [refiled] = ledger.open_issues() - {flaky}
     assert ledger.issues[refiled].priority == "urgent"
-    assert ledger.sessions[2:] == [f"develop-run {refiled}"]
-    assert len(ledger.issues[flaky].comments) == 3
+    assert sorted(ledger.sessions[1:]) == sorted([f"develop-run {refiled}", f"develop-run {flaky}"])
 
     commit_files(repo, {"tests/test_broken.py": "def test_broken():\n    assert True\n"}, "Fix the test")
     run()
-    assert ledger.open_issues() == {flaky} and len(ledger.issues) == 3
+    assert ledger.open_issues() == {flaky} and len(ledger.issues) == 4
 
 
 @pytest.mark.real_process("The develop run starts pytest in its own checkout of a repository, as it does on develop.")
@@ -259,15 +264,15 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
     )
     root_before = run_fixture_git(repo, "status", "--porcelain")
 
-    first = merge(repo, "feature/a", {"a.txt": "a\n"}, "Add a")
+    first = merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     wait_until(lambda: events.exists())
     assert events.read_text().split() == ["prepare", str(state / "checkout"), first]
-    second = merge(repo, "feature/b", {"b.txt": "b\n"}, "Add b")
+    second = merge(repo, "feature/b", {"b.py": "b = 1\n"}, "Add b")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
-    third = merge(repo, "feature/c", {"c.txt": "c\n"}, "Add c")
+    third = merge(repo, "feature/c", {"c.py": "c = 1\n"}, "Add c")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     gate.touch()
@@ -281,3 +286,243 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
     assert run_fixture_git(state / "checkout", "rev-parse", "HEAD").strip() == third
     assert run_fixture_git(repo, "status", "--porcelain") == root_before
 
+
+
+def test_folders_of_runs_that_tested_nothing_do_not_push_out_those_that_did(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    tested = [f"20261201T{n:04d}00Z-abc" for n in range(KEPT_RUNS + 1)]
+    skipped = [f"20261202T{n:04d}00Z-abc" for n in range(KEPT_RUNS)]
+    for name in tested + skipped:
+        (runs / name).mkdir(parents=True)
+    for name in tested:
+        (runs / name / "pytest.log").write_text("log")
+    new_run_folder(runs, "20261203T000000Z-def")
+    assert sorted(entry.name for entry in runs.iterdir()) == [*tested[1:], *skipped[1:], "20261203T000000Z-def"]
+
+
+@pytest.fixture
+def pytests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The groups the develop run started, each of which passes without starting a process."""
+    started: list[str] = []
+
+    def passing(self, sha, group, roots, wanted):
+        started.append(group)
+        return Result(returncode=0)
+
+    monkeypatch.setattr(Checkout, "pytest", passing)
+    return started
+
+
+def test_merges_that_no_python_test_reads_stand_on_the_last_green_run(repo: Path, tmp_path: Path, pytests: list[str]) -> None:
+    commit_files(repo, {"uv.lock": "lock\n"}, "Lock")
+    run = Runner(repo, tmp_path, FakeLedger())
+    prose = merge(repo, "feature/early", {"AGENTS.md": "Early.\n"}, "Say it early")
+    assert run().outcome == "green" and pytests, "no ancestor was green, so the run had nothing to stand on"
+
+    pytests.clear()
+    for text in ("One.\n", "Two.\n"):
+        merge(repo, f"feature/{text[:3]}", {"AGENTS.md": text}, "Say it")
+        record = run()
+        assert (record.outcome, record.stands_on, run.checkouts, pytests) == ("skipped", prose, 0, [])
+        prose = record.head
+
+    merge(repo, "feature/code", {"feedbax/core.py": "VALUE = 1\n"}, "Change the code")
+    assert run().outcome == "green" and pytests
+
+
+def test_a_session_that_did_not_exit_is_filed_with_its_stacks_and_its_results_stand(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending = Ending("its session finished 30 s ago and the process did not exit", "Thread 1: left_behind")
+    monkeypatch.setattr(
+        Checkout, "pytest",
+        lambda self, sha, group, roots, wanted: Result(0, stuck_exit=ending if group == "in-process" else None),
+    )
+    ledger = FakeLedger()
+    record = Runner(repo, tmp_path, ledger)()
+    assert record.outcome == "red" and set(record.group_exit_codes.values()) == {0}
+    [issue] = ledger.issues.values()
+    assert "did not exit" in issue.title and "left_behind" in issue.body
+
+
+HISTORY = [Commit(sha, sha, (), f"Merge {sha}: x") for sha in ("head", "parent", "grandparent")]
+TEST = Failure("in-process", "tests/test_a.py::test_it[1]")
+
+
+class Script:
+    """Answers each repeat of `TEST` at a commit from a string such as "FFP", and keeps the order of the repeats."""
+
+    def __init__(self, **outcomes: str) -> None:
+        self.outcomes = {sha: iter(text) for sha, text in outcomes.items()}
+        self.order: list[str] = []
+
+    def __call__(self, sha: str, tests: set[Failure]) -> set[Failure]:
+        self.order.append(sha)
+        return tests if next(self.outcomes[sha]) == "F" else set()
+
+
+@pytest.mark.parametrize(("outcomes", "blamed"), [
+    ({"head": "FFF", "parent": "PPP"}, "head"),
+    ({"head": "FFF", "parent": "FFF", "grandparent": "PPP"}, "parent"),
+    ({"head": "P"}, None),
+    ({"head": "FFP", "parent": "PPP"}, None),
+    ({"head": "FP", "parent": "PPP"}, None),
+    ({"head": "F", "parent": "PPF"}, None),
+    ({"head": "F", "parent": "PF"}, None),
+])
+def test_a_merge_is_blamed_only_when_every_run_on_it_fails_and_every_run_on_its_parent_passes(
+    outcomes: dict[str, str], blamed: str | None
+) -> None:
+    script = Script(**outcomes)
+    verdicts = settle(HISTORY, None, {TEST}, script)
+    assert verdicts.blamed == ({blamed: {TEST}} if blamed else {})
+    assert verdicts.intermittent | verdicts.not_reproduced == (set() if blamed else {TEST}) and not verdicts.unexplained
+    if blamed:
+        assert script.order[-1] == blamed and script.order.count(blamed) == 3
+
+
+def test_a_test_that_fails_to_the_end_of_the_walk_is_unexplained_unless_it_passed_at_a_green_commit() -> None:
+    assert settle(HISTORY, None, {TEST}, Script(head="F", parent="F", grandparent="F")).unexplained == {TEST}
+    assert settle(HISTORY, 1, {TEST}, Script(head="F", parent="F")).intermittent == {TEST}
+
+
+def test_an_intermittent_failure_an_open_issue_names_is_commented_there_and_files_nothing(tmp_path: Path) -> None:
+    ledger = FakeLedger()
+    known = ledger.file_issue("`test_it` misses changes under load", "", "normal", ())
+    findings = Findings(tmp_path / "findings.json", [])
+    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(head="FFP", parent="PPP"), [], findings, ledger)
+    assert list(ledger.issues) == [known] and len(ledger.issues[known].comments) == 1
+    assert ledger.told == ledger.sessions == []
+    assert findings.open == [], "the develop run would close an issue it did not file"
+
+
+def test_a_blamed_merge_is_filed_and_its_session_told_although_an_open_issue_names_the_test(tmp_path: Path) -> None:
+    ledger = FakeLedger(origins={"head": Origin(("ia",), "ra")}, reaches={"ra": "delivered"})
+    known = ledger.file_issue("`test_it` misses changes under load", "", "normal", ())
+    findings = Findings(tmp_path / "findings.json", [])
+    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(head="FFF", parent="PPP"), [], findings, ledger)
+    [filed] = set(ledger.issues) - {known}
+    assert ledger.issues[filed].priority == "urgent" and ledger.told == ["ra"]
+    assert len(ledger.issues[known].comments) == 1
+    [finding] = Findings.load(findings.path).open
+    assert (finding.issue, finding.tests) == (filed, [TEST])
+
+
+class Suite:
+    """A repository whose whole runs fail `whole`, and whose reruns at a commit fail what `rerun` answers."""
+
+    def __init__(self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.ledger = FakeLedger()
+        self.run = Runner(repo, tmp_path, self.ledger)
+        self.findings = Findings(tmp_path / "state" / "findings.json", [])
+        self.runs = tmp_path / "state" / "runs"
+        self.whole: set[str] = set()
+        self.collected: list[str] = []
+        self.rerun = lambda sha, wanted: set()
+        self.reruns = 0
+
+        def scripted(_, sha, group, roots, wanted):
+            if group != "in-process":
+                return Result(0)
+            self.reruns += wanted is not None
+            failed = set(self.whole) if wanted is None else self.rerun(sha, wanted)
+            return Result(int(bool(failed)), collected=self.collected, failed=failed)
+
+        monkeypatch.setattr(Checkout, "pytest", scripted)
+
+    def intermittent(self, *nodeids: str) -> str:
+        """An open intermittent finding of `nodeids`, and its issue."""
+        issue = self.ledger.file_issue(f"`{nodeids[0]}` fails intermittently", "", "high", ())
+        self.findings.open.append(Finding(Flaky(), issue, [Failure("in-process", nodeid) for nodeid in nodeids]))
+        self.findings.save()
+        return issue
+
+    def past(self, age: int, *failed: str) -> None:
+        """A finished run `age` runs before the next one, in which `failed` failed."""
+        folder = self.runs / f"20200101T{999 - age:06d}Z-past"
+        folder.mkdir(parents=True)
+        tests = [{"group": "in-process", "nodeid": nodeid} for nodeid in failed]
+        (folder / "record.json").write_text(json.dumps({"group_exit_codes": {"in-process": 1}, "not_reproduced": tests}))
+
+    def open(self) -> list[Finding]:
+        return Findings.load(self.findings.path).open
+
+
+@pytest.fixture
+def suite(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Suite:
+    return Suite(repo, tmp_path, monkeypatch)
+
+
+CORE = "tests/test_core.py::test_core"
+
+
+def test_a_regression_in_a_known_intermittent_test_blames_its_merge_and_leaves_the_intermittent_finding(
+    suite: Suite, repo: Path
+) -> None:
+    broken = merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")
+    old = suite.intermittent(CORE)
+    suite.whole, suite.rerun = {CORE}, lambda sha, wanted: wanted if sha == broken else set()
+    record = suite.run()
+    assert set(record.blamed) == {broken}
+    [finding] = suite.open()
+    assert finding.issue != old and suite.ledger.issues[finding.issue].priority == "urgent"
+    [comment] = suite.ledger.issues[old].comments
+    assert finding.issue in comment
+
+
+def test_a_mixed_rerun_of_a_known_intermittent_test_is_counted_on_its_issue_and_blames_nothing(suite: Suite, repo: Path) -> None:
+    head = merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")
+    old = suite.intermittent(CORE)
+    answers = iter([True, True, False])
+    suite.whole = {CORE}
+    suite.rerun = lambda sha, wanted: wanted if sha == head and next(answers) else set()
+    record = suite.run()
+    assert record.blamed == {} and list(suite.ledger.issues) == [old]
+    assert f"2 of 3 at {head[:9]}, 0 of 3 at" in suite.ledger.issues[old].comments[0]
+
+
+@pytest.mark.parametrize("count", [2, 20, 200])
+def test_one_runs_failures_that_pass_when_rerun_are_one_issue_after_one_rerun_and_close_when_they_pass(
+    suite: Suite, repo: Path, count: int
+) -> None:
+    suite.whole = {f"tests/test_core.py::test_{n}" for n in range(count)}
+    suite.run()
+    [issue] = suite.ledger.issues.values()
+    [finding] = suite.open()
+    assert (issue.priority, len(finding.tests), suite.reruns, suite.ledger.sessions) == ("normal", count, 1, [])
+
+    suite.whole = set()
+    suite.run()
+    assert suite.open() == [] and not issue.open
+
+
+def test_a_test_that_passes_when_rerun_in_a_second_run_gets_an_issue_of_its_own(suite: Suite) -> None:
+    other = "tests/test_core.py::test_other"
+    suite.past(1, CORE)
+    suite.whole = {CORE, other}
+    suite.run()
+    assert sorted((state.priority, CORE in state.title) for state in suite.ledger.issues.values()) == [("high", True), ("normal", False)]
+    assert {tuple(test.nodeid for test in finding.tests) for finding in suite.open()} == {(CORE,), (other,)}
+
+
+@pytest.mark.parametrize(("age", "collected", "kept"), [
+    (KEPT_RUNS - 1, [CORE], True),
+    (KEPT_RUNS, [CORE], False),
+    (1, ["tests/test_core.py::test_renamed"], False),
+])
+def test_an_intermittent_finding_ends_when_its_test_has_not_failed_in_30_runs_or_is_gone(
+    suite: Suite, age: int, collected: list[str], kept: bool
+) -> None:
+    for past in range(1, KEPT_RUNS + 1):
+        suite.past(past, *([CORE] if past == age else []))
+    issue = suite.intermittent(CORE)
+    suite.collected = collected
+    suite.run()
+    assert suite.ledger.issues[issue].open == kept and bool(suite.open()) == kept
+
+
+def test_thirty_runs_without_a_failure_leave_nothing_to_ask_the_ledger(suite: Suite) -> None:
+    for past in range(1, KEPT_RUNS + 1):
+        suite.past(past)
+    suite.run.ledger = None  # type: ignore[assignment]
+    assert suite.run().outcome == "green" and suite.open() == []

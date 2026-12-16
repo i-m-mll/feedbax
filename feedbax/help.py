@@ -12,6 +12,7 @@ parameters, ``feedbax.Mechanics/inputs/force``. A nested parameter's path is dot
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib.resources import files
 from pathlib import Path
@@ -30,7 +31,7 @@ CATALOGUE = "help.json"
 VOCABULARY = Path("web/src/components/activity/vocabulary.json")
 PENDING_FILE = "help-pending.json"
 PENDING_VARIABLE = "FEEDBAX_HELP_PENDING"
-"""The pending file of a Service started for editing help, which the development launcher sets."""
+"""The pending file of a Service started for editing help, which `scripts/dev.sh` sets."""
 type Section = Literal["inputs", "outputs", "params"]
 SECTIONS: tuple[Section, ...] = ("inputs", "outputs", "params")
 
@@ -131,6 +132,12 @@ def catalogue_status(bundle: ApplicationRegistryBundle) -> Mapping[str, tuple[li
 
 def _write_json(path: Path, text: str) -> None:
     write_bytes_atomic(path, text.encode(), mode=0o666)
+
+
+def pending_path() -> Path | None:
+    """Where this process saves help edited in Studio, or ``None`` when it was not started for editing help."""
+    configured = os.environ.get(PENDING_VARIABLE)
+    return Path(configured) if configured else None
 
 
 def pending_help(path: Path) -> dict[str, str | None]:

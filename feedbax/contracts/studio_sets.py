@@ -439,12 +439,22 @@ class StudioSetViewEntry(StrictModel):
     problems: list[str] = Field(default_factory=list)
 
 
+class StudioSetViewModel(StrictModel):
+    """The Set's entries drawn on one Model the step's runs read: ``document`` is the Model's document, ``label`` names
+    it when the runs read several."""
+
+    document: str | None = None
+    label: str | None = None
+    entries: list[StudioSetViewEntry]
+
+
 class StudioSetView(StrictModel):
-    """One Set drawn on one step's Model. ``variable_labels`` are the entries' variable labels in the order they first
-    occur; ``placements`` are the step's uses of the Set in trials."""
+    """One Set drawn once on each Model a step's runs read, or once with no Model when they read none.
+    ``variable_labels`` are the entries' variable labels in the order they first occur; ``placements`` are the step's
+    uses of the Set in trials."""
 
     set: ProjectName
     label: str
     variable_labels: list[str]
-    entries: list[StudioSetViewEntry]
+    models: list[StudioSetViewModel]
     placements: list[StudioSetField] = Field(default_factory=list)

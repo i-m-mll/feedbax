@@ -11,6 +11,7 @@ from tests.support.audit_hooks import record_audit_hooks
 record_audit_hooks()
 
 from collections.abc import Callable, Iterator
+import gc
 import itertools
 import logging.config
 import re
@@ -135,8 +136,18 @@ def fresh_checkout_revisions() -> Iterator[None]:
 def first_compile() -> Callable[[], None]:
     """Forget the work earlier compiles in this process shared, and return how to forget it again."""
     from feedbax._recent import forget_every_recent
+    from feedbax.contracts import identity
 
-    forget = forget_every_recent
+    def forget() -> None:
+        forget_every_recent()
+        # A value a test module made as it was imported lives for the session, with all that was derived from it and the
+        # record of each payload it was found for.
+        identity._READS.clear()
+        for held in list(identity._MODELS.values()):
+            if hasattr(value := held(), "__derived__"):
+                object.__delattr__(value, "__derived__")
+        gc.collect()  # A value still waiting to be collected is found by its content, and its work is not done again.
+
     forget()
     return forget
 

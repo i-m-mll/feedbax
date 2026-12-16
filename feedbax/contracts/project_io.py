@@ -530,16 +530,24 @@ def dump_text_project(
     }
 
 
+def changed_project_files(
+    before: Project, after: Project, configuration: ProjectConfiguration, *, registries: StoredRegionResolver,
+) -> set[str]:
+    """The authored files whose content ``after`` makes differ from ``before``, or that only one of them has."""
+    held = _text_project_models(before, configuration, registries=registries)
+    new = _text_project_models(after, configuration, registries=registries)
+    return {name for name in held.keys() | new.keys() if name not in held or name not in new or held[name][0] != new[name][0]}
+
+
 def text_project_changes(
-    before: TextProject, after: Project, *, registries: StoredRegionResolver,
-    only: Collection[str] | None = None,
+    before: TextProject, after: Project, *, registries: StoredRegionResolver, only: Collection[str],
 ) -> dict[str, bytes | None]:
-    """The authored files to write for ``after``, of ``only`` or of every file: each whose canonical bytes differ from
-    the file's bytes in ``before``, and None for each that ``after`` no longer has."""
+    """The authored files of ``only`` to write for ``after``: each whose canonical bytes differ from the file's bytes
+    in ``before``, and None for each that ``after`` no longer has."""
     new = _text_project_models(after, before.configuration, registries=registries)
     held = _text_project_names(before.project, before.configuration)
     changes: dict[str, bytes | None] = {}
-    for name in only if only is not None else sorted(held | new.keys()):
+    for name in sorted(only):
         if name not in new:
             if name in held:
                 changes[name] = None

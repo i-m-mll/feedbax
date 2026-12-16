@@ -24,7 +24,7 @@ from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_refs import by_member
 from feedbax.contracts.receipt_validity import (
-    FileDifference, ReceiptValidity, ResultReplay,
+    FileDifference, ReceiptValidity,
 )
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
@@ -32,8 +32,7 @@ from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem
-from feedbax.host.light_worker import replay_light
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -42,7 +41,8 @@ from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
-from tests.support.checked_runs import whole_train_runs, with_run_details
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
+from tests.support.checked_runs import requested_train_runs, whole_train_runs, with_run_details
 from tests.support.commands import command
 from tests.support.saved_project import save_project
 from tests.support.finite_train import install_inline_finite_gate
@@ -93,9 +93,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
                 job = ended(inline_host, job_id)
                 assert job["state"] == "succeeded", job["outcome"]
 
-        def run(name, rows):
+        def run(name, rows, *, again=False):
             submitted = json_object(client.post(f"{url}/train-runs", json={
-                "revision": revision, "token": token(name), "run_keys": rows,
+                "revision": revision, "token": token(name), "run_keys": rows, "again": again,
             }), 202)
             wait_for_jobs(item["job_id"] for item in submitted["items"])
 
@@ -115,8 +115,8 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         assert exported_figure(original_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
 
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
-        source, = before["layout"]["meta"]["runs"]["states"]
-        rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
+        source, = original["result"]["drawn_from"]
+        rollout_success = SuccessView(store).read_attempt(source).receipt
         result = JobService(inline_host, application_registries()).read_evaluation_result(
             store=store.root, job_id=rollout_success.attempt,
         )
@@ -199,15 +199,6 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
             (trace["x"], trace["y"]) for trace in before["data"]
         ]
 
-        published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
-        assert published is not None
-        replay = replay_light(ResultReplay(
-            store_root=store.root,
-            request_id=published.receipt.request.id, receipt=published.ref,
-            checks=("environment",),
-        ), "report-quick-replay")
-        assert replay.environment.outcome == "equal", replay
-
         # Supply an authentic old dataset header after the usual receipt check.
         # The Plan can diagnose that record without decoding it or reusing it.
         from feedbax import result_accounts
@@ -215,7 +206,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         read_evaluation, read_descriptor = result_accounts.read_evaluation_detail, result_accounts._states_descriptor
 
         def with_legacy_states(store, success):
-            if success.attempt != source["job_id"]:
+            if success.attempt != source:
                 return read_evaluation(store, success)
             with monkeypatch.context() as patch:
                 patch.setattr(result_accounts, "_states_descriptor", lambda store, states: read_descriptor(store, legacy))
@@ -235,8 +226,78 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         run("rerun-unreadable-rollout", [rollout])
         (new_evaluation,) = window()["evaluations"]
         assert new_evaluation["status"] == "succeeded"
-        assert new_evaluation["result"]["job_id"] != source["job_id"]
+        assert new_evaluation["result"]["job_id"] != source
         assert new_evaluation["request_id"] == unreadable["request_id"]
+
+        # A figure drawn again from inputs made again with the same bytes has the same bytes; the attempts it was drawn
+        # from are stated beside it.
+        drawn = element()
+        run("redraw-plot", [plot], again=True)
+        redrawn = element()
+        assert redrawn["result"]["job_id"] != drawn["result"]["job_id"]
+        assert redrawn["result"]["drawn_from"] == [new_evaluation["result"]["job_id"]]
+        assert client.get(redrawn["result"]["products"]["figure"]).content == client.get(
+            drawn["result"]["products"]["figure"]
+        ).content
+
+
+def test_a_figure_of_the_earlier_form_reads_out_of_date_and_a_run_redraws_it_and_its_report(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure stored before figures had a media type of their own (when its bytes named the jobs it read)
+    reads as current, offers its plot, or is left as it was by Run; or the Report holding it reads as current."""
+    from feedbax.contracts import figure_document
+    from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE
+    from feedbax.host import light_worker
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    project = "earlier-figure"
+    url = f"/api/projects/{project}"
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / project, report_task_names_project())
+    rollout = {"variant": "default", "step": "rollout", "row": "default"}
+    rows = [rollout, rollout | {"step": "plot"}, rollout | {"step": "report"}]
+    earlier = "application/json"
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+
+        def window():
+            return whole_train_runs(client, project, revision)["window_map"]
+
+        def figure():
+            (request,) = next(item for item in window()["analysis_elements"] if item["name"] == "target")["requests"]
+            return request
+
+        def report():
+            return next(row for row in window()["rows"] if row["key"]["step"] == "report")
+
+        def run(name):
+            response = client.post(f"{url}/train-runs", json={"revision": revision, "token": token(name), "run_keys": rows})
+            assert response.status_code == 202, response.text
+            for item in response.json()["items"]:
+                assert ended(inline_host, item["job_id"])["state"] in {"succeeded", "reused"}
+            return {item["run_key"]: item["disposition"] for item in response.json()["items"]}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(figure_document, "PLOTLY_MEDIA_TYPE", earlier)
+            patch.setattr(light_worker, "PLOTLY_MEDIA_TYPE", earlier)
+            run("earlier")
+        old = figure()
+        assert old["status"] == "stale", old
+        assert old["result"]["validity"]["reasons"] == [{"role": "figure", "before": earlier, "after": PLOTLY_MEDIA_TYPE}]
+        assert "figure" not in old["result"]["products"]
+        held = report()
+        assert held["status"] == "stale", held
+        assert [reason["before"] for reason in held["light"]["result"]["validity"]["reasons"]] == [earlier]
+
+        dispositions = run("redraw")
+        assert sorted(dispositions.values()) == ["admitted", "admitted", "reused"], dispositions
+        redrawn = figure()
+        assert redrawn["status"] == "succeeded" and redrawn["result"]["job_id"] != old["result"]["job_id"]
+        FigureProduct.model_validate_json(client.get(redrawn["result"]["products"]["figure"]).content)
+        assert report()["status"] == "succeeded"
 
 
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(inline_host, tmp_path, monkeypatch):
@@ -316,15 +377,13 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             catalog = response.json()
             states = catalog["states"]["variables"] | catalog["states"]["coordinates"]
             offered = catalog["figure_inputs"]["states"]["fields"]
-            selected = catalog["operation_outputs"]["selected"]["dataset"]
-            products = selected["variables"] | selected["coordinates"]
             size = "/v1/task/variable/size"
             expected = {
                 field: f"{reach_signal['label']} / {hold_signal['label']}",
                 size: f"{reach_variables['size']['label']} / {hold_variables['size']['label']}",
                 "/v1/task/variable/shared": "Shared pace",
             }
-            for fields in (states, offered, products):
+            for fields in (states, offered):
                 assert {name: fields[name]["label"] for name in expected} == expected
             for setting, name in (("variable", field), ("by", size)):
                 choices = catalog["choices"]["summary"][setting]["choices"]
@@ -403,7 +462,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
     (edge,) = read.window_map().edges
     assert edge.from_key.step == train.step and edge.to_key.step == evaluate.step
     assert edge.settled
-    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint"), named=(evaluate,)).items
+    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint"), long_run=LONG_RUN_THRESHOLD, named=(evaluate,)).items
     assert item.run_key == plan_attempt_key(evaluate)
     assert item.disposition == "admitted"
     evaluated = wait_until(lambda: (
@@ -419,6 +478,36 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
     assert redefined.settled.plan.row(train).request_id != read.settled.plan.row(train).request_id
     (new_edge,) = redefined.window_map().edges
     assert not new_edge.settled
+
+
+def test_an_admission_with_every_optional_member_admitted_again_by_its_token_returns_its_first(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Mistake: a machine whose admission ended without a reply admits it again by its token, and the command it
+    records the second time differs in a member the first recorded, so the token is refused as another action's."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    definition = saved_light_definition()
+    definition["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=2, checkpoints=[{"every": 1}])
+    save_project(folders.root / "members", Project.model_validate(definition))
+    settled = folders.read_plan("members", revision=None)
+    train = RunKey("default", "train", "default")
+
+    def admit():
+        return jobs.admit_plan(
+            folders, settled, run_keys=(train, RunKey("default", "analyze", "default")), token=token("members"),
+            again=(train,), until=2,
+        )
+
+    first = admit()
+    (record,) = inline_host.submissions(token=token("members"))
+    assert {"again", "selected_runs", "until"} <= record["record"]["command"].keys()
+    assert admit() == first
+    admitted = {item.job_id for item in first.items if item.job_id is not None}
+    project = folders.open("members").snapshot.project_id
+    assert {row["id"] for row in inline_host.jobs(project=project)} == admitted
+    wait_until(lambda: all(job_row(inline_host, job)["outcome"] is not None for job in admitted))
 
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, monkeypatch):
@@ -664,13 +753,13 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
                 return seeded["id"]
 
             seed(by_name[name(cut)])
-            inserted = store.admit("seed-live", seeds, {"target": record["target"]}, allow_completion=True)
+            inserted = store.admit("seed-live", seeds, {"target": record["target"]})
             assert [item["disposition"] for item in inserted["items"]] == ["admitted"] * len(seeds), inserted
 
             for item in raw:
                 # The production snapshot predates this Store's events. The only new matching rows are live.
                 item["checked_through"] = {"instance": store.instance, "position": 0}
-            result = store.admit(token, raw, record, allow_completion=True)
+            result = store.admit(token, raw, record)
             expected_refused = {name(step) for step in (cut, *downstream)}
             results = {item["run_key"]: item for item in result["items"]}
             assert {key for key, item in results.items() if item["disposition"] == "rejected"} == expected_refused
@@ -690,7 +779,7 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
 
         monkeypatch.setattr(inline_host, "admit", admit_after_live_binding)
         ran = (run(target), run("independent"))
-        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, confirmed=(run("train"),))
+        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), long_run=LONG_RUN_THRESHOLD, named=ran, confirmed=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 
@@ -874,7 +963,9 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
         refused = expect(client.post(runs, json=body), 422)
-        assert refused.json() == {"refusals": [{"code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")]}]}
+        assert refused.json() == {"refusals": [{
+            "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")], "reasons": [{"cause": "train"}],
+        }]}
         assert cli_json("analyze", code=2) == refused.json()["refusals"][0]
         assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
@@ -953,6 +1044,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {job["id"] for job in inline_host.jobs(project=project_id)} == set(by_id)
         assert projection(rev) == (elements, report)
 
+        # A window's reads keep the request's check here and the address's at the edit, which the undone edit joins.
+        requested_train_runs(client, project_id, rev)
         definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
         save_project(folders.root / project, Project.model_validate(definition))
         edited = revision()
@@ -981,6 +1074,23 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert expect(client.get(previous_url)).content == figure_response.content
         code, out, _ = command(client.app.state, "status", folder)
         assert code == 0 and "bounds_scale" in out
+
+        params = analysis["operations"]["summarize"]["params"]
+        del params["bounds_scale"]
+        train_label = definition["steps"]["train"]["label"]
+        requested_train_runs(client, project_id, edited)
+        definition["steps"]["train"]["label"] = f"{train_label} again"
+        save_project(folders.root / project, Project.model_validate(definition))
+        undone = requested_train_runs(client, project_id, revision())["window_map"]
+        shown = {element["name"]: request for element in undone["analysis_elements"] for request in element["requests"]}
+        (shown["report"],) = (row["light"] for row in undone["rows"] if row["key"]["step"] == "report")
+        for name, first in {**elements, "report": report["light"]}.items():
+            assert shown[name]["result"]["job_id"] == first["result"]["job_id"]
+            assert shown[name].get("previous") is None, f"{name} names its result as its own previous one"
+        definition["steps"]["train"]["label"] = train_label
+        params["bounds_scale"] = 2.0
+        save_project(folders.root / project, Project.model_validate(definition))
+        assert revision() == edited
 
         rerun = expect(client.post(runs, json={**body, "revision": edited, "token": token("report-edited")}), 202)
         rerun = rerun.json()["items"]
@@ -1562,10 +1672,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert product.layout.meta.panels["speed"].model_dump(exclude_none=True) == {
             "time": {}, "time_title": "Time", "x_axis": "x", "y_axis": "y",
         }
-        assert [run.model_dump() for run in product.layout.meta.runs["speed"]] == [
-            {"job_id": by_request[request]["id"], "request_id": request}
-            for request in evaluation_ids
-        ]
+        assert by_trial["result"]["drawn_from"] == [by_request[request]["id"] for request in evaluation_ids]
         assert [trace.meta.model_dump() for trace in product.data] == [
             {"layer": "trial-speed", "group": {"member": member, "condition": condition, "trial": trial}}
             for member, condition in zip(members, conditions, strict=True) for trial in TRIALS

@@ -331,14 +331,14 @@ def _terminate_process_group(process: subprocess.Popen[str]) -> tuple[str, str]:
     if process.poll() is None:
         try:
             os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS refuses a group that holds only zombies.
             pass
     try:
         return process.communicate(timeout=_CHILD_TERMINATION_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         return process.communicate(timeout=_CHILD_TERMINATION_GRACE_SECONDS)
 

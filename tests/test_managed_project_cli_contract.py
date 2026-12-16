@@ -1,6 +1,8 @@
 """Require every managed command to honor the shared CLI output contract."""
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ from feedbax.contracts.refusal import Refusal, declared_refusals
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
+    STUDIO_WRITE_LOCK_FILENAME,
     ProjectConfiguration,
     dump_text_project,
     read_text_project_snapshot,
@@ -28,8 +31,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.refusal import Refused, RevisionChanged
-from feedbax.project_folder import resave_project_declaration
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
 from tests.support.refusals import written_refusals
@@ -56,6 +58,13 @@ def host(inline_host):
             inline_host.stop(live, "checkpoint")
 
 
+@pytest.fixture
+def check(backend_at, tmp_path_factory):
+    """``feedbax check <args>`` in a backend whose projects folder does not hold the checked project."""
+    state = backend_at(tmp_path_factory.mktemp("projects"))
+    return lambda *args, **options: command(state, "check", *args, **options)
+
+
 def _write_advice_project(root, documents, *, initialize_store=True):
     project = Project.model_validate({"documents": documents})
     files = dump_text_project(project, ProjectConfiguration(project="study", store="results"), registries=application_regions())
@@ -67,7 +76,7 @@ def _write_advice_project(root, documents, *, initialize_store=True):
         ImmutableArtifactBlobProvider(root / "results").store_object(b"family advice check")
 
 
-def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, capsys):
+def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, check):
     def document(schema, label, payload):
         return {"schema": schema, "label": label, "payload": payload}
 
@@ -117,10 +126,10 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
     _write_advice_project(tmp_path, documents)
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
 
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    result = CheckResult.model_validate_json(captured.out)
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    assert err == ""
+    result = CheckResult.model_validate_json(out)
     assert not result.findings and result.scope == ProjectScope(kind="project")
     expected = {
         ("documents/cost.json", "/payload/terms", ("early", "late")),
@@ -129,16 +138,18 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
     }
     assert {(item.address, item.path, item.members) for item in result.advice} == expected
     assert all(item.count == 2 and item.code == "unrolled_member_family" for item in result.advice)
-    assert main(["check", str(tmp_path / "study.feedbax")]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    assert len(captured.out.splitlines()) == 3
+    code, out, err = check(cwd=tmp_path)
+    assert code == 0
+    assert err == ""
+    assert len(out.splitlines()) == 3
     for item in result.advice:
-        assert f"Advice {item.address}:{item.path} {item.detail}" in captured.out
-    assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+        assert f"Advice {item.address}:{item.path} {item.detail}" in out
+    after = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert after.pop(Path(STUDIO_WRITE_LOCK_FILENAME)) == b""
+    assert after == before
 
 
-def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys):
+def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, check):
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
     _write_advice_project(tmp_path, {
         "base": {"schema": schema, "label": "Base", "payload": {
@@ -150,10 +161,10 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
         "copy": {"schema": schema, "label": "Copy", "base": {"document": "second"}},
     }, initialize_store=False)
 
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    report = CheckResult.model_validate_json(captured.out)
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    assert err == ""
+    report = CheckResult.model_validate_json(out)
     assert report.scope == ProjectScope(kind="project") and not report.findings
     (item,) = report.advice
     assert (item.address, item.path, item.members, item.count) == (
@@ -161,18 +172,18 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     )
     store = tmp_path / "results"
     assert not store.exists()
-    assert main(["check", str(tmp_path), "--attempt", "missing", "--json"]) == 2
-    captured = capsys.readouterr()
-    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
+    code, out, err = check(tmp_path, "--attempt", "missing", "--json")
+    assert code == 2
+    assert out == "" and written_refusals(err)[0].code == "project_file_unavailable"
     assert not store.exists()
     store.mkdir()
-    assert main(["check", str(tmp_path), "--store", "--json"]) == 2
-    captured = capsys.readouterr()
-    assert captured.out == "" and written_refusals(captured.err)[0].code == "project_file_unavailable"
+    code, out, err = check(tmp_path, "--store", "--json")
+    assert code == 2
+    assert out == "" and written_refusals(err)[0].code == "project_file_unavailable"
     assert not tuple(store.iterdir())
 
 
-def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, capsys, monkeypatch):
+def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, check, monkeypatch):
     from feedbax.application import project_parsimony
 
     deletions = []
@@ -202,8 +213,9 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    result = CheckResult.model_validate_json(capsys.readouterr().out)
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    result = CheckResult.model_validate_json(out)
     assert {(item.code, item.address, item.path) for item in result.advice} == {
         ("restated_default", "study.feedbax", "/sweep"),
         ("restated_default", "study.feedbax", "/variants"),
@@ -215,13 +227,14 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
     deletions.clear()
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    assert not CheckResult.model_validate_json(capsys.readouterr().out).advice
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    assert not CheckResult.model_validate_json(out).advice
     assert not deletions
 
 
 @pytest.mark.parametrize("with_variants", [False, True])
-def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, capsys, with_variants):
+def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, backend_at, tmp_path_factory, with_variants):
     project = managed_train_project()
     if with_variants:
         project.sweep = Sweep.model_validate({"rows": {"first": {}, "second": {"patches": {
@@ -242,18 +255,21 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    before = read_text_project_snapshot(tmp_path)
+    state = backend_at(tmp_path_factory.mktemp("projects"))
+    folders = state.project_folders
+    before = folders.read_native(tmp_path)
     plan = compile_project(before.project, application_registries())
     requests = {run.key: run.request_id for run in plan.runs}
     assert len(requests) == (2 if with_variants else 1) and not plan.diagnostics
 
-    assert main(["check", str(path), "--attempt", "some-run", "--fix-declaration", "--json"]) == 2
-    assert written_refusals(capsys.readouterr().err)[0].code == "invalid_arguments"
+    code, out, err = command(state, "check", path, "--attempt", "some-run", "--fix-declaration", "--json")
+    assert code == 2
+    assert written_refusals(err)[0].code == "invalid_arguments"
     assert path.read_bytes() == old
-    assert main(["check", str(path), "--fix-declaration", "--json"]) == 0
-    captured = capsys.readouterr()
-    report = CheckResult.model_validate_json(captured.out)
-    assert not captured.err and not report.findings
+    code, out, err = command(state, "check", path, "--fix-declaration", "--json")
+    assert code == 0
+    report = CheckResult.model_validate_json(out)
+    assert not err and not report.findings
     assert not any(advice.code == "restated_default" and advice.address == name for advice in report.advice)
 
     after = read_text_project_snapshot(tmp_path)
@@ -261,9 +277,11 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert after.configuration == before.configuration
     assert after.manifest == before.manifest
     assert {run.key: run.request_id for run in compile_project(after.project, application_registries()).runs} == requests
-    assert resave_project_declaration(after) is after
+    assert folders.open_native_folder(tmp_path)[0].snapshot.revision == after.revision
+    resaved = folders.read_native(tmp_path)
+    assert folders.resave_declaration(resaved) is resaved
     with pytest.raises(Refused) as changed:
-        resave_project_declaration(before)
+        folders.resave_declaration(before)
     assert isinstance(changed.value.refusals[0], RevisionChanged)
     assert path.read_bytes() == original[name]
 
@@ -288,12 +306,12 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs", "help"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
     def call(args, expected_exit, response=None):
-        if PROJECT_COMMANDS.get(args[0]) is not None and PROJECT_COMMANDS[args[0]].backend:
+        if args[0] in PROJECT_COMMANDS:
             code, out, err = command(state, *args)
         else:
             code = main(args)
@@ -369,7 +387,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert not problems
     with TestClient(app) as client:
         folders = app.state.project_folders
-        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
+        opened = folders.open_native_selection(folders.locations.document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
@@ -447,7 +465,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     )
 
 
-def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsys):
+def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, check):
     def evaluate(label, subject, *, seed=1, base=None, **inputs):
         inline = {"evaluation_type": "feedbax.rollout", "params": {"seed": seed}}
         return {
@@ -476,8 +494,9 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(data)
 
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    report = CheckResult.model_validate_json(capsys.readouterr().out)
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    report = CheckResult.model_validate_json(out)
     found = {(item.path, frozenset(item.members)) for item in report.advice if item.code == "sibling_steps"}
     assert {members for _, members in found} == {
         frozenset({"fast", "slow", "slow-copy", "noisy"}), frozenset({"fast-states", "slow-states"}),
@@ -485,7 +504,7 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
     assert ("/inputs/model", frozenset({"fast-states", "slow-states"})) in found
 
 
-def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_group(tmp_path, capsys):
+def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_group(tmp_path, check):
     """Caught: advice names two steps of one label in different groups alike, or a redundant label's group is not
     returned as its path."""
     def evaluate(label, group, subject):
@@ -502,8 +521,9 @@ def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_
     }})
     save_project(tmp_path, project, name="study")
 
-    assert main(["check", str(tmp_path), "--json"]) == 0
-    raw = json.loads(capsys.readouterr().out)
+    code, out, err = check(tmp_path, "--json")
+    assert code == 0
+    raw = json.loads(out)
     siblings = [item for item in raw["advice"] if item["code"] == "sibling_steps"]
     assert any({"fast", "slow"} <= set(item["members"]) for item in siblings)
     detail = next(item["detail"] for item in siblings if {"fast", "slow"} <= set(item["members"]))
@@ -560,6 +580,89 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
 
+
+def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at_admission(
+    inline_host, tmp_path, backend_at,
+):
+    """Caught: between a success of a request and the next read that ends the stopped attempt's held record, a Resume
+    of that attempt was admitted and ran the request again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.contracts.refusal import Place, Refused, RunHasResult
+    from feedbax.jobs import resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, _ = command(state, "run", declaration, "train", "--json")
+    assert code == 0
+    assert ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(Refused) as refused:
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "late", guards=())
+    (refusal,) = refused.value.refusals
+    assert isinstance(refusal, RunHasResult) and refusal.run.step == "train"
+    assert refusal.text() == f"{Place(variant=key.variant, step=key.step, row=key.row).key()} already has a result. A result is not resumed."
+    assert not re.search(r"[0-9a-f]{12}", refusal.text())
+
+
+
+def test_run_again_until_an_update_after_a_result_resumes_to_the_end(inline_host, tmp_path, backend_at):
+    """Caught: a Run Again stopped by Run Until after its request had a result could not be resumed, since the result
+    it was admitted over refused the Resume; or its resumed continuation could not be resumed in turn."""
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def submitted(*args):
+        code, out, err = command(state, *args, "--json")
+        assert code == 0, (out, err)
+        return ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)
+
+    assert submitted("run", declaration, "train")["state"] == "succeeded"
+    assert submitted("run", declaration, "train", "--again", "--until", "5")["state"] == "stopped"
+    for until, state_after in ((("--until", "10"), "stopped"), ((), "succeeded")):
+        code, out, err = command(state, "resume", declaration, "train", *until)
+        assert code == 0, (out, err)
+        last = ended(inline_host, out.split()[-1])
+        assert last["state"] == state_after, last["outcome"]
+    assert last["checkpoint"]["completed_updates"] == 15
+
+
+def test_resume_of_a_stopped_train_whose_own_continuation_succeeded_is_refused(inline_host, tmp_path, backend_at):
+    """Caught: a stopped attempt whose Resume had already made the request's result could be resumed again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.contracts.refusal import Refused, RunHasResult
+    from feedbax.jobs import resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, err = command(state, "resume", declaration, "train")
+    assert code == 0, (out, err)
+    assert ended(inline_host, out.split()[-1])["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(Refused) as refused:
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "again", guards=())
+    assert [type(refusal) for refusal in refused.value.refusals] == [RunHasResult]
 
 def _listed_outputs(state, project, *addresses):
     from feedbax.contracts.result_keeping import StudioResultOutputList
@@ -690,6 +793,55 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "unknown_side_run"
 
+
+
+def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.contracts.jobs import StudioActivityJob
+    from feedbax.host import HostClient
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, written_refusals(err) if code else err
+
+    code, out, _ = call("run", declaration, "train", "--json")
+    assert code == 0
+    (item,) = StudioJobSubmission.model_validate_json(out).items
+    code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 2 and problems[0].code == "job_conflict"
+    ended(inline_host, item.job_id)
+    code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 0 and StudioActivityJob.model_validate_json(out).seen
+    code, _, problems = call("jobs", "dismiss", "no-such-job", "--project-dir", declaration, "--json")
+    assert (code, problems[0].code) == (2, "job_missing")
+
+
+def test_a_run_whose_machine_opening_failed_is_dismissed_from_the_command_line(tmp_path, backend_at):
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.orchestration.session_jobs import recorded_failed_openings
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects)
+    at = CommandBackend(state, tmp_path, {})
+    project = at.open_project(declaration)
+    store = state.project_folders.read_authored_snapshot(project, revision=None).store_path
+    (key,) = (row.key for row in at.compile_steps(declaration, ["train"]).plan.rows if row.key.step == "train")
+    controller = FailedOpenings(tmp_path / "controller")
+    controller.failed(project, store, key.row, variant=key.variant, step=key.step)
+    state.remote_runs = ProjectRemoteRuns(CountedOwner((controller.driver.root,), controller.openings))
+
+    assert command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration)[:2] == (0, "train\tdismissed\n")
+    assert recorded_failed_openings(controller.driver.root, project, store) == ()
+    code, _, err = command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration, "--json")
+    assert (code, written_refusals(err)[0].code) == (2, "no_failed_opening")
 
 
 def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(

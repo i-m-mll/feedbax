@@ -20,7 +20,7 @@ import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHel
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { knownRun, pendingRun, type NamedRun } from '../namedRun';
-import { savedRunId } from '../projectWindowPlan';
+import { savedRunId } from '../planShares';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/Button';
@@ -465,6 +465,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    */
   const refused = evaluate && answerKind(attachments.error) === 'refused' ? shownError(attachments.error)
     : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0] && studioProblemDetail(attachments.data.problems[0]) : undefined;
+  /** Why the evaluation does not run the Model its picker names, whether or not that Model can be drawn. */
+  const unfit = evaluate ? attachments.data?.problems?.find(({ at }) => at?.path === 'payload.trial_documents.model') : undefined;
   /** A selected value's Model is the one its runs read; what it removes from the document is drawn as a ghost. */
   const shownModel = evaluate && !refused ? effectiveModel : valueRuns && projection.data?.resolved_model || model?.value;
   const drawnModel = useMemo(() => shownModel && withRemoved(shownModel, removed), [shownModel, removed]);
@@ -627,7 +629,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       : field.address.element.kind === 'field' ? elementFieldHelp(field.address.element) : undefined;
     return {
       owner: addressKey(ownerAddress),
-      field: { ...model, id: fieldName(field.address), help, reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined },
+      field: { ...model, id: fieldName(field.address), help,
+        reason: field.problems?.[0]?.reason ?? problems?.find(({ address }) => addressKey(address) === addressKey(field.address))?.reason,
+        span: field.problems?.[0]?.span ?? undefined },
     };
   }));
   /** The fields a selected owner projects for itself; a composite's Inspector also lists those of its exposed members. */
@@ -1192,12 +1196,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
   const effectiveInterior = effectiveModel ? modelPath(effectiveModel, currentPath).owner.interior : interior;
   const effective = chains(effectiveInterior);
-  /**
-   * The document the shown one's differences are from: its base, or in an evaluation the nearest document the read one
-   * shares with the subject's.
-   */
-  const comparedName = evaluate ? attachments.data?.changed_from ?? undefined
-    : baseOf(saved.project.documents, model?.id);
+  /** The document the shown one's differences are from. */
+  const comparedName = baseOf(saved.project.documents, model?.id);
   const compared = (() => {
     const parsed = comparedName && StoredModelDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, comparedName));
     if (!parsed || !parsed.success) return undefined;
@@ -1945,7 +1945,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
 
   return {
     documentId: model?.id,
-    refusal: refused,
+    refusal: refused ?? (unfit && studioProblemDetail(unfit)),
     path: model && (!!entry || !!resolved?.entries.length || readOnly && !editTopology) && <>
       {entry && <span className="flex min-w-0 items-center gap-1" data-entry-scope>
         <span className="min-w-0 truncate">{entry.set} › {entry.label}</span>

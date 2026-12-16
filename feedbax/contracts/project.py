@@ -124,7 +124,8 @@ def apply_document_edit(
         ensure_value_collection(root, parts, value, path=edit.path)
     elif isinstance(edit, OrderProjectValue):
         _keyed_collection_parts(edit.path, keyed_collection)
-        _order_collection(_difference_object(root, parts, edit.path), edit.order)
+        ordered = _ordered(_difference_object(root, parts, edit.path), edit.order)
+        apply_value_patch_in_place(root, parts, "replace", ordered, path=edit.path)
     else:
         apply_value_patch_in_place(root, parts, edit.op, value, path=edit.path)
 
@@ -322,11 +323,8 @@ def _keyed_collection_parts(path: str, keyed_collection: KeyedCollectionPath) ->
     return parts
 
 
-def _order_collection(collection: Payload, order: Sequence[str]) -> None:
-    ordered = {key: collection[key] for key in order if key in collection}
-    ordered.update(collection)
-    collection.clear()
-    collection.update(ordered)
+def _ordered(collection: Payload, order: Sequence[str]) -> Payload:
+    return {key: collection[key] for key in order if key in collection} | collection
 
 
 class SharedCopy:
@@ -381,7 +379,10 @@ def apply_differences(
         else:
             parent.pop(key, None)
     for path, difference in sorted(orders, key=lambda item: item[0].count("/")):
-        _order_collection(owned_object(_keyed_collection_parts(path, keyed_collection), path), difference.order)
+        collection = owned_object(_keyed_collection_parts(path, keyed_collection), path)
+        ordered = _ordered(collection, difference.order)
+        collection.clear()
+        collection.update(ordered)
     return result.root
 
 
@@ -418,12 +419,6 @@ def based_on(documents: Mapping[str, Document], name: str) -> tuple[str, ...]:
         other for other, document in documents.items()
         if isinstance(document, BasedDocument) and not document.base.unresolved and document.base.document == name
     ))
-
-
-def nearest_shared_base(documents: Mapping[str, Document], left: str, right: str) -> str | None:
-    """The nearest document in both base chains, which may be either document itself."""
-    shared = set(base_chain(documents, right))
-    return next((name for name in base_chain(documents, left) if name in shared), None)
 
 
 class InlineBase(StrictModel):
@@ -566,22 +561,36 @@ def step_text(path: Sequence[str], label: str) -> str:
     return PATH_SEPARATOR.join((*path, label))
 
 
-def _step_chain(steps: Mapping[str, Step], name: str) -> tuple[str, ...]:
-    """``name`` followed by the step it is based on, that step's base, and so on; a cycle or a missing step ends it."""
-    chain: list[str] = []
+def _lineage_walk(steps: Mapping[str, Step], name: str) -> tuple[tuple[str, ...], str | None]:
+    members: list[str] = []
     current = name
-    while current not in chain and (step := steps.get(current)) is not None:
-        chain.append(current)
+    while current not in members:
+        if (step := steps.get(current)) is None:
+            return tuple(members), current
+        members.append(current)
         if not isinstance(step.base, StepBase) or step.base.unresolved:
             break
         current = step.base.step
-    return tuple(chain)
+    return tuple(members), None
+
+
+def step_lineage(steps: Mapping[str, Step], name: str) -> tuple[str, ...]:
+    """``name`` followed by the step it is based on, that step's base, and so on; a cycle, a missing step or a base
+    marked unresolved ends it. The one walk of a step's base chain."""
+    return _lineage_walk(steps, name)[0]
+
+
+def step_lineage_reads(steps: Mapping[str, Step], name: str) -> tuple[str, ...]:
+    """The names a composition of step ``name`` depends on: its lineage and the missing step that ends it, whose
+    appearance would change the composition."""
+    members, missing = _lineage_walk(steps, name)
+    return members if missing is None else (*members, missing)
 
 
 def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetField]:
     """The Sets step ``name`` uses in trials: those of its base step, changed by its own."""
     fields: dict[str, TrialSetField] = {}
-    for member in reversed(_step_chain(steps, name)):
+    for member in reversed(step_lineage(steps, name)):
         fields = merge_named(fields, steps[member].set_fields)
     return fields
 
@@ -593,14 +602,14 @@ def _chain_keep(steps: Mapping[str, Step], chain: Sequence[str]) -> bool | None:
 def step_keep(steps: Mapping[str, Step], name: str) -> bool:
     """Whether Analyze step ``name`` keeps the outputs of its operations that do not set their own: its own setting,
     else that of the nearest step in its base chain that has one, else kept."""
-    keep = _chain_keep(steps, _step_chain(steps, name))
+    keep = _chain_keep(steps, step_lineage(steps, name))
     return True if keep is None else keep
 
 
 def step_kept_outputs(steps: Mapping[str, Step], name: str) -> tuple[bool | None, dict[str, bool]]:
     """Evaluate step ``name``'s ``keep``, from its base chain as ``step_keep`` reads it but None where no step sets
     it, and its ``keep_outputs`` added to those of its base chain."""
-    chain = _step_chain(steps, name)
+    chain = step_lineage(steps, name)
     marked: dict[str, bool] = {}
     for member in reversed(chain):
         marked |= steps[member].keep_outputs

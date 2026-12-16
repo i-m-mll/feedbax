@@ -17,7 +17,7 @@ from feedbax.contracts.studio_scope import StoreKind, StudioStoreChoice
 from feedbax.planner.project_plan import ProjectPlan, compile_project
 from feedbax.project_folder import ProjectFolder, RevisionPlan, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_folder import revision_changed
 from feedbax.web.services.store_choice import EditStore, choose_store
 

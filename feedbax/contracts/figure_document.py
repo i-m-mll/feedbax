@@ -408,10 +408,10 @@ StoredFigureSource = StoredFigureDocument | FigureTemplateRef
 
 
 PLOTLY_FIGURE_ROLE = "figure"
-PLOTLY_MEDIA_TYPE = "application/json"
+PLOTLY_MEDIA_TYPE = "application/vnd.feedbax.figure+json"
 
 
-class PlotlyFigurePort(StrictModel):
+class PlotlyFigurePort(SharedModel):
     """Plan declaration for an eventual saved Plotly figure product."""
 
     kind: Literal["plotly_figure"] = "plotly_figure"

@@ -8,11 +8,12 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from pydantic import JsonValue
+from pydantic_core import to_json
 
 from feedbax._recent import Recent
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, read_payload, shared_by_content
 from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_storage import lower_expression, rename_expression_references
@@ -207,6 +208,10 @@ def _attachment_links(
     return resolve_effective_model(model, components, tuple(writes)), tuple(remaining)
 
 
+class MissingTaskVariable(ValueError):
+    """A Model's intervention reads a variable that its Task lacks."""
+
+
 type SetOrigins = dict[tuple[str, str], tuple[str, ...]]
 """Where a Task member the Sets in trials generate was authored: a ``("variables", id)`` or ``("links", field)`` of the
 lowered Task, to its path from the step's root."""
@@ -311,7 +316,7 @@ class _Union:
             reference = operand.variable
             variable = next((variable for variable in self.variables if variable.id == reference), None)
             if variable is None:
-                raise ValueError(f"Intervention {attachment.id!r} links to missing Task variable {reference!r}.")
+                raise MissingTaskVariable(f"An intervention reads Task variable {reference!r}, which the Task does not have.")
             id = scoped_set_member_id(*self.scope, context, attachment.id, key)
             self.signals.append(Signal(
                 id=id, name=id, type=variable.type,
@@ -953,6 +958,105 @@ def lower_trial_interventions(
         return model, task
     paired = task.model_copy(update={"links": links}) if links != task.links else task
     return _Union(base, paired, components, labels=labels).finish()
+
+
+type _Placed = tuple[ModelDocument, TaskDocument, SetOrigins, TaskFieldLabels | None]
+PLACED: Recent[tuple, _Placed] = Recent(512)
+"""Placements of Sets and interventions in trials, by the part of the Model that `place_in_trials` gives each."""
+
+
+def place_in_trials(
+    model: ModelDocument, task: TaskDocument, components: ComponentRegistry, *,
+    functions: FunctionRegistry | None = None, labels: TaskFieldLabels | None = None,
+    sets: tuple[Mapping[str, TrialSetField], Callable[[str], Document | None]] | None = None,
+    pair_listed_trials: bool = False,
+) -> tuple[ModelDocument, TaskDocument, SetOrigins]:
+    """`lower_trial_sets`, or `lower_trial_interventions` without ``sets``, once for the Models that differ only in the
+    fields of components that no entry of the Sets names."""
+    fields, read = sets if sets is not None else ({}, None)
+    named: frozenset[tuple[str, ...]] = frozenset()
+    documents = []
+    for axis, placement in sorted(fields.items()):
+        assert read is not None
+        try:
+            set_key, document = composed_set(read, placement.axis.set)
+        except ValueError:
+            break  # The lowering states why the Set cannot be read.
+        labelled = read(placement.axis.set) if labels is not None and placement.axis.label is None else None
+        documents.append((set_key, labelled.label if labelled is not None else None))
+        named |= frozenset(json_pointer_parts(path) for entry in document.entries.values() for path in entry.differences)
+    part = _placed_part(model, named)
+    key = (
+        components, functions, content_key(part), content_key(task), content_key(fields), tuple(documents),
+        None if labels is None else to_json(labels), sets is None, pair_listed_trials,
+    )
+    if (placed := PLACED.get(key)) is None:
+        stated = None if labels is None else TaskFieldLabels(
+            dict(labels.variables), dict(labels.signals), dict(labels.interventions),
+        )
+        if sets is None:
+            placed = *lower_trial_interventions(part, task, components, labels=stated), {}, stated
+        else:
+            assert read is not None and functions is not None
+            placed = *lower_trial_sets(
+                part, task, fields, read, components, functions=functions, pair_listed_trials=pair_listed_trials,
+                labels=stated,
+            ), stated
+        PLACED.put(key, placed)
+    placed_model, placed_task, origins, stated = placed
+    if labels is not None and stated is not None:
+        labels.variables.update(stated.variables)
+        labels.signals.update(stated.signals)
+        labels.interventions.update(stated.interventions)
+    return _with_fields(placed_model, part, model), placed_task, dict(origins)
+
+
+_PARTS: Recent[tuple, ModelDocument] = Recent(512)
+
+
+@shared_by_content(_PARTS)
+def _placed_part(model: ModelDocument, named: frozenset[tuple[str, ...]]) -> ModelDocument:
+    """``model`` with no fields in each causal component that no path of ``named`` reaches. A curl field keeps its own,
+    whose activation an entry's links can switch."""
+    def part(interior: GraphInterior, scope: tuple[str, ...]) -> GraphInterior:
+        components = {}
+        for name, component in interior.components.items():
+            at = (*scope, "components", name)
+            if isinstance(component, CompositeComponent):
+                if isinstance(component.interior, GraphInterior):
+                    component = component.model_copy(update={"interior": part(component.interior, (*at, "interior"))})
+            elif component.fields and component.type != "feedbax.CurlField" and not any(
+                path[:len(at)] == at[:len(path)] for path in named
+            ):
+                component = component.model_copy(update={"fields": {}})
+            components[name] = component
+        return interior.model_copy(update={"components": components})
+
+    return model.model_copy(update={"interior": part(model.interior, ("interior",))})
+
+
+def _with_fields(placed: ModelDocument, part: ModelDocument, model: ModelDocument) -> ModelDocument:
+    """``placed``, lowered from ``part`` of ``model``, with the fields that ``part`` leaves out.
+
+    A field the lowering wrote keeps what it wrote, so the check of the published Model's owners sees the change."""
+    def restored(placed: GraphInterior, part: GraphInterior, whole: GraphInterior) -> GraphInterior:
+        components = dict(placed.components)
+        for name, component in whole.components.items():
+            given, left = components[name], part.components[name]
+            if isinstance(component, CompositeComponent):
+                if isinstance(component.interior, GraphInterior):
+                    components[name] = given.model_copy(update={
+                        "interior": restored(given.interior, left.interior, component.interior),
+                    })
+            elif content_key(given) == content_key(left):
+                components[name] = component
+            elif component.fields and not left.fields:
+                components[name] = given.model_copy(update={"fields": component.fields | given.fields})
+        return placed.model_copy(update={"components": components})
+
+    if content_key(placed) == content_key(part):
+        return model
+    return placed.model_copy(update={"interior": restored(placed.interior, part.interior, model.interior)})
 
 
 def trial_switch_refusals(

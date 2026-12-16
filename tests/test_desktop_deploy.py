@@ -241,3 +241,25 @@ def test_a_deploy_deferred_by_a_scripts_window_names_it_and_installs_when_the_sc
     assert machine.installs == [first, first] and machine.installed_keys == machine.keys(first)
     waited = f"when remote_resume_smoke.py (pid {script.pid}) closes Point-mass reaching"
     assert [wait["for"] for wait in timings(machine)[-1]["waits"]] == [waited], "the record says what the wait was for"
+
+
+def test_a_production_deploy_removes_fixture_state_neither_declared_nor_installed(deploy):
+    seal = importlib.import_module("seal")
+    names = (*deploy.DECLARED_FIXTURES, "undeclared", "installed")
+    for name in names:
+        (deploy.state(name) / "checkout").mkdir(parents=True)
+    (seal.fixtures() / "installed").mkdir(parents=True)
+    deploy.remove_undeclared_fixture_states()
+    assert {entry.name for entry in (deploy.state() / "fixtures").iterdir()} == {*deploy.DECLARED_FIXTURES, "installed"}
+
+
+def test_resolving_the_uv_binary_removes_other_versions(deploy, tmp_path):
+    cache, target = tmp_path / "inputs", "aarch64-apple-darwin"
+    for version in ("0.1.0", "0.2.0"):
+        binary = cache / "uv" / version / target / "uv"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(version.encode())
+    current = cache / "uv" / "0.2.0" / target / "uv"
+    pins = {"UV_VERSION": "0.2.0", "UV_URL": "unused"}
+    assert deploy._uv_binary(cache, pins, target, deploy.sha256(current)) == current
+    assert [entry.name for entry in (cache / "uv").iterdir()] == ["0.2.0"]

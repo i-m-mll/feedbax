@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
-from feedbax.cli import main
+from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.request_identity import encode_request
@@ -29,6 +29,7 @@ from feedbax.web.api.components import router as component_router
 from feedbax.web.api.help import router as help_router
 from feedbax.web.api.projects import router
 from feedbax.application.composition import load_application
+from tests.support.commands import command
 from tests.support.installed_package import install_discovery_fixture
 from tests.support.hang import HANG_SECONDS
 
@@ -45,7 +46,7 @@ def _child_environment(installed_site: Path) -> dict[str, str]:
     return os.environ | {"PYTHONPATH": os.pathsep.join((str(installed_site), *filter(None, paths)))}
 
 
-def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, monkeypatch, capsys):
+def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, monkeypatch):
     monkeypatch.syspath_prepend(str(installed_site))
     state = load_application()
     app = FastAPI()
@@ -58,9 +59,10 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     client = TestClient(app)
     response = client.get("/api/projects/authoring/catalog")
     assert response.status_code == 200
-    assert main(["describe"]) == 0
+    code, out, _ = command(app.state, "describe")
+    assert code == 0
     catalog = response.json()
-    described = json.loads(capsys.readouterr().out)
+    described = json.loads(out)
     assert set(catalog["registries"]) == {"training_methods", "synthesis_methods", "python_tasks", "figure_templates"}
     assert "document_families" not in catalog
     assert len(response.content) <= 200_000
@@ -129,7 +131,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     )
     spec = AnalysisRequestSpec(analysis_type=_ANALYSIS, params={"increments": [3, 4], "unit": "test"})
     request = store_request(store, encode_request(spec, {
-        "source": (InputMember(key="source", reference=ProductRef(request_id=producer.id, role="source")),),
+        "source": (InputMember(reference=ProductRef(request_id=producer.id, role="source")),),
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
     delivery = LightDelivery(
@@ -140,7 +142,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     payload.write_text(delivery.model_dump_json())
     origins = {producer.id: published.ref.model_dump(mode="json")}
     bindings = tmp_path / "bindings.json"
-    raw_bindings = json.dumps({"bindings": [], "origins": origins}).encode()
+    raw_bindings = json.dumps({"kind": "light", "model": None, "origins": origins}).encode()
     bindings.write_bytes(raw_bindings)
     log = tmp_path / "events.jsonl"
     log.touch()
@@ -156,8 +158,8 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
                 "FEEDBAX_HOST_SCRATCH": str(tmp_path),
                 "FEEDBAX_HOST_LOG": str(tmp_path / "log"),
                 "FEEDBAX_HOST_FRAME": str(tmp_path / "frame.json"),
-                "FEEDBAX_HOST_COMPLETION_BINDINGS": str(bindings),
-                "FEEDBAX_HOST_COMPLETION_BINDINGS_SHA256": sha256(raw_bindings).hexdigest(),
+                "FEEDBAX_HOST_BOUND_INPUTS": str(bindings),
+                "FEEDBAX_HOST_BOUND_INPUTS_SHA256": sha256(raw_bindings).hexdigest(),
             },
             timeout=HANG_SECONDS, text=True, capture_output=True,
         )
@@ -165,7 +167,8 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     def publish(provider):
         result = _result(log)
         return publish_light_success(
-            delivery.model_dump(mode="json"), "test-attempt", request.id, origins, result["products"],
+            delivery.model_dump(mode="json"), "test-attempt", request.id,
+            delivered({"kind": "light", "model": None, "origins": origins}), result["products"],
             provider=provider,
         )
 
@@ -217,13 +220,34 @@ def test_a_worker_refuses_a_declaration_that_changed_after_planning(installed_si
     assert _result(log) is None, "the worker computed under a declaration it was not admitted with"
 
 
+_DESCRIBE_IN_A_BACKEND = """
+import asyncio, sys
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+
+from feedbax.application.composition import compose_application
+from feedbax.bin.project_commands import run_project_command
+
+state = SimpleNamespace(bootstrap_state=asyncio.run(compose_application()))
+stdout, stderr = StringIO(), StringIO()
+code = run_project_command(state, ["describe"], cwd=Path.cwd(), environment={}, stdout=stdout, stderr=stderr)
+sys.stdout.write(stdout.getvalue())
+sys.stderr.write(stderr.getvalue())
+raise SystemExit(code)
+"""
+
+
+@pytest.mark.real_process("A process imports an installed package that fails, as a backend does, and describes it.")
 def test_describe_fails_if_an_installed_package_cannot_import(installed_site, tmp_path):
+    """Caught: a backend, which serves without a package that fails to import, answering `describe` as if the package
+    were not installed."""
     broken_site = shutil.copytree(installed_site, tmp_path / "broken-site")
     (broken_site / "entry_point_provider" / "declarations" / "broken.py").write_text(
         "raise ImportError('fixture import failed')\n",
     )
     result = subprocess.run(
-        [sys.executable, "-m", "feedbax", "describe"],
+        [sys.executable, "-c", _DESCRIBE_IN_A_BACKEND],
         env=_child_environment(broken_site),
         timeout=HANG_SECONDS, text=True, capture_output=True,
     )

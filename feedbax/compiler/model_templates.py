@@ -118,8 +118,7 @@ def _composite(
         raise ValueError(f"The template {name} requires its own step length")
     unsupported = [
         field for field in (
-            "additive_channel_adapters", "derived_dimensions", "barnacles", "user_ports",
-            "taps", "retained_observables", "parameter_constraints",
+            "derived_dimensions", "user_ports", "parameter_constraints",
         )
         if getattr(graph, field)
     ]

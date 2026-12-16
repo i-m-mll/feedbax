@@ -125,6 +125,11 @@ export function bindGesture(command: object, key: string, target: HeldTarget, vi
   if (key) gate.bound.set(key, { target, at: bindCount });
 }
 
+/** Makes `command` do what `latest`, bound after it, does. */
+export function rebindGesture(command: object, latest: object) {
+  bindings.set(command, bindings.get(latest)!);
+}
+
 /**
  * Invokes a command: at once when nothing is held before it and the workspace is settled or the command only changes
  * the view, else held, unless its target says otherwise.

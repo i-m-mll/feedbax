@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Check } from 'lucide-react';
-import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { memo, useContext, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
 import { SeenStatusMark, StatusMark, statusCounted, statusTone, UnreadStatus, uncountedRun, unreadFill } from '@/components/ui/StatusMark';
 import {
@@ -14,7 +14,7 @@ import {
   studioRunStatus,
   type StudioResultState,
 } from '@/components/activity/studioVocabulary';
-import { sharedSeen, type PlanStepView, type PlanSweepView } from '@/features/pipeline/planView';
+import { sharedSeen, type PlanRunView, PlanStepView, type PlanSweepView } from '@/features/pipeline/planView';
 import {
   extendsSelection,
   selectionButton,
@@ -33,7 +33,7 @@ import {
   type MarkCell,
   type RunMark,
 } from './pipelineMapLayout';
-import { CommandContextMenu, CommandMenuItems, type RunMenu } from './CommandContextMenu';
+import { CommandContextMenu, CommandMenuItems, MenuRegion, type RunMenu } from './CommandContextMenu';
 import type { DocumentPickerModel } from '@/features/projectWindow/DocumentPicker';
 import { useCommandSource } from '@/features/projectWindow/heldGestures';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -62,6 +62,39 @@ const placeFormat = { rows: 'mapRowsAxis', columns: 'mapColumnsAxis', folded: 'm
 /** An axis names its count only when there are more values than can be counted at a glance; no mark shows a folded sweep's. */
 const countedValues = 7;
 
+/** What an axis's open menu offers besides its values. */
+function AxisCommands({ axisMenu, stepId, sweep }: { axisMenu: AxisMenu; stepId: string; sweep: PlanSweepView }) {
+  useContext(MenuRegion);
+  const authored = axisMenu(stepId, sweep.id);
+  const { picker } = authored;
+  const removals = authored.removeValue ? sweep.values.flatMap((value) => {
+    const command = authored.removeValue!(value.id, value.label);
+    return command ? [{ value, command }] : [];
+  }) : [];
+  return (
+    <>
+      {picker && <>
+        <MenuSeparator />
+        <MenuRadioGroup value={picker.document}
+          onValueChange={(next: string) => { if (next !== picker.document) picker.choose?.(next); }}>
+          {picker.documents.map(({ key, name, depth }) => <MenuRadioItem key={key} value={key} disabled={!picker.choose}>
+            <span style={depth ? { paddingInlineStart: `${depth}rem` } : undefined}>{name}</span>
+          </MenuRadioItem>)}
+        </MenuRadioGroup>
+        <MenuItem disabled={!picker.duplicate} onClick={() => { void picker.duplicate?.(); }}><StudioName id="duplicate" /></MenuItem>
+        {picker.detach && <MenuItem onClick={picker.detach}><StudioName id="detach" /></MenuItem>}
+      </>}
+      {(!!authored.commands.length || !!removals.length) && <MenuSeparator />}
+      {!!removals.length && <MenuSubmenu {...studioLabel(removals[0].command.name)}>
+        {removals.map(({ value, command }) => <MenuItem key={value.id} disabled={!command.enabled} onClick={command.run}>
+          {value.valueLabel}
+        </MenuItem>)}
+      </MenuSubmenu>}
+      {!!authored.commands.length && <CommandMenuItems commands={() => authored.commands} />}
+    </>
+  );
+}
+
 function MapAxisLabel({
   sweep,
   place,
@@ -72,13 +105,16 @@ function MapAxisLabel({
   grab,
   dragging,
   axisMenu,
+  refusal,
   pickRuns,
 }: {
   axisMenu?: AxisMenu;
+  /** Why the axis's last command was refused, or the first Problem it has. */
+  refusal?: string;
   pickRuns?: PickRuns;
   sweep: PlanSweepView;
   place: Place;
-  step: PlanStepView;
+  step: Pick<PlanStepView, 'id' | 'runs'>;
   selection: PipelineSelection | null;
   applySelection: ApplyMapSelection;
   placeAt?: (place: 'rows' | 'columns') => void;
@@ -97,14 +133,8 @@ function MapAxisLabel({
     ? selection.terms.find(({ sweepId }) => sweepId === sweep.id)?.valueIds : []);
   // A key's modifiers do not reach the click a menu item synthesizes from it.
   const extendByKey = useRef(false);
-  const authored = axisMenu?.(step.id, sweep.id);
   useCommandSource(axisMenu && (() => axisMenu(step.id, sweep.id)));
-  const picker = authored?.picker;
   const kind = sweep.reads?.kind ?? 'sweep';
-  const removals = authored?.removeValue ? sweep.values.flatMap((value) => {
-    const command = authored.removeValue!(value.id, value.label);
-    return command ? [{ value, command }] : [];
-  }) : [];
   return (
     <Menu open={open} onOpenChange={(next) => setOpen(next)}>
       <MenuTrigger render={
@@ -119,8 +149,8 @@ function MapAxisLabel({
           data-sweep={sweep.id}
           data-dragging={dragging || undefined}
           aria-label={studioAccessibleName(kind, `${sweep.label} ${count}`)}
-          aria-description={authored?.refusal}
-          {...appTip(authored?.refusal ? studioRunReason({ reason: authored.refusal })
+          aria-description={refusal}
+          {...appTip(refusal ? studioRunReason({ reason: refusal })
             : studioAccessibleName(kind, `${sweep.label} ${count}`))}
           onPointerDown={grab && ((event) => grab(event, sweep.id, () => setOpen(false)))}
         >
@@ -129,7 +159,7 @@ function MapAxisLabel({
             <span className="truncate">{sweep.label}</span>
             <span>{parts.slice(nameAt + 1)}</span>
           </span>
-          {authored?.refusal && <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />}
+          {refusal && <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />}
         </Button>
       } />
       <MenuContent aria-label={studioAccessibleName(kind, sweep.label)}>
@@ -148,24 +178,7 @@ function MapAxisLabel({
             </MenuItem>
           ))}
         </ScrollFade>
-        {picker && <>
-          <MenuSeparator />
-          <MenuRadioGroup value={picker.document}
-            onValueChange={(next: string) => { if (next !== picker.document) picker.choose?.(next); }}>
-            {picker.documents.map(({ key, name, depth }) => <MenuRadioItem key={key} value={key} disabled={!picker.choose}>
-              <span style={depth ? { paddingInlineStart: `${depth}rem` } : undefined}>{name}</span>
-            </MenuRadioItem>)}
-          </MenuRadioGroup>
-          <MenuItem disabled={!picker.duplicate} onClick={() => { void picker.duplicate?.(); }}><StudioName id="duplicate" /></MenuItem>
-          {picker.detach && <MenuItem onClick={picker.detach}><StudioName id="detach" /></MenuItem>}
-        </>}
-        {(!!authored?.commands.length || !!removals.length) && <MenuSeparator />}
-        {!!removals.length && <MenuSubmenu {...studioLabel(removals[0].command.name)}>
-          {removals.map(({ value, command }) => <MenuItem key={value.id} disabled={!command.enabled} onClick={command.run}>
-            {value.valueLabel}
-          </MenuItem>)}
-        </MenuSubmenu>}
-        {!!authored?.commands.length && <CommandMenuItems commands={() => authored.commands} />}
+        {axisMenu && <AxisCommands axisMenu={axisMenu} stepId={step.id} sweep={sweep} />}
         {placeAt && <>
           <MenuSeparator />
           <MenuRadioGroup value={folded ? '' : place}
@@ -179,6 +192,8 @@ function MapAxisLabel({
   );
 }
 
+const markRuns = (mark: RunMark) => mark.kind === 'group' ? mark.runs : [mark.run];
+
 interface MarkPresentation {
   mark: RunMark;
   label: string;
@@ -191,15 +206,23 @@ export type PickRuns = (runs: readonly string[]) => void;
 
 const markRadius: Record<MapMarkSize['id'], string> = { full: 'rounded-sm', small: 'rounded-[2px]', smallest: 'rounded-[1px]' };
 
-function MarkButton({
+/** Whether two marks are drawn the same: of the same runs, in the same states, under the same label. */
+function sameMark(left: MarkPresentation, right: MarkPresentation) {
+  const [runs, others] = [markRuns(left.mark), markRuns(right.mark)];
+  const terms = ({ mark }: MarkPresentation) => JSON.stringify(mark.kind === 'group' ? mark.terms ?? null : mark.kind);
+  return left.label === right.label && runs.length === others.length && runs.every((run, at) => run === others[at]) && terms(left) === terms(right);
+}
+
+const MarkButton = memo(function MarkButton({
   item,
   size,
   stepId,
-  selected,
+  selectedCount,
   selectionKind,
   boxed,
-  upstream,
-  downstream,
+  upstreamCount,
+  downstreamCount,
+  relatedCount,
   applySelection,
   runMenu,
   pickRuns,
@@ -208,28 +231,19 @@ function MarkButton({
   pickRuns?: PickRuns;
   size: MapMarkSize;
   stepId: string;
-  selected: ReadonlySet<string>;
+  /** How many of the mark's runs are selected, and how many the focused runs are made from, are used by, or either. */
+  selectedCount: number;
+  upstreamCount: number;
+  downstreamCount: number;
+  relatedCount: number;
   selectionKind?: PipelineSelection['kind'];
-  /** The runs a rule being written chooses, boxed as a selection of runs is. */
-  boxed?: ReadonlySet<string>;
-  upstream?: ReadonlySet<string>;
-  downstream?: ReadonlySet<string>;
+  /** Whether a rule being written chooses any of the mark's runs, which boxes it as a selection of runs is. */
+  boxed?: boolean;
   applySelection: ApplyMapSelection;
   runMenu?: RunMenu;
 }) {
   const { mark, label, statuses } = item;
-  const runs = mark.kind === 'group' ? mark.runs : [mark.run];
-  const selectedCount = runs.reduce((count, run) => count + Number(selected.has(run.id)), 0);
-  let upstreamCount = 0;
-  let downstreamCount = 0;
-  let relatedCount = 0;
-  if (upstream || downstream) for (const { id } of runs) {
-    const before = upstream?.has(id);
-    const after = downstream?.has(id);
-    upstreamCount += Number(!!before);
-    downstreamCount += Number(!!after);
-    relatedCount += Number(!!before || !!after);
-  }
+  const runs = markRuns(mark);
   const lineage = upstreamCount ? downstreamCount ? 'both' : 'upstream' : downstreamCount ? 'downstream' : undefined;
   const lineageDescription = [
     upstreamCount ? studioName('madeFrom') : '',
@@ -269,7 +283,7 @@ function MarkButton({
       aria-description={[failure, lineageDescription].filter(Boolean).join(' · ') || undefined}
       {...appTip(studioAccessibleName('select', [name, failure].filter(Boolean).join(' · ')))}
       data-map-focus={lineage}
-      data-boxed={boxed ? runs.some(({ id }) => boxed.has(id)) ? '' : undefined
+      data-boxed={boxed !== undefined ? boxed ? '' : undefined
         : selectionKind === 'rows' && selectedCount > 0 ? '' : undefined}
       data-group-member={selectionKind === 'values' && selectedCount > 0 && mark.kind === 'run' ? '' : undefined}
       className={clsx('studio-map-run-mark relative flex shrink-0', markRadius[size.id],
@@ -300,6 +314,21 @@ function MarkButton({
         style={mark.kind === 'group' ? { width: `${100 * relatedCount / runs.length}%` } : undefined} />}
     </Button>
   } />;
+}, ({ item, size, ...left }, { item: other, size: otherSize, ...right }) => sameMark(item, other) && size.id === otherSize.id &&
+  size.mark === otherSize.mark && (Object.keys({ ...left, ...right }) as (keyof typeof left)[]).every((name) => left[name] === right[name]));
+
+/** How many of `runs` are in each of the sets a mark draws. */
+function markCounts(runs: readonly PlanRunView[], selected: ReadonlySet<string>, upstream?: ReadonlySet<string>, downstream?: ReadonlySet<string>) {
+  const counts = { selectedCount: 0, upstreamCount: 0, downstreamCount: 0, relatedCount: 0 };
+  for (const { id } of runs) {
+    const before = !!upstream?.has(id);
+    const after = !!downstream?.has(id);
+    counts.selectedCount += Number(selected.has(id));
+    counts.upstreamCount += Number(before);
+    counts.downstreamCount += Number(after);
+    counts.relatedCount += Number(before || after);
+  }
+  return counts;
 }
 
 const arrowSteps: Record<string, readonly [number, number]> = {
@@ -333,7 +362,8 @@ function navigateMarks(event: KeyboardEvent<HTMLDivElement>) {
 
 /** A step's runs on its card: the label line naming each sweep's place, then one mark per cell on a uniform pitch. */
 export const PipelineRunMarks = memo(function PipelineRunMarks({
-  step,
+  stepId,
+  runs,
   sweeps: stored,
   selection,
   selected,
@@ -343,12 +373,16 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
   applySelection,
   runMenu,
   axisMenu,
+  axisRefusals,
   arrange,
   pickRuns,
 }: {
   axisMenu?: AxisMenu;
+  /** Why each refused axis of the step cannot be used, by the axis's ID. */
+  axisRefusals?: Readonly<Record<string, string>>;
   pickRuns?: PickRuns;
-  step: PlanStepView;
+  stepId: string;
+  runs: readonly PlanRunView[];
   sweeps: readonly PlanSweepView[];
   selection: PipelineSelection | null;
   selected: ReadonlySet<string>;
@@ -369,7 +403,7 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
     [stored, swappedKey]);
   const axes = useMemo(() => mapAxes(sweeps), [sweeps]);
   const grid = useMemo(() => {
-    const { cells, rowCount, columnCount } = mapRunCells(step.runs, axes);
+    const { cells, rowCount, columnCount } = mapRunCells(runs, axes);
     const valuesBySweep = new Map(sweeps.map(
       (sweep) => [sweep.id, new Map(sweep.values.map(({ id, label }) => [id, label]))],
     ));
@@ -385,12 +419,12 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
     for (const cell of cells) byRow[cell.row].push({ ...cell, item: present(cell) });
     for (const row of byRow) row.sort((a, b) => a.column - b.column);
     return { byRow, rowCount, columnCount, size: mapMarkSize(columnCount, rowCount) };
-  }, [step.runs, sweeps, axes]);
+  }, [runs, sweeps, axes]);
   // A step with no runs still draws its axes, such as one whose required Set has no entries, to mark and repair them.
   if (!grid.rowCount && !sweeps.length) return null;
   const { rows, columns, folded } = axes;
   const { size } = grid;
-  const terms = selection?.kind === 'values' && selection.stepId === step.id ? selection.terms : [];
+  const terms = selection?.kind === 'values' && selection.stepId === stepId ? selection.terms : [];
   const chosen = (sweep: PlanSweepView | undefined) => terms.find(({ sweepId }) => sweepId === sweep?.id)?.valueIds;
   const chosenRows = chosen(rows);
   const chosenColumns = chosen(columns);
@@ -427,7 +461,7 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
     };
   }));
   const label = (sweep: PlanSweepView, place: Place) => (
-    <MapAxisLabel key={sweep.id} sweep={sweep} place={place} step={step} selection={selection}
+    <MapAxisLabel key={sweep.id} sweep={sweep} place={place} step={{ id: stepId, runs }} refusal={axisRefusals?.[sweep.id]} selection={selection}
       applySelection={applySelection} grab={grab} dragging={swap?.from === sweep.id} axisMenu={axisMenu} pickRuns={pickRuns}
       placeAt={exchange && rows && columns ? (target) => exchange(sweep.id, (target === 'rows' ? rows : columns).id) : undefined} />
   );
@@ -465,8 +499,9 @@ export const PipelineRunMarks = memo(function PipelineRunMarks({
                     && chosenColumns.includes(columns?.values[cell.column]?.id ?? '') ? '' : undefined}
                   className="relative flex"
                   style={{ gridRow: cell.row + 1, gridColumn: cell.column + 1 }}>
-                  <MarkButton item={cell.item} size={size} stepId={step.id} selected={selected}
-                    selectionKind={selection?.kind} boxed={boxed} upstream={upstream} downstream={downstream}
+                  <MarkButton item={cell.item} size={size} stepId={stepId}
+                    {...markCounts(markRuns(cell.item.mark), selected, upstream, downstream)} selectionKind={selection?.kind}
+                    boxed={boxed && markRuns(cell.item.mark).some(({ id }) => boxed.has(id))}
                     applySelection={applySelection} runMenu={runMenu} pickRuns={pickRuns} />
                 </div>
               ))}

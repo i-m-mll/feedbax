@@ -1,5 +1,6 @@
 import type { StudioResultState } from '@/components/activity/studioVocabulary';
 import type { PlanStepView, PlanView } from '@/features/pipeline/planView';
+import type { NoSpace } from '@/generated/studioContracts';
 import type { StepField } from './StudioEvaluateAuthoring';
 
 /** A gesture the service or the editor refused, with its reason, on the object the gesture acted on. */
@@ -8,6 +9,8 @@ export type Refusal =
   /** Reasons by run id. */
   | { kind: 'runs'; reasons: Readonly<Record<string, string>> }
   | { kind: 'step'; step: string; reason: string }
+  /** A step the volumes cannot take, which names outputs that could be not kept; its Problems list states it. */
+  | { kind: 'space'; variant: string; step: string; refusal: NoSpace }
   | { kind: 'axis'; step: string; axis: string; reason: string }
   | { kind: 'exception'; step: string; exception: string; reason: string }
   | { kind: 'quote'; reason: string }
@@ -36,8 +39,9 @@ function count(counts: PlanStepView['statusCounts'], state: StudioResultState | 
 
 /** The plan as drawn: a refused run reads Can't run with the refusal as its reason; a refused step carries it. */
 export function planWithRefusal(plan: PlanView, refusal: Refusal | undefined): PlanView {
-  if (refusal?.kind === 'step') {
-    return { ...plan, steps: plan.steps.map((step) => step.id === refusal.step ? { ...step, refusal: refusal.reason } : step) };
+  if (refusal?.kind === 'step' || refusal?.kind === 'space') {
+    const stood = refusal.kind === 'step' ? { reason: refusal.reason } : {};
+    return { ...plan, steps: plan.steps.map((step) => step.id === refusal.step ? { ...step, refusal: stood } : step) };
   }
   if (refusal?.kind !== 'runs') return plan;
   const { reasons } = refusal;

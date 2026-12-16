@@ -3,7 +3,8 @@ import type { Project, StudioProjectWindowMapRow, StudioSavedTrainRuns } from '@
 import { layoutPipelineMap } from '@/components/pipeline/pipelineMapLayout';
 import { mapInputRows } from '@/components/pipeline/mapInputRows';
 import type { PlanStepView } from '@/features/pipeline/planView';
-import { projectWindowPlan, savedRunId, withAuthoredSteps } from './projectWindowPlan';
+import { projectWindowPlan, withAuthoredSteps } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { withRunDetails } from './shownPlan';
 
 it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded reads as done', () => {

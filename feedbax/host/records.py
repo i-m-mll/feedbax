@@ -21,8 +21,8 @@ class DeferredReuse:
     receipt: ContentObjectRef
     policy: ReusePolicy
     threshold_seconds: float
-    """The last attempt's duration beyond which the run may not start under ``policy``: the quick duration of an
-    automatic run, the long duration of an unconfirmed one."""
+    """The last attempt's duration beyond which an ``automatic`` run may not start. An ``unconfirmed`` run, which the
+    admission found long, may not start whatever its duration."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,17 +57,13 @@ class Admission(TypedDict):
     items: list[AdmissionResult]
 
 
-class HeldRequests(TypedDict):
-    """What a Host holds for one Store of the outputs Stores do not keep: a request's entry changes only with an event
-    of that request."""
-
-    requests: dict[str, int]
-    """The size of each output held for one Store, by producer request."""
+type HeldRequests = dict[str, dict[str, int]]
+"""The outputs a Host holds for one Store that the Store does not keep, by producer request: each one's size by its
+digest."""
 
 
-class HeldState(HeldRequests):
-    """What a Host holds of the outputs Stores do not keep (`feedbax.host.held_outputs.held_state`): its own reply,
-    with the totals over every Store, which change with no event of a request."""
+class HeldTotals(TypedDict):
+    """What a Host holds over every Store of the outputs Stores do not keep. It changes with no event of a request."""
 
     bytes: int
     failed_bytes: int
@@ -79,8 +75,9 @@ class TouchedRequests(TypedDict):
     requests: list[str]
 
 
-class JobsEvidence(TypedDict):
-    """The Host evidence of jobs and requests, as of a cursor."""
+class JobsSnapshot(TypedDict):
+    """The jobs asked for, what is derived from them, and the cursor they were read at: the Host's reply to a read of
+    jobs, and what a backend has kept of such replies."""
 
     cursor: HostCursor
     jobs: list[JsonObject]
@@ -94,16 +91,5 @@ class JobsEvidence(TypedDict):
     """The checkpoint coordinates each finished Train producer published, by request."""
     retained_checkpoints: NotRequired[dict[str, list[int]]]
     """Published coordinates of Train lineages that closed without success, by request."""
-
-
-class JobsSnapshot(JobsEvidence):
-    """The Host's reply to a read of jobs."""
-
-    held: NotRequired[HeldState]
-    """With ``held_store``, what the Host holds now."""
-
-
-class KeptEvidence(JobsEvidence):
-    """What kept Host evidence returns: the entries of the Store's held outputs, and no totals."""
-
     held: NotRequired[HeldRequests]
+    """With ``held_store``, what the Host holds of the requests read in full."""

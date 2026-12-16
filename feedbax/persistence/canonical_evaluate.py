@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from functools import cache, lru_cache
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from types import MappingProxyType
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
     DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef, OutputNotKept,
@@ -35,7 +35,7 @@ from feedbax.contracts.model_input import (
     INITIAL_MODEL_MEDIA_TYPE, InitialModelSource,
     document_input_object, read_document_input,
 )
-from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
+from feedbax.contracts.model_origin import SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
@@ -68,7 +68,7 @@ from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import (
-    RecordedTrialLayout, clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+    clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.effective_success import BoundMember
     from feedbax.contracts.model_document import ModelDocument
     from feedbax.dataset import Dataset
+    from feedbax.persistence.outputs import HostFacts, Item, ResultReading
 
 
 ROLLOUT_JAX_BACKEND = "cpu"
@@ -87,15 +88,6 @@ _LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 
 
-class SynthesizedSubjectBinding(StrictModel):
-    receipt: ContentObjectRef
-    key: ModelProductKey
-
-    def provenance(self, origin: SynthesizedModelOrigin) -> Provenance:
-        return Provenance(parents=[ParentRef(
-            kind="Success", id=origin.job_id, role="subject",
-            metadata={"manifest_sha256": self.receipt.sha256, "request_id": origin.request_id},
-        )])
 
 
 class EvaluationRequestBinding(StrictModel):
@@ -147,6 +139,9 @@ class BoundEvaluationJobInput(StrictModel):
     produces: dict[str, bool | None]
     """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
     by a name prefix ending in ``/`` where the Model's state is known only once realized."""
+    adds: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the run adds to its request's current result: its receipt restates each output of that result it does
+    not make."""
 
 
 def _unexpected_document(digest: str) -> bytes:
@@ -307,7 +302,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
     from feedbax.persistence.train_metrics import final_metric_score
 
     evidence = binding["best_rank"]
-    if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
+    if evidence["rank"] != subject.rank:
         raise ValueError("Best binding differs from the requested rank.")
     candidates = evidence["candidates"]
     scores = []
@@ -318,7 +313,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
         if store is not None:
             pin = TerminalTrainSubject.model_validate(claim["terminal"])
             success = read_success_object(pin.receipt, store.get_object)
-            request = candidate.reference.request_id
+            request = candidate.request_id
             if success.request.id != request or final_metric_score(store, success, request, subject.metric) != score:
                 raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
@@ -332,10 +327,10 @@ def best_rank_metadata(subject: BestRank, binding: dict) -> dict:
     """What a ranked Evaluate's manifest records of its ranking."""
     evidence = binding["best_rank"]
     return {
-        "rank": evidence["rank"], "key": evidence["key"],
+        "rank": evidence["rank"],
         "candidates": [
             {
-                "request_id": candidate.reference.request_id,
+                "request_id": candidate.request_id,
                 "receipt_sha256": TerminalTrainSubject.model_validate(claim["terminal"]).receipt.sha256,
                 "score": claim["score"],
             }
@@ -351,7 +346,7 @@ def exact_evaluation_subject(
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, store=store)].reference
+    return subject.candidates[best_bound_rank(subject, binding, store=store)]
 
 
 def state_key(owner: str, symbol: str) -> str:
@@ -524,7 +519,7 @@ def verify_evaluation_receipt(
         verify_initial_rollout(store, manifest, refs, params)
         return result
     if is_synthesized_model_product(subject):
-        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["model_subject"]), params)
+        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["synthesized"]), params)
         return result
     if "terminal" in binding:
         from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
@@ -662,11 +657,11 @@ def _scene_points(
 
 @dataclass(frozen=True)
 class HeldObjects:
-    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the digests of the
-    outputs it holds."""
+    """What the Host holds of one result's outputs for its Store: the Host's held objects, and its facts, which say
+    which outputs it holds."""
 
     provider: ImmutableArtifactBlobProvider
-    digests: frozenset[str]
+    facts: HostFacts
 
 
 class EvaluationResult:
@@ -679,7 +674,7 @@ class EvaluationResult:
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
         *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
-        earlier: Callable[[], Mapping[str, tuple[DatasetProductRef, bool]]] = lambda: MappingProxyType({}),
+        reading: Callable[[HostFacts | None], ResultReading],
         held: Callable[[], HeldObjects | None] = lambda: None,
     ):
         self._root = root
@@ -688,12 +683,12 @@ class EvaluationResult:
         self.receipt = receipt
         self._manifest_object = manifest_object
         self._subject_input = subject_input
-        self._earlier = cache(earlier)
-        """The outputs that earlier attempts of this result made and this attempt did not, each with whether the Store
-        keeps it, read when asked."""
+        self._reading = cache(lambda: reading(None))
+        """The reading of this result (`read_result`), which states each output and whether the Store keeps it."""
         self._held = cache(held)
         """What the Host holds for this result's Store, asked only when an output the Store does not keep is opened;
         None with no Host running."""
+        self._held_reading = cache(lambda: reading(held.facts) if (held := self._held()) is not None else self._reading())
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -704,38 +699,28 @@ class EvaluationResult:
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
 
-    def _refs(
-        self, manifest: EvaluationRunManifest, names: Collection[str] | None = None,
-    ) -> dict[str, tuple[DatasetProductRef, bool]]:
-        """This attempt's outputs, each with whether the Store keeps it, and those of earlier attempts when ``names``
-        asks for one this attempt lacks or is None."""
-        refs = {name: (ref, held is None) for name, (ref, held) in _states(manifest).items()}
-        if names is not None and set(names) <= refs.keys():
-            return refs
-        return refs | {name: item for name, item in self._earlier().items() if name not in refs}
-
-    def _not_kept(self, refs: Mapping[str, tuple[DatasetProductRef, bool]]) -> list[str]:
-        """The outputs of ``refs`` the Store does not keep and the Host does not hold for it."""
-        held = self._held() if any(not kept for _, kept in refs.values()) else None
-        return [
-            name for name, (ref, kept) in refs.items()
-            if not kept and (held is None or ref.content.sha256 not in held.digests)
-        ]
+    def _items(self, names: Collection[str]) -> dict[str, Item]:
+        """``summary`` and those of ``names`` the result has, each as the reading states it: with what the Host holds
+        when one is not kept."""
+        reading = self._reading()
+        found = {name: item for name in (SUMMARY, *names) if (item := reading.item("states", name)) is not None}
+        if all(item.state == "kept" for item in found.values()):
+            return found
+        reading = self._held_reading()
+        return {name: item for name in found if (item := reading.item("states", name)) is not None}
 
     def _refused(self, names: Iterable[str]) -> Refused:
         return Refused(OutputNotKept(producer=self._request_id, outputs=tuple(f"states/{name}" for name in names)))
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        """The result's outputs by name, ``summary`` first, as this attempt's receipt lists them and then those of
-        earlier attempts; reading them opens no dataset."""
-        return tuple(self._refs(self._manifest()))
+        """The result's outputs by name, ``summary`` first, as its receipt lists them; reading them opens no dataset."""
+        return tuple(item.product.name for item in self._reading().items("states"))
 
     def readable(self, names: Collection[str]) -> list[str]:
         """Those of ``names`` that the result has and can open now: the Store keeps it, or the Host holds it."""
-        refs = self._refs(self._manifest(), names)
-        found = {name: refs[name] for name in names if name in refs}
-        return [name for name in found if name not in self._not_kept(found)]
+        found = self._items(names)
+        return [name for name in names if name in found and found[name].state != "not_kept"]
 
     @contextmanager
     def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
@@ -749,24 +734,24 @@ class EvaluationResult:
     def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
         """`open`, and whether it read an output the Host holds."""
         from feedbax.dataset import Dataset
-        from feedbax.persistence.dataset import open_stored_dataset
+        from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
-        manifest, _, _ = self._verified_manifest(store)
-        refs = self._refs(manifest, names)
-        if missing := set(names) - refs.keys():
+        self._verified_manifest(store)
+        found = self._items(names)
+        if missing := set(names) - found.keys():
             raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
-        refs = {name: item for name, item in refs.items() if name == SUMMARY or name in names}
-        if not_kept := self._not_kept(refs):
+        if not_kept := [name for name, item in found.items() if item.state == "not_kept"]:
             raise self._refused(not_kept)
         held = self._held()
         with ExitStack() as stack:
             parts = []
-            for name, (ref, kept) in refs.items():
+            for name, item in found.items():
+                kept = item.state == "kept"
                 try:
-                    parts.append(stack.enter_context(
-                        open_stored_dataset(store if kept or held is None else held.provider, ref, verify=verify),
-                    ))
+                    parts.append(stack.enter_context(open_stored_dataset(
+                        store if kept or held is None else held.provider, dataset_member(item.product), verify=verify,
+                    )))
                 except FileNotFoundError as error:
                     if kept:
                         raise
@@ -774,19 +759,17 @@ class EvaluationResult:
             dataset = Dataset.join(parts)
             if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
-            yield dataset, not all(kept for _, kept in refs.values())
+            yield dataset, not all(item.state == "kept" for item in found.values())
 
     def _summary(self) -> DatasetDescriptor:
         with self.open() as summary:
             return summary.descriptor
 
-    def _layout(self) -> RecordedTrialLayout:
-        return read_trial_layout(self._summary())
-
     def viewed(self) -> frozenset[str]:
         """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
-        holds, names: the epoch boundaries, and the positions and configurations it recorded."""
-        return _viewed(self._layout())
+        holds, names: the Model states that are positions or configurations, and the epoch boundaries of a ``summary``
+        written before it held them."""
+        return _viewed(self._summary())
 
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
@@ -825,13 +808,13 @@ class EvaluationResult:
         outputs = self.outputs
         summary = self._summary()
         layout = read_trial_layout(summary)
-        if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
+        if unmade := (viewed := _viewed(summary) | set(viewed)) - set(outputs):
             raise self._refused(sorted(unmade))
         clock = set(clock_fields(summary))
         with self._open([
             *(name for name in outputs if name in viewed), *self.readable([
                 name for name in outputs if name not in viewed and (
-                    name in clock or name.startswith(("/v1/task/", "objective/"))
+                    name in clock or name in layout.positions or name.startswith(("/v1/task/", "objective/"))
                     or components is not None and _state_vector(name)
                 )
             ]),
@@ -866,7 +849,9 @@ class EvaluationResult:
             state_time = dataset.data("state_time")
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
-            position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
+            position = next((
+                retained_model_address(name).to_text() for name in layout.positions if name in descriptor.variables
+            ), None)
             points = (
                 self._recorded_scene_points(descriptor.variables, selected[0] if selected else 0, components)
                 if components is not None else ()
@@ -970,8 +955,15 @@ _TERM_PREFIXES = ("objective/terms", "objective/coverage")
 """Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
 
 
-def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
-    return frozenset((*EPOCH_FIELDS, *layout.positions, *layout.configurations))
+def _viewed(summary: DatasetDescriptor) -> frozenset[str]:
+    """What replay cannot draw without besides ``summary``: a Model output that is a position is drawn only when its
+    run made it."""
+    layout = read_trial_layout(summary)
+    return frozenset((
+        *(name for name in clock_fields(summary) if name in EPOCH_FIELDS),
+        *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
+        *layout.configurations,
+    ))
 
 
 def _state_vector(name: str) -> bool:

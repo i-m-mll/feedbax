@@ -6,6 +6,10 @@ for the whole set). A view begins with one call to the journal on the cursor the
 is used again while the journal has named nothing it read since it was computed; when the journal cannot say what
 changed, nothing kept is used. Which result is current is a ref, kept like any other value.
 
+Given a `KeptStoreReads` file, the accounts also keep each value on disk once nothing is being answered, and a value
+this process does not hold is read from there before it is computed, if everything it read is unchanged. A value that
+reads only refs or damage records, or something other than the Store, is not, nor is one made whole from another: each process reads or makes it again.
+
 The accounts also keep, for each name, the requests whose statuses read it, and a backend follows each Store it
 shows through ``store_followed``: a change the journal names is told as the requests whose statuses read it.
 """
@@ -16,12 +20,18 @@ from collections.abc import Callable, Collection, Hashable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from hashlib import sha256
-from itertools import count
+from io import BytesIO
+from itertools import count, islice
+import logging
 from pathlib import Path
 from threading import Event, Lock, RLock
+import time
 from typing import TYPE_CHECKING, Any, Literal, cast
+import zlib
+
+from pydantic import BaseModel
 
 from feedbax import phases
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
@@ -29,25 +39,28 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, Product, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt, last_checkpoint,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.jobs import (
-    JobReceipt, StudioBoundBestSubject, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
+    JobReceipt, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.refusal import ObjectInTrash
 from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
-    BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
+    BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
 from feedbax.feeds import Answer, Changed, Cursor, Follower
 from feedbax.file_feed import process_files
+from feedbax.keeping import dumps, load
+from feedbax.kept_store_reads import EVERY_DAMAGE, ReadsFile, Row, StoreNow, reads_since
 from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
+from feedbax.persistence.outputs import read_result
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.trash import InTrash
@@ -61,8 +74,8 @@ from feedbax.persistence.store_damage import (
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import ProjectPlan
 
-DAMAGE = "integrity/"
-"""The name a value reads when it reads which objects have damage records: every damage record's name moves it."""
+_LOG = logging.getLogger(__name__)
+
 
 
 def _object(ref: ContentObjectRef) -> str:
@@ -71,10 +84,12 @@ def _object(ref: ContentObjectRef) -> str:
 
 @dataclass(frozen=True)
 class StoreRead:
-    """What a kept value read of a Store, by the journal's names, and the accounts' advance it was read after."""
+    """What a kept value read of a Store, by the journal's names (and a path in the Store that the journal does not
+    name), the accounts' advance it was read after, and when the view that read it last asked the journal."""
 
     names: frozenset[str]
     at: int
+    began: int
 
 
 @dataclass
@@ -93,10 +108,10 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     _bytes: dict[tuple[str, int], bytes]
     _sound: set[str]
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, recorded: bool = False) -> None:
         for name, value in (("_computing", []), ("_statuses", []), ("_bytes", {}), ("_sound", set())):
             object.__setattr__(self, name, value)
-        super().__init__(root)  # Opening the Store may convert it, through the overrides below.
+        super().__init__(root, recorded=recorded)  # Opening the Store may convert it, through the overrides below.
 
     @contextmanager
     def status(self) -> Iterator[set[str]]:
@@ -143,7 +158,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
 
     def check_sound(self, ref: ContentObjectRef) -> None:
         """Look up known damage once per object."""
-        self.record(f"{DAMAGE}{ref.sha256}")
+        self.record(f"{EVERY_DAMAGE}{ref.sha256}")
         if ref.sha256 not in self._sound:
             require_sound(self, ref)
             self._sound.add(ref.sha256)
@@ -218,6 +233,14 @@ class _Kept:
     read: StoreRead
 
 
+class _NotHeld(Exception):
+    """A value that another value's row names is not held, here or on disk."""
+
+
+_KEPT_AT_ONCE = 64
+"""How many values are written before the writer looks again for something being answered."""
+
+
 class _StoreAccounts:
     """One Store's kept values, limited to what recent requests used, and the journal cursor they are current at.
 
@@ -241,6 +264,46 @@ class _StoreAccounts:
         """By request, the names its status read, with the request of the view that read them last."""
         self._readers: dict[str, set[RequestId]] = {}
         """By name, the requests whose statuses read it."""
+        self._disk: ReadsFile | None = None
+        self._store: ImmutableArtifactBlobProvider | None = None
+        """The Store as the writer's thread reads it."""
+        self._ids: dict[int, Hashable] = {}
+        """By a held value's id, its key."""
+        self._on_disk: set[Hashable] = set()
+        """The keys of the held values whose rows hold them."""
+        self._unwritten: dict[Hashable, _Kept] = {}
+        self._writing = False
+        self._now: tuple[int, StoreNow] | None = None
+        """What the Store holds, as looked at after an advance."""
+
+    def keep_in(self, disk: ReadsFile, store: ImmutableArtifactBlobProvider) -> None:
+        """Keep the values computed from now on in ``disk`` too, and use those it holds."""
+        if self._disk is None:
+            with self._lock:
+                self._store, self._disk = store, disk
+
+    def _hold(self, key: Hashable, kept: _Kept) -> None:
+        """Hold ``kept`` under ``key``; the caller holds the lock."""
+        held = self._entries.get(key)
+        if held is not None and held.value is not kept.value:
+            self._drop(key)
+        self._entries[key] = kept
+        if isinstance(kept.value, _NAMED) and kept.value != ():
+            self._ids[id(kept.value)] = key
+
+    def _drop(self, key: Hashable) -> None:
+        held = self._entries.pop(key)
+        if self._ids.get(id(held.value)) == key:
+            del self._ids[id(held.value)]
+        self._on_disk.discard(key)
+
+    def _name(self, value: object) -> Hashable | None:
+        """The key of the row that holds ``value``, if one does."""
+        key = self._ids.get(id(value))
+        if key is None or key not in self._on_disk:
+            return None
+        held = self._entries.get(key)
+        return key if held is not None and held.value is value else None
 
     def begin(self) -> int:
         with self._lock:
@@ -258,13 +321,15 @@ class _StoreAccounts:
                     self._floor = self._advance
                     self._moved.clear()
                     self._entries.clear()
+                    self._ids.clear()
+                    self._on_disk.clear()
                     self._used.clear()
                 elif answer.names:
                     self._advance += 1
                     for name in answer.names:
                         self._moved[name] = self._advance
-                        if name.startswith(DAMAGE):
-                            self._moved[DAMAGE] = self._advance
+                        if name.startswith(EVERY_DAMAGE):
+                            self._moved[EVERY_DAMAGE] = self._advance
                 self._cursor = answer.cursor
                 return self._advance
 
@@ -277,16 +342,119 @@ class _StoreAccounts:
         kept = self._entries.get(key)
         return kept if kept is not None and self.current(kept.read) else None
 
-    def publish(self, key: Hashable, kept: _Kept, request: int) -> None:
+    def publish(self, key: Hashable, kept: _Kept, request: int, *, lasting: bool = False) -> None:
+        """Hold ``kept`` as used by ``request``; a ``lasting`` one, just computed, is written to disk later."""
         with self._lock:
-            self._entries[key] = kept
+            self._hold(key, kept)
             self._used[key] = max(request, self._used.get(key, 0))
+            if lasting and self._disk is not None:
+                self._unwritten.pop(key, None)
+                self._unwritten[key] = kept
+                self._write_later()
+
+    def _write_later(self) -> None:
+        if not self._writing and self._disk is not None:
+            self._writing = True
+            self._disk.writer.submit(self._write)
+
+    def load(self, key: Hashable, view: ResultView) -> _Kept | None:
+        """The value the disk holds for ``key``, if what it read is as it was; it is then held as ``view`` read it."""
+        if (disk := self._disk) is None or checking_explicitly(view.store) or (row := disk.read(key)) is None:
+            return None
+        reads, data = row
+        at, began = view.position
+        if self._now is None or self._now[0] != at:
+            assert self._store is not None
+            self._now = at, StoreNow(self._store, disk)
+        now = self._now[1]
+        if not now.holds(reads, view.damaged):
+            return None
+
+        def named(other: Hashable) -> object:
+            if (held := self.get(other) or self.load(other, view)) is None:
+                raise _NotHeld(other)
+            return held.value
+
+        try:
+            value = load(BytesIO(zlib.decompress(data)), named)
+        except _NotHeld:
+            return None
+        except Exception:  # A damaged pickle can raise anything; it is a miss, and the value is written again.
+            _LOG.error("A kept read of %s could not be read", key, exc_info=True)
+            return None
+        kept = _Kept(value, StoreRead(frozenset((*map("objects/{}".format, reads.objects), *reads.files)), at, began))
+        with self._lock:
+            self._hold(key, kept)
+            self._on_disk.add(key)
+            self._used.setdefault(key, 0)
+            if now.restamped or disk.unrecorded:
+                self._write_later()
+        phases.count("kept")
+        return kept
+
+    def _write(self) -> None:
+        """Write what was computed since the last write, a part at a time, on the writer's thread."""
+        try:
+            self._write_parts()
+        except BaseException:
+            with self._lock:
+                self._writing = False
+            raise
+
+    def _write_parts(self) -> None:
+        disk, store = self._disk, self._store
+        assert disk is not None and store is not None
+        while True:
+            disk.writer.pause()
+            with self._lock:
+                part = dict(islice(self._unwritten.items(), _KEPT_AT_ONCE))
+                for key in part:
+                    del self._unwritten[key]
+                restamped = {} if self._now is None else self._now[1].restamped
+                stamps = dict(restamped)
+                restamped.clear()
+                if not part and not stamps and not disk.unrecorded:
+                    self._writing = False
+                    return
+                damaged = self._entries.get("damaged")
+            found = {
+                key: reads_since(
+                    store, disk, kept.read.names, kept.read.began, damaged.value if damaged is not None else None,
+                ) for key, kept in part.items()
+            }
+            # What the journal names is looked at after the files are, so a value whose reads moved meanwhile is left.
+            self.follow(store)
+            if damaged is not None and not self.current(damaged.read):
+                found = {key: reads for key, reads in found.items() if EVERY_DAMAGE not in part[key].read.names}
+            rows = []
+            for key, reads in found.items():
+                if reads is None or not self.current(part[key].read):
+                    continue
+                try:
+                    data = zlib.compress(dumps(part[key].value, partial(self._name_beside, part[key].value)), 1)
+                except Exception:
+                    _LOG.error("What was read for %s could not be kept", key, exc_info=True)
+                    continue
+                rows.append(Row(key, reads[0], data))
+                stamps |= reads[1]
+                with self._lock:
+                    if (held := self._entries.get(key)) is not None and held.value is part[key].value:
+                        self._on_disk.add(key)
+            if not disk.write(rows, stamps):
+                with self._lock:
+                    self._disk, self._writing = None, False
+                    self._unwritten.clear()
+                return
+
+    def _name_beside(self, root: object, value: object) -> Hashable | None:
+        return None if value is root else self._name(value)
 
     def finish_project_read(self, request: int) -> None:
         """Drop what no request has used since the previous whole-project read began."""
         with self._lock:
             for key in [key for key, used in self._used.items() if used < self._last_project_read]:
-                del self._entries[key], self._used[key]
+                self._drop(key)
+                del self._used[key]
             for status in [status for status, (used, _) in self._statuses.items() if used < self._last_project_read]:
                 self._unread(status)
             self._last_project_read = max(request, self._last_project_read)
@@ -330,9 +498,13 @@ class _StoreAccounts:
         with self._lock:
             for name in names:
                 found |= self._readers.get(name, set())
-                if name.startswith(DAMAGE):
-                    found |= self._readers.get(DAMAGE, set())
+                if name.startswith(EVERY_DAMAGE):
+                    found |= self._readers.get(EVERY_DAMAGE, set())
         return frozenset(found)
+
+
+_NAMED = (BaseModel, EvidenceSegment, tuple)
+"""The kinds of value another value's row names rather than repeats."""
 
 
 @lru_cache(maxsize=16)
@@ -440,7 +612,7 @@ class EvaluationDetail:
     placement: Literal["ordinary", "live"]
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
-    bound_subject: StudioBoundBestSubject | None = None
+    bound_subject: BoundBest | None = None
     trials: tuple[str, ...] = ()
     loaded_model: ImportedModelProvenance | None = None
     model_origin: ModelOrigin | None = None
@@ -456,8 +628,8 @@ class ResultStanding:
     success: Success
     provenance: AttemptProvenance | None
     checkpoint_source: StudioTrainCheckpointSource | None
-    evidence: EvidenceSegment | None = None
-    """The execution's own evidence, when the receipt records it."""
+    evaluated_size: int | None = None
+    """The bytes the Store keeps of an Evaluate's result, as its reading lists them; None for another kind."""
 
     @property
     def receipt(self) -> JobReceipt:
@@ -466,13 +638,6 @@ class ResultStanding:
 
             return JobReceipt(manifest_id=evaluation_manifest_id(self.success.attempt), manifest_sha256=manifest.sha256)
         return JobReceipt(manifest_id=self.success.attempt, manifest_sha256=self.ref.sha256)
-
-    @property
-    def evaluated_size(self) -> int | None:
-        """The bytes the Store keeps of an Evaluate's states, as its receipt records them: its kept outputs only."""
-        if self.success.evaluation_manifest is None:
-            return None
-        return sum(item.content.size for item in self.success.products["states"] if isinstance(item, Product))
 
 
 type Unread = str | ObjectInTrash
@@ -494,25 +659,41 @@ class ResultRemoved:
     """When the retirement removed it."""
 
 
+@dataclass(frozen=True)
+class ResultNotKnown:
+    """A result in a Store reached through a record that this release does not read: why, as Studio states it."""
+
+    reason: str
+
+
 class ResultView(SuccessView):
     """One request's view of a Store, whose parsed content outlives the request.
 
     With ``plan``, a request the plan holds is read from the plan, not decoded from the Store: its ID is the digest of
-    its content.
+    its content. A view ``recorded`` reads a Store reached through a record (see `ImmutableArtifactBlobProvider`).
     """
 
     store: _ObservedStore
 
-    def __init__(self, root: Path, plan: ProjectPlan | None = None) -> None:
-        super().__init__(_ObservedStore(root))
+    def __init__(self, root: Path, plan: ProjectPlan | None = None, *, recorded: bool = False) -> None:
+        super().__init__(_ObservedStore(root, recorded=recorded))
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
-        self._at = self._accounts.follow(self.store)
+        self._follow()
         self.plan = plan
         self.decoded_receipts: set[tuple[str, int]] = set()
         """The receipts this view decoded from the Store rather than found kept."""
         self.lock = RLock()
         """Held while reading through this view, which reads in one thread at a time."""
+
+    def _follow(self) -> None:
+        began = time.time_ns()
+        self.position = self._accounts.follow(self.store), began
+        """The accounts' advance this view reads after, and when it asked for it."""
+
+    def keep_in(self, disk: ReadsFile) -> None:
+        """Keep what is read of this Store from now on in ``disk`` too."""
+        self._accounts.keep_in(disk, ImmutableArtifactBlobProvider(self.store.root))
 
     @contextmanager
     def status_of(self, request: RequestId) -> Iterator[None]:
@@ -527,32 +708,36 @@ class ResultView(SuccessView):
         names them; the ones whose reads this Store's accounts no longer hold, which must be read again."""
         return self._accounts.reuse(requests, self._request)
 
-    def keep[T](self, key: Hashable, compute: Callable[[], T]) -> T:
+    def keep[T](self, key: Hashable, compute: Callable[[], T], *, lasting: bool = True) -> T:
         """Return a function of Store content, computed again if the journal has named anything it read.
 
-        ``compute`` reads only through this view. A computation in which a read fails is not kept.
+        ``compute`` reads only through this view. A computation in which a read fails is not kept. A ``lasting`` value
+        is kept for later processes too.
         """
         kept = self._accounts.get(key)
+        if kept is None and lasting:
+            kept = self._accounts.load(key, self)
         if kept is None:
             with self.recorded() as read:
                 value = compute()
             if read.value is None:
                 return value
             kept = _Kept(value, read.value)
+            self._accounts.publish(key, kept, self._request, lasting=lasting)
         else:
             self.store.reuse(kept.read.names)
-        self._accounts.publish(key, kept, self._request)
+            self._accounts.publish(key, kept, self._request)
         return cast(T, kept.value)
 
     @contextmanager
     def recorded(self) -> Iterator[_Recorded]:
         """Record what the block reads through this view; its value is set when every read succeeded."""
-        at = self._at
+        at, began = self.position
         recorded = _Recorded()
         with self.store.recording() as reads:
             yield recorded
         if reads.complete:
-            recorded.value = StoreRead(frozenset(reads.names), at)
+            recorded.value = StoreRead(frozenset(reads.names), at, began)
 
     def current(self, read: StoreRead) -> bool:
         """Whether the journal has named nothing ``read`` read since."""
@@ -564,7 +749,7 @@ class ResultView(SuccessView):
             return cast(str, kept.value)
         found = self.store.read_store_id()
         if found is not None:
-            self._accounts.publish("store id", _Kept(found, StoreRead(frozenset(), self._at)), self._request)
+            self._accounts.publish("store id", _Kept(found, StoreRead(frozenset(), *self.position)), self._request)
         return found
 
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
@@ -573,24 +758,30 @@ class ResultView(SuccessView):
             return super(ResultView, self).authored_ref(request_id)
 
         with self.status_of(request_id):
-            return self.keep(("authored", request_id), read)
+            return self.keep(("authored", request_id), read, lasting=False)
 
     def attempt_ref(self, attempt: str) -> ContentObjectRef | None:
         def read() -> ContentObjectRef | None:
             self.store.record(f"refs/{attempt_ref_name(attempt)}")
             return super(ResultView, self).attempt_ref(attempt)
 
-        return self.keep(("attempt", attempt), read)
+        return self.keep(("attempt", attempt), read, lasting=False)
 
     def finish_project_read(self) -> None:
         self._accounts.finish_project_read(self._request)
 
-    def read_receipt(self, ref: ContentObjectRef) -> Success:
+    def _decoded_receipt(self, ref: ContentObjectRef) -> Success:
         def decode() -> Success:
             self.decoded_receipts.add(ref.root)
             return read_success_object(ref, self.store.get_object)
 
-        receipt = self.keep(("receipt", ref.root), decode)
+        return self.keep(("receipt", ref.root), decode)
+
+    def held_receipt(self, ref: ContentObjectRef) -> Success | None:
+        return self._decoded_receipt(ref) if self.store.holds(ref) else None
+
+    def read_receipt(self, ref: ContentObjectRef) -> Success:
+        receipt = self._decoded_receipt(ref)
         if self.attempt_ref(receipt.attempt) != ref:
             raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
         return receipt
@@ -624,7 +815,7 @@ class ResultView(SuccessView):
         return segment
 
     def read_execution_evidence(self, ref: ContentObjectRef) -> ReceiptEvidence:
-        return self.keep(("evidence", ref.sha256), lambda: self._segment(ref).evidence())
+        return self.keep(("evidence", ref.sha256), lambda: self._segment(ref).evidence(), lasting=False)
 
     def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
         if self._receipt_segment(receipt) is None:
@@ -693,10 +884,10 @@ class ResultView(SuccessView):
             return frozenset()
 
         def listed() -> frozenset[str]:
-            self.store.record(DAMAGE)
+            self.store.record(EVERY_DAMAGE)
             return outstanding_digests(self.store)
 
-        return self.keep("damaged", listed)
+        return self.keep("damaged", listed, lasting=False)
 
     def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
@@ -721,7 +912,8 @@ class ResultView(SuccessView):
             return unread(error, f"Cannot assess the committed result: {error}")
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
-            self._collected_checkpoint(success), segment,
+            self._collected_checkpoint(success),
+            evaluated_size=read_result(self, ref).kept_bytes() if success.evaluation_manifest is not None else None,
         )
 
     def detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
@@ -743,7 +935,7 @@ class ResultView(SuccessView):
             if self.store.read_completely() and not isinstance(error, READ_FAILURES):
                 observe_unreadable(self.store, success.evaluation_manifest or ref, error)
                 self.store.damage_changed()
-                self._at = self._accounts.follow(self.store)
+                self._follow()
             return found
 
     def removal(self, attempt: str) -> ResultRemoved | None:
@@ -753,10 +945,10 @@ class ResultView(SuccessView):
             if self.attempt_ref(attempt) is not None:
                 return None
             summaries = ReceiptSummaries.studio()
-            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root)), attempt)
+            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root, recorded=self.store.recorded)), attempt)
             return None if found is None else ResultRemoved(found[1])
 
-        return self.keep(("removal", attempt), read)
+        return self.keep(("removal", attempt), read, lasting=False)
 
     def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | Unread:
         """Read the standing of the result a succeeded Host job published, or say how a retirement removed it or why it
@@ -795,15 +987,16 @@ class ResultView(SuccessView):
 
     def _collected_checkpoint(self, result: Success) -> StudioTrainCheckpointSource | None:
         checkpoints = result.inputs.get("checkpoint", ())
-        if result.continuation is None or len(checkpoints) != 1 or (selection := checkpoints[0].selection) is None:
+        if last_checkpoint(result) is None or len(checkpoints) != 1 or (selection := checkpoints[0].selection) is None:
             return None
         try:
             source = self.read_receipt(selection.receipt)
-            if source.continuation is None or source.continuation.provenance != selection.occurrence:
+            last = last_checkpoint(source)
+            if last is None or last.occurrence.provenance != selection.occurrence:
                 return None
             return StudioTrainCheckpointSource(
                 job_id=source.attempt, request_id=source.request.id,
-                completed_updates=source.continuation.clock.completed_updates,
+                completed_updates=last.update,
             )
         except (OSError, TypeError, ValueError, KeyError):
             return None
@@ -861,9 +1054,9 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
         evidence = manifest.provenance.metadata["best_rank"]["candidates"]
         (checkpoint,) = checkpoints
         chosen = subject.candidates[subject.winner([candidate["score"] for candidate in evidence])]
-        if chosen.reference.request_id != checkpoint.request_id:
+        if chosen.request_id != checkpoint.request_id:
             raise ValueError("Collected Best result differs from its selected Train subject.")
-        best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
+        best = project_best_subject(subject, success.attempt, checkpoint, evidence)
     return EvaluationDetail(
         checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
@@ -882,21 +1075,30 @@ def _states_descriptor(store: ImmutableArtifactBlobProvider, states: DatasetProd
         return dataset.descriptor
 
 
+@dataclass(frozen=True)
+class BoundBest:
+    """The Best subject an Evaluate attempt ``consumer_job_id`` is bound to: the winning Train's request and attempt,
+    and a digest of the ranking. Studio names the rank and the winner's run from the plan (`_planned_bound`)."""
+
+    consumer_job_id: str
+    producer_job_id: str
+    producer_request_id: RequestId
+    completed_updates: int
+    selection_sha256: str
+
+
 def project_best_subject(
-    rank: BestRank, chosen: BestCandidate, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
-) -> StudioBoundBestSubject:
+    rank: BestRank, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
+) -> BoundBest:
     selection = {
         "metric": rank.metric, "order": rank.order, "count": rank.count,
         "candidates": [item.model_dump(mode="json") for item in rank.candidates],
         "evidence": evidence,
     }
-    if rank.group:
-        selection["group"] = rank.group
-    digest = sha256(canonical_json_v2_bytes(selection)).hexdigest()
-    return StudioBoundBestSubject(
-        key=rank.key, variant=chosen.variant, row=chosen.row, consumer_job_id=attempt,
-        producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
-        completed_updates=checkpoint.completed_updates, selection_sha256=digest,
+    return BoundBest(
+        consumer_job_id=attempt, producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
+        completed_updates=checkpoint.completed_updates,
+        selection_sha256=sha256(canonical_json_v2_bytes(selection)).hexdigest(),
     )
 
 

@@ -11,7 +11,7 @@ from feedbax.contracts.request_specs import EvaluationRequestSpec
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.host import HostClient
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -43,7 +43,8 @@ def main(instance: str, project: str, alignment: str, figure: str) -> None:
     receipt = view.read_success(ref).receipt
     members = []
     conditions = []
-    for item in receipt.inputs["states"]:
+    # A run is one entry per output of it that the Analyze reads.
+    for item in {item.key: item for item in receipt.inputs["states"]}.values():
         selected = item.selection.receipt
         producer = view.read_success(selected).receipt
         assert producer.evaluation_manifest is not None

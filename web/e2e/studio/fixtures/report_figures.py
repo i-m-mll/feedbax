@@ -6,7 +6,7 @@ import json
 from feedbax.analysis.report_document import (
     PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, FigureView, figure_height, render, report_content_security_policy,
 )
-from feedbax.contracts.figure_document import PlotlyFigureProduct
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, PlotlyFigureProduct
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_refs import ContentRef
 from tests.support.browser_seed_actions import NonSeed, print_action
@@ -25,7 +25,7 @@ def render_files():
             {"markdown": f"[Last figure](#report-figure-{len(figures) + 1})"}, *({"figure": role} for role in figures),
         ]}),
         {role: (FigureView(PlotlyFigureProduct(content=ContentRef(
-            sha256=sha256(figure).hexdigest(), size=len(figure), media_type="application/json",
+            sha256=sha256(figure).hexdigest(), size=len(figure), media_type=PLOTLY_MEDIA_TYPE,
         )), figure_height(figure)),) for role, figure in figures.items()},
         plotly_script_sha256=digest,
     )
@@ -51,7 +51,7 @@ def render_repeated():
             {"figure": "gains", "caption": "Controller gains", "repeat": {"axis": "ensemble"}},
         ]}),
         {"gains": tuple(FigureView(PlotlyFigureProduct(content=ContentRef(
-            sha256=sha256(figure.encode()).hexdigest(), size=len(figure), media_type="application/json",
+            sha256=sha256(figure.encode()).hexdigest(), size=len(figure), media_type=PLOTLY_MEDIA_TYPE,
         )), 1200, name) for figure, name in zip(raw, names, strict=True))},
         plotly_script_sha256=digest,
     )
