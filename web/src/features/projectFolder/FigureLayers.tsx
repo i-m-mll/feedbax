@@ -8,9 +8,10 @@ import { Tree } from '@/components/ui/Tree';
 import { rawField } from '@/components/values/adapters/raw';
 import type { FieldModel, FieldOption, StoredChoice } from '@/components/values/fieldModel';
 import { ValueField } from '@/components/values/ValueField';
+import type { CoordinateChoice, FigurePort } from '@/api/analyzeCatalog';
 import type {
   ColorEncoding, ContinuousColorScale, IndexSelection, JsonValue, OrdinalColorScale, StoredFigureDocument,
-  LineStyle, StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureBinding, StudioFigureColorScaleValues, StudioCoordinateChoice, StudioFigureLayerValues, StudioFigurePort, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
+  LineStyle, StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureBinding, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
 import type { HelpId } from '@/help/studioHelp';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -134,7 +135,7 @@ function typedValue(text: string): string | number | boolean {
 }
 
 /** How an encoding reads as an axis label: its field's label, and each coordinate it selects. */
-function encodingLabel(encoding: Encoding, port: StudioFigurePort | undefined) {
+function encodingLabel(encoding: Encoding, port: FigurePort | undefined) {
   const variable = variableOf(encoding);
   const base = port?.fields[variable]?.label ?? variable;
   const select = Object.entries(selectOf(encoding)).map(([name, value]) => {
@@ -185,7 +186,7 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
   /** The name of each data role of the reviewed figure, as the Service gives it. */
   roles: Readonly<Record<string, string>>;
   /** The fields and choices of the data a role is bound to, when its fields are known. */
-  port: (role: string) => StudioFigurePort | undefined;
+  port: (role: string) => FigurePort | undefined;
   edit?: FigureEdit;
   addLayer?: AddFigureLayer;
   /** Why the figure's last layer edit was refused. */
@@ -324,12 +325,12 @@ function fieldMaker(change: Change | undefined) {
 }
 
 /** A coordinate's label, by its stored selection's status when there is one, or that the data has no such coordinate. */
-const coordinateLabel = (port: StudioFigurePort | undefined, name: string, status?: StudioFigureBinding) =>
+const coordinateLabel = (port: FigurePort | undefined, name: string, status?: StudioFigureBinding) =>
   status?.coordinate?.kind === 'named' ? status.coordinate.label : status?.coordinate ? studioName('absent') : [...port?.selection ?? [], ...port?.index_selection ?? []].find(({ value }) => value === name)?.label
     ?? port?.fields[name]?.label ?? studioName('absent');
 
 /** The coordinates a layer's fields show a selection of, and those a selection can be added of. */
-function selectable(layer: Layer, port: StudioFigurePort | undefined, drafts: LayerDrafts) {
+function selectable(layer: Layer, port: FigurePort | undefined, drafts: LayerDrafts) {
   const listed = port?.selection.filter(({ values }) => values.kind === 'listed') ?? [];
   const choices = [...listed, ...port?.index_selection.filter(({ value }) => !listed.some((choice) => choice.value === value)) ?? []]
     .map(({ value, label }) => ({ value: String(value), label }));
@@ -358,7 +359,7 @@ const partPicker = (names: PartNames, model: FieldModel, keyOf: (value: JsonValu
 });
 
 function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues | undefined,
-  roles: Readonly<Record<string, string>>, port: StudioFigurePort | undefined, drafts: LayerDrafts, names: Names,
+  roles: Readonly<Record<string, string>>, port: FigurePort | undefined, drafts: LayerDrafts, names: Names,
   change?: Change, reason?: Reason): FieldModel[] {
   const field = fieldMaker(change);
   /** The Problem at `path` in the layer, or of the value stored there. */
@@ -450,7 +451,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     ...named.flatMap((name) => port?.fields[name]?.stack_kind === 'member' ? port.fields[name].dims : []),
   ]);
   /** A channel's selection of one coordinate: a listed value, or a number known only at run, typed. */
-  const selection = (id: StudioNameId, path: readonly string[], { value: name, values }: StudioCoordinateChoice,
+  const selection = (id: StudioNameId, path: readonly string[], { value: name, values }: CoordinateChoice,
     selected: Selection | undefined, set: (value: Selection | undefined) => Figure) => {
     const label = coordinateLabel(port, name, selected === undefined ? undefined : names.bound(['layers', key, ...path, 'select', name], selected));
     const titled = (text: string) => ({ id: `${id}.${name}`, label: studioParameterLabel(studioName(id), text), help: id });
@@ -657,7 +658,7 @@ const spatialAxes = ['x', 'y', 'z'] as const;
  * is labelled by the fields its trajectory reads, a label that is still the label of the encoding it was taken from
  * follows the encoding, and a panel that stops being 3D loses its z axis.
  */
-function labelled(before: Figure, layer: Layer, port: StudioFigurePort | undefined, after: Figure): Figure {
+function labelled(before: Figure, layer: Layer, port: FigurePort | undefined, after: Figure): Figure {
   const spatialIn = (document: Figure) => Object.values(document.layers)
     .find((item) => item.panel === layer.panel && isSpatial(item)) as StoredTrajectoryLayer | undefined;
   const was = spatialIn(before);

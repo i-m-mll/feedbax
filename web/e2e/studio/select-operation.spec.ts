@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StudioAnalyzeAuthoring, type StudioProjectDocument,
+  analysisDocumentSchemaId, type StudioProjectDocument,
 } from '../../src/generated/studioContracts';
+import { analyzeCatalog } from '../../src/api/analyzeCatalog';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox, reveal } from './fixtures/controls';
 import { payloadOf } from './fixtures/stored';
@@ -22,7 +23,7 @@ test('a Select is authored by values, range and typed run-time values along the 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
   await tab(page, 'analysis').click();
-  const choices = (await (await read).json() as StudioAnalyzeAuthoring).choices!.select;
+  const choices = analyzeCatalog(await (await read).json()).choices.select;
   await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })
     .getByRole('group', { name: 'Select Select', exact: true }).click();
   await reveal(page, 'inspector');

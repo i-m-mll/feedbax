@@ -329,7 +329,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             port = outputs[name][role]
             assert port["variables"][variable]["dims"] == dims
             assert port["coordinates"]["replicate"]["dims"] == ["replicate"]
-            assert port["coordinates"]["replicate"]["inline_values"] == ["a", "b"]
+            assert catalog["value_lists"][port["coordinates"]["replicate"]["values"]]["values"] == ["a", "b"]
 
         started = expect(client.post(f"{path}/train-runs", json={
             "revision": revision, "token": token("replicated-analysis"),

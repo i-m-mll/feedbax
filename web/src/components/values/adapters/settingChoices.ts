@@ -1,6 +1,5 @@
-import type {
-  JsonValue, OperationDefinition, StudioDirectSettingChoices, StudioListedValues, StudioRunValues,
-} from '@/generated/studioContracts';
+import type { CoordinateValues, DirectSettingChoices } from '@/api/analyzeCatalog';
+import type { JsonValue, OperationDefinition } from '@/generated/studioContracts';
 import { studioFormat, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { studioLabel } from '@/help/StudioName';
 import type { FieldModel, FieldOption } from '../fieldModel';
@@ -9,7 +8,7 @@ import { constOf, fromJsonSchema, resolve, unionOf, type Schema } from './jsonSc
 import { isRecord, rawField, type RawChange } from './raw';
 
 /** How a setting names what its bound dataset or Model offers: the kind the operation declares for it. */
-export type SettingChoiceKind = StudioDirectSettingChoices['kind'];
+export type SettingChoiceKind = DirectSettingChoices['kind'];
 
 const options = (choices: readonly { value: JsonValue; label: string }[]): FieldOption[] =>
   choices.map(({ value, label }) => ({ value, label }));
@@ -28,9 +27,9 @@ export interface SettingSchema {
  */
 export function settingChoiceField({ id, label, kind, several, choices, nested, schema, value, change, reason }: {
   id: string; label: string; kind: SettingChoiceKind | undefined; several: boolean;
-  choices: StudioDirectSettingChoices | undefined;
+  choices: DirectSettingChoices | undefined;
   /** The choices of a setting declared at a path within this one, such as one class's coordinate. */
-  nested?: (path: readonly string[]) => StudioDirectSettingChoices | undefined;
+  nested?: (path: readonly string[]) => DirectSettingChoices | undefined;
   schema: SettingSchema; value: JsonValue | undefined; change?: RawChange;
   /** The Problem of a part of the setting's value, at its path within it: its class, where it has one, then its name. */
   reason?: (part: readonly string[]) => string | undefined;
@@ -54,14 +53,13 @@ function typedNumbers(text: string): number[] | undefined {
 }
 
 type Held = Readonly<Record<string, JsonValue>>;
-type CoordinateValues = StudioListedValues | StudioRunValues;
 /** A coordinate a part may name, with its values where the part names them too. */
 interface Coordinate { readonly value: JsonValue; readonly label: string; readonly values?: CoordinateValues }
 
 const propertiesOf = (schema: Schema) => isRecord(schema.properties) ? schema.properties : {};
 
 /** The coordinates a part offers: names alone, or names with each one's values. */
-function coordinatesOf(choices: StudioDirectSettingChoices | undefined): readonly Coordinate[] {
+function coordinatesOf(choices: DirectSettingChoices | undefined): readonly Coordinate[] {
   if (choices?.kind === 'coordinate_value') return choices.coordinates;
   return choices && 'choices' in choices ? choices.choices : [];
 }
@@ -99,8 +97,8 @@ function valuesField(id: string, name: Extract<StudioNameId, 'value' | 'values'>
  * chosen, since the setting holds both or neither. A newly chosen class starts from the held coordinate and values
  * where its choices offer them, else from the first offered, and is held as a draft while that leaves it incomplete.
  */
-function coordinateValueField(id: string, label: string, choices: StudioDirectSettingChoices | undefined,
-  nested: (path: readonly string[]) => StudioDirectSettingChoices | undefined, schema: SettingSchema,
+function coordinateValueField(id: string, label: string, choices: DirectSettingChoices | undefined,
+  nested: (path: readonly string[]) => DirectSettingChoices | undefined, schema: SettingSchema,
   value: JsonValue | undefined, change: RawChange | undefined,
   reason?: (part: readonly string[]) => string | undefined): FieldModel {
   const declared = resolve(schema.property, schema.root);
