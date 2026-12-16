@@ -414,10 +414,12 @@
   "feedbax.builtins.select_operation.ValueSelection": {},
   "feedbax.builtins.summary_operations.BaselineMember": {},
   "feedbax.builtins.summary_operations.DifferenceParameters": {
+    "variable": null,
     "pair_by": []
   },
   "feedbax.builtins.summary_operations.PeakParameters": {},
   "feedbax.builtins.summary_operations.SummaryParameters": {
+    "variable": null,
     "by": [],
     "bounds_scale": 1.0
   },

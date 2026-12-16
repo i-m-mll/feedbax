@@ -12,7 +12,7 @@ from feedbax.builtins.passed_variables import VARIABLES_DESCRIPTION, passed_vari
 from feedbax.builtins.summary_operations import _along, _problem
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, Name
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector, ReadsAcross
 from feedbax.dataset import Dataset, Variable
 
 SCHEMA = "feedbax.analysis.window.v1"
@@ -20,8 +20,21 @@ _STATIC = {"feedbax": {"static": True}}
 
 
 _INPUT = DatasetInputPort(
-    label="Dataset", schema_ids="any", selectors={"time": "dimension"}, reads_across=ReadsAcross(settings=("time",)),
+    label="Dataset", schema_ids="any", reads_across=ReadsAcross(settings=("time",)),
+    selectors={
+        "time": "dimension",
+        "event": DependentDatasetSelector(setting="time", selector="field"),
+        "measured_in": DependentDatasetSelector(setting="time", selector="coordinate"),
+    },
 )
+
+
+def _event_choice(time: str, field: FieldDescriptor) -> bool:
+    return time not in field.dims and field.dtype in ("float", "int", None)
+
+
+def _clock_choice(time: str, field: FieldDescriptor) -> bool:
+    return time in field.dims and field.dtype in ("float", "int", None)
 
 
 class WindowParameters(StrictModel):
@@ -152,12 +165,13 @@ def _gathered(
 
 def _reads(params: BaseModel) -> Mapping[str, tuple[str, ...] | None]:
     assert isinstance(params, WindowParameters)
-    if params.variables is None:
-        return {"dataset": None}
-    return {"dataset": (params.event, *params.variables, *(() if params.measured_in is None else (params.measured_in,)))}
+    return {"dataset": params.variables}
 
 
-@operation(settings=WindowParameters, label="Window at an event", reads=_reads)
+@operation(
+    settings=WindowParameters, label="Window at an event", reads=_reads,
+    choice_predicates={"event": _event_choice, "measured_in": _clock_choice},
+)
 def window_at_event(
     dataset: Annotated[Dataset, _INPUT],
     params: WindowParameters,

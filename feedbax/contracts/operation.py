@@ -183,7 +183,7 @@ class CoordinateValues(SharedModel):
 
 
 type DirectDatasetSelector = Literal[
-    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "task_variable", "task_variables",
+    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "field", "task_variable", "task_variables",
 ]
 type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
 
@@ -198,7 +198,7 @@ class DependentDatasetSelector(SharedModel):
 
 type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
-one of its values, values of one fixed coordinate, or one or several Task variables by the ids their Task document
+one of its values, values of one fixed coordinate, one variable or coordinate, or one or several Task variables by the ids their Task document
 gives them, whether the dataset holds each as a coordinate or a variable."""
 
 

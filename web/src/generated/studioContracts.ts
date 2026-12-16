@@ -787,6 +787,7 @@ export type DatasetInputPort = {
   "replicates"?: "map" | "all";
   "family"?: boolean;
   "selectors"?: Record<string, DatasetSelector>;
+  "every_variable"?: Array<SelectorSetting>;
 };
 
 export type DatasetOutputPort = {
@@ -887,7 +888,7 @@ export type Dimensions = {
   "angle"?: number;
 };
 
-export type DirectDatasetSelector = "dimension" | "dimensions" | "coordinate" | "coordinates" | "coordinate_value" | "task_variable" | "task_variables";
+export type DirectDatasetSelector = "dimension" | "dimensions" | "coordinate" | "coordinates" | "coordinate_value" | "field" | "task_variable" | "task_variables";
 
 export type Document = RootDocument | BasedDocument;
 
@@ -5542,7 +5543,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinate" | "coordinates" | "task_variable" | "task_variables" | "model_states" | "model_signals" | "model_wires";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinate" | "coordinates" | "field" | "task_variable" | "task_variables" | "model_states" | "model_signals" | "model_wires";
   "choices": Array<StudioChoice>;
 };
 
@@ -11532,6 +11533,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
     "family": z.boolean().optional(),
     "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
+    "every_variable": z.array(SelectorSettingSchema).optional(),
   }).strict()
 );
 
@@ -11666,7 +11668,7 @@ export const DimensionsSchema: z.ZodType<Dimensions> = z.lazy(() =>
 );
 
 export const DirectDatasetSelectorSchema: z.ZodType<DirectDatasetSelector> = z.lazy(() =>
-  z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value"), z.literal("task_variable"), z.literal("task_variables")])
+  z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables")])
 );
 
 export const DocumentSchema: z.ZodType<Document> = z.lazy(() =>
@@ -17931,7 +17933,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("task_variable"), z.literal("task_variables"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 );

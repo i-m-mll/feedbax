@@ -25,6 +25,8 @@ def named_fields(port: DatasetPort, kind: str) -> dict[str, FieldDescriptor]:
         return {dim: port.coordinates[dim] for dim in dimensions if dim in port.coordinates}
     if kind == "variable":
         return port.variables
+    if kind == "field":
+        return {**port.variables, **port.coordinates}
     if kind in TASK_VARIABLE_SELECTORS:
         return {
             id: field for key, field in (*port.coordinates.items(), *port.variables.items())

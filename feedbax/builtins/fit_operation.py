@@ -11,7 +11,8 @@ from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.builtins.summary_operations import _along, _carried, _problem, _result
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, Name
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross
+from feedbax.contracts.expression_units import combined_unit
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector, ReadsAcross
 from feedbax.dataset import Dataset
 
 _STATIC = {"feedbax": {"static": True}}
@@ -26,8 +27,13 @@ _FIT = DatasetPort(
 _FLOAT = FieldDescriptor(dims=(), dtype="float")
 _INPUT = DatasetInputPort(
     label="Dataset", schema_ids="any", selected_variables={"y": _FLOAT},
-    selectors={"over": "dimension"}, reads_across=ReadsAcross(settings=("over",)),
+    selectors={"over": "dimension", "x": DependentDatasetSelector(setting="over", selector="field")},
+    reads_across=ReadsAcross(settings=("over",)),
 )
+
+
+def _shares_over(over: str, field: FieldDescriptor) -> bool:
+    return over in field.dims and field.dtype in ("float", "int", None)
 
 
 class FitParameters(StrictModel):
@@ -53,7 +59,7 @@ def _fit_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Datas
     return _FIT.model_copy(update={
         **carry,
         "variables": {
-            "slope": FieldDescriptor(dims=dims, dtype="float", frame=y.frame, label="Slope"),
+            "slope": FieldDescriptor(dims=dims, dtype="float", units=combined_unit(y.units, x.units, divide=True), frame=y.frame, label="Slope"),
             "intercept": FieldDescriptor(
                 dims=dims, dtype="float", units=y.units, frame=y.frame, quantity=y.quantity, label="Intercept",
             ),
@@ -79,7 +85,7 @@ def fit_line(y: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.n
         return slope, y_mean - slope * x_mean, count
 
 
-@operation(settings=FitParameters, label="Fit", reads=lambda params: {"dataset": (params.x,)})
+@operation(settings=FitParameters, label="Fit", choice_predicates={"x": _shares_over})
 def fit(
     dataset: Annotated[Dataset, _INPUT],
     params: FitParameters,
