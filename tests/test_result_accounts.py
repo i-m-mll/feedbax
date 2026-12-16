@@ -45,6 +45,8 @@ from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
+pytestmark = pytest.mark.count
+
 
 @contextmanager
 def opened_objects(store: ImmutableArtifactBlobProvider):

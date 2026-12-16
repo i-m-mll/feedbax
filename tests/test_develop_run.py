@@ -165,6 +165,8 @@ def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_and_get_one
     run = Runner(repo, tmp_path, ledger)
 
     run()
+    costs = json.loads((tmp_path / "state" / "test-costs.json").read_text())
+    assert set(costs["tests"]) == {"tests/test_broken.py::test_broken", "tests/test_core.py::test_core", "tests/test_flaky.py::test_alone_only"}
     by_priority = {state.priority: issue for issue, state in ledger.issues.items()}
     broken, one_run = by_priority["urgent"], by_priority["normal"]
     assert len(ledger.issues) == 2 and ledger.sessions == [] and len(ledger.issues[broken].comments) == 1
@@ -184,6 +186,8 @@ def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_and_get_one
     commit_files(repo, {"tests/test_broken.py": "def test_broken():\n    assert True\n"}, "Fix the test")
     run()
     assert ledger.open_issues() == {flaky} and len(ledger.issues) == 4
+    crossed = json.loads((tmp_path / "state" / "test-costs.json").read_text())["crossed"]
+    assert (crossed["since"], crossed["merges"]) == (costs["head"], [])
 
 
 @pytest.mark.real_process("The develop run starts pytest in its own checkout of a repository, as it does on develop.")

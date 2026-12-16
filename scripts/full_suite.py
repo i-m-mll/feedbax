@@ -15,6 +15,8 @@ import time
 import tomllib
 from typing import Any, Literal, Sequence
 
+from scripts import test_costs
+
 
 PROFILE_SCHEMA_ID = "feedbax.test-suite-profile"
 PROFILE_SCHEMA_VERSION = 1
@@ -406,6 +408,33 @@ def group_collection_roots(selection: dict[str, Any] | None, group: Group) -> li
     return {"all": ["tests"], "selected": list(gate["tests"]), "none": []}[gate["scope"]]
 
 
+def last_failed(repo_root: Path) -> list[str]:
+    """The tests that failed in the checkout's last pytest runs and have not passed since, as pytest's cache holds
+    them, whose files still exist."""
+    try:
+        failed = json.loads((repo_root / ".pytest_cache" / "v" / "cache" / "lastfailed").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    return sorted(test for test in failed if (repo_root / test.partition("::")[0]).is_file())
+
+
+def quick_tier(selection: dict[str, Any] | None, record_path: Path) -> list[str] | None:
+    """The in-process tests an affected run that reaches the whole group leaves out, as `test_costs.left_out` says,
+    keeping the tests the branch changed; None when the run leaves out nothing."""
+    if selection is None or selection["python"]["scope"] != "all":
+        return None
+    record = test_costs.read(record_path)
+    if record is None:
+        print(f"No test cost record at {record_path}: running the whole in-process group.")
+        return None
+    out = test_costs.left_out(record, selection["python"]["changed"])
+    print(
+        f"Quick tier: leaving out {len(out)} in-process tests that cost over {test_costs.QUICK_SECONDS} processor"
+        f" seconds at {record['head'][:9]}; `make test-all` runs them."
+    )
+    return out
+
+
 def collects_tests(command: Sequence[str], *, cwd: Path) -> bool:
     """Whether a pytest command selects any test. Only a collection is run: it takes no machine lease, so a group of
     an affected run asks for its lease only when it has something to run."""
@@ -427,14 +456,25 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     parser.add_argument(
         "--affected-base",
         help=(
-            "Run the in-process tests when Python changed since this Git commit (only the changed test files when"
-            " nothing else changed), and the real-process and timed tests whose own code changed."
+            "Run the in-process tests when Python changed since this Git commit (the quick tier, count tests and changed"
+            " tests; only the changed test files when nothing else changed), and the real-process and timed tests"
+            " whose own code changed."
         ),
     )
     parser.add_argument(
         "--affected-tests",
         nargs="+",
         help="Run these test files or test node ids, in every group, without selecting.",
+    )
+    parser.add_argument(
+        "--whole",
+        action="store_true",
+        help="With --affected-base, run the whole in-process group where it would run only its quick tier.",
+    )
+    parser.add_argument(
+        "--failed",
+        action="store_true",
+        help="Run only the tests that failed in this checkout's last runs, in every group.",
     )
     parser.add_argument(
         "--include-optional", action="store_true", dest="optional", help="Also run the optional MJX tests."
@@ -450,20 +490,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     repo_root = repo_root_from(Path.cwd())
     configure_native_threads()
 
-    if args.affected_base and args.affected_tests:
-        raise ValueError("use either --affected-base or --affected-tests")
+    if sum(map(bool, (args.affected_base, args.affected_tests, args.failed))) > 1:
+        raise ValueError("use one of --affected-base, --affected-tests and --failed")
     selection = (
         affected_test_selection(repo_root, args.affected_base) if args.affected_base else None
     )
-    if args.affected_tests:
-        selection = {
-            "python": {
-                "scope": "selected",
-                "tests": args.affected_tests,
-                "reason": "",
-                "changed": args.affected_tests,
-            }
-        }
+    named = args.affected_tests or (last_failed(repo_root) if args.failed else None)
+    if args.failed and not named:
+        print("No failed tests recorded")
+        return 0
+    if named:
+        selection = {"python": {"scope": "selected", "tests": named, "reason": "", "changed": named}}
+    leave_out = None if args.whole else quick_tier(selection, test_costs.RECORD)
 
     if selection is not None and args.profile_json:
         raise ValueError("--profile-json profiles a whole run, not an affected run")
@@ -512,6 +550,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw_profile = root / "profile.json"
     if args.profile_json:
         env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
+    if leave_out is not None:
+        listed = root / "leave-out.json"
+        listed.write_text(json.dumps(leave_out), encoding="utf-8")
+        for (group, _), command in zip(planned, commands):
+            if group == "in-process":
+                command.extend(["-p", "tests.support.quick_tier", f"--leave-out={listed}"])
     for (group, _), command in zip(planned, commands):
         print("Running:", " ".join(command), flush=True)
         status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode

@@ -89,6 +89,8 @@ from tests.support.refusals import placed
 from tests.support.commands import command
 from tests.support.silent_files import silent_backend_files
 
+pytestmark = pytest.mark.count
+
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
 
