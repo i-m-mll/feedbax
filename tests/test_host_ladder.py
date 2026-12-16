@@ -20,9 +20,11 @@ import sqlite3
 
 import pytest
 
+from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.contracts.refusal import Refused
 from feedbax.host import frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
+from feedbax.persistence.store_format import STORE_FORMAT
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
 HOST = Path("local-home", "state", "host")
@@ -41,6 +43,9 @@ def _restored(root: Path) -> Path:
 
     host = root / HOST
     shutil.copytree(FIXTURE / "projects", root / "projects")
+    # These tests read only its checkpoints, whose records are the same at every Store format.
+    store = root / "projects" / "ladder" / "results" / "store.json"
+    store.write_bytes(canonical_json_v1_bytes(json.loads(store.read_text()) | {"format": STORE_FORMAT}))
     shutil.copytree(FIXTURE / "deliveries", host / "deliveries")
     for path in (host / "deliveries").rglob("*"):
         if path.is_file():
