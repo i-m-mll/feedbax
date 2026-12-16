@@ -435,6 +435,18 @@ def quick_tier(selection: dict[str, Any] | None, record_path: Path) -> list[str]
     return out
 
 
+def cost_order_arguments(record_path: Path, directory: Path) -> list[str]:
+    """The pytest options that run the in-process tests costliest first, as `tests.support.cost_order` says, from a
+    copy in `directory` of the costs in the record, so that every worker of a session orders the tests alike; none
+    when there is no record."""
+    record = test_costs.read(record_path)
+    if record is None:
+        return []
+    listed = directory / "cost-order.json"
+    listed.write_text(json.dumps(record["tests"]), encoding="utf-8")
+    return ["-p", "tests.support.cost_order", f"--cost-order={listed}"]
+
+
 def collects_tests(command: Sequence[str], *, cwd: Path) -> bool:
     """Whether a pytest command selects any test. Only a collection is run: it takes no machine lease, so a group of
     an affected run asks for its lease only when it has something to run."""
@@ -557,6 +569,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if group == "in-process":
                 command.extend(["-p", "tests.support.quick_tier", f"--leave-out={listed}"])
     for (group, _), command in zip(planned, commands):
+        if group in (None, "in-process"):
+            command.extend(cost_order_arguments(test_costs.RECORD, root))
         print("Running:", " ".join(command), flush=True)
         status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
         if group is not None and status == NO_TESTS_COLLECTED:

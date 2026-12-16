@@ -69,6 +69,7 @@ from scripts.full_suite import (
     SuiteFingerprint,
     build_fingerprint,
     configure_native_threads,
+    cost_order_arguments,
     has_green_memo,
     lease_environment,
     lease_root,
@@ -358,6 +359,8 @@ class Checkout:
     log: Path
     runs: list[PytestRun]
     """Every pytest this run started, which its record and its issues show."""
+    costs: Path
+    """The cost record the whole in-process run is ordered by, and then replaces."""
     prepared: tuple[str, Path] | None = None
 
     @property
@@ -384,7 +387,7 @@ class Checkout:
         ]
         env = lease_environment(root, scratch)
         if group == "in-process" and wanted is None:
-            command.extend(["-p", "scripts.pytest_suite_profile"])
+            command.extend(["-p", "scripts.pytest_suite_profile", *cost_order_arguments(self.costs, root)])
             env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
         start = Pressure.now()
         with self.log.open("a", encoding="utf-8") as log:
@@ -638,7 +641,9 @@ def develop_run(
     past = past_runs(state_dir / "runs")
     run_dir = new_run_folder(state_dir / "runs", f"{stamp}-{head_sha[:9]}")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
-    checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs)
+    checkout = Checkout(
+        run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs, state_dir / test_costs.RECORD.name
+    )
     findings = Findings.load(state_dir / "findings.json")
     findings.open = [finding for finding in findings.open if ledger.is_open(finding.issue)]
     findings.save()
