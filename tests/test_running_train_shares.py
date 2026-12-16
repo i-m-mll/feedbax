@@ -14,6 +14,7 @@ from feedbax.desktop.release import AppPaths
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.host import HostClient, progress, training_worker
 from feedbax.web.app import create_app
+from tests.support.checked_runs import with_step_event
 from tests.support.event_stream import Frame, frames_until
 from tests.support.hang import HANG_SECONDS
 from tests.support.inline_host import inline_host_at
@@ -41,38 +42,36 @@ def _project() -> Project:
 
 
 class _Shown:
-    """What a window has seen of the Train, from the `plan_step_checked` shares it has received in turn."""
+    """What a window has seen of the Train: the statuses it read, completed by each `plan_step_checked` event."""
 
-    def __init__(self) -> None:
+    def __init__(self, runs: dict) -> None:
         self.read_frames = 0
-        self.shares: dict[str, tuple[int, dict]] = {}
+        self.runs = runs
         self.progress: list[int] = []
         self.observed: set[str] = set()
 
     def read(self, frames: Sequence[Frame]) -> None:
         for frame in frames[self.read_frames:]:
-            if frame.event != "plan_step_checked":
-                continue
-            step, check = frame.data["step"]["step_id"], frame.data["check"]
-            if check > self.shares.get(step, (0, {}))[0]:
-                self.shares[step] = check, frame.data["runs"]["window_map"]
+            if frame.event == "plan_step_checked":
+                self.runs = with_step_event(self.runs, frame.data)
                 self._observe()
         self.read_frames = len(frames)
 
     def _observe(self) -> None:
-        if (train := self.shares.get("train")) is not None:
-            (row,) = train[1]["rows"]
+        shown = self.runs["window_map"]
+        for row in shown["rows"]:
+            if row["key"]["step"] != "train":
+                continue
             if row["status"] == "running":
                 self.observed.add("running")
             if (progress := row.get("progress")) is not None:
                 self.progress.append(progress["completed"])
                 if max(self.progress) > min(self.progress):
                     self.observed.add("advanced")
-            if any(problem["code"] == "undeclared_metric" for problem in train[1]["problems"]):
-                self.observed.add("undeclared")
-        if (evaluate := self.shares.get("evaluate")) is not None:
-            if any(edge.get("settled") for edge in evaluate[1]["edges"] if edge["from_key"]["step"] == "train"):
-                self.observed.add("held")
+        if any(problem["code"] == "undeclared_metric" for problem in shown["problems"]):
+            self.observed.add("undeclared")
+        if any(edge.get("settled") for edge in shown["edges"] if edge["from_key"]["step"] == "train"):
+            self.observed.add("held")
 
 
 _ALL = {"running", "advanced", "undeclared", "held"}
@@ -107,7 +106,6 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
                 assert released[update].wait(HANG_SECONDS)
 
     monkeypatch.setattr(training_worker._Events, "append", published)
-    shown = _Shown()
     deadline = monotonic() + HANG_SECONDS / 2
 
     def until(frames: Sequence[Frame]) -> bool:
@@ -124,8 +122,11 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
             )) as client:
                 opened = client.get(url).json()
                 project, revision = opened["project_id"], opened["revision"]
-                assert client.get(f"{url}/train-runs", params={"revision": revision}).status_code == 200
+                # The cursor is read first, so that every event after the statuses completes a part they hold.
                 read = client.get("/api/jobs", params={"project": project}).json()["cursor"]
+                statuses = client.get(f"{url}/train-runs", params={"revision": revision})
+                assert statuses.status_code == 200, statuses.text
+                shown = _Shown(statuses.json())
                 submitted = client.post(f"{url}/train-runs", json={
                     "revision": revision, "token": "running-train",
                     "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
