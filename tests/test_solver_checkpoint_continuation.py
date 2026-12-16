@@ -195,6 +195,7 @@ def test_solver_checkpoint_executes_returned_model_and_runtime_state(tmp_path, k
     _exercise_checkpoint_continuation(tmp_path, kind, solver_type)
 
 
+@pytest.mark.real_process("A solver checkpoint must continue the same in cold and warm processes.")
 @pytest.mark.parametrize(("kind", "solver"), [("filter", "Tsit5"), ("dae", "ImplicitEuler")])
 def test_solver_checkpoint_continuation_survives_cold_and_warm_processes(tmp_path, kind, solver):
     probe = dedent(

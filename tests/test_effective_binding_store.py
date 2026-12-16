@@ -32,6 +32,7 @@ def _interrupt_before_its_attempt_ref(root: Path, marker: Path, request, product
     SuccessView(InterruptedStore(root)).publish(request, attempt="interrupted", products=products)
 
 
+@pytest.mark.real_process("A spawned process interrupted before its attempt ref and a competing publisher must leave one commit point.")
 def test_interruption_and_competing_publication_have_one_commit_point(tmp_path):
     root = tmp_path / "store"
     store = ImmutableArtifactBlobProvider(root)

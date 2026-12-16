@@ -54,6 +54,7 @@ def _ended(pid: int) -> bool:
         return True
 
 
+@pytest.mark.real_process("A real worker's attempt and the event cursor must survive a restart of its Host.")
 def test_host_keeps_attempt_and_cursor_across_daemon_restart(local_host, tmp_path):
     executions = tmp_path / "executions"
     release = tmp_path / "release"
@@ -98,6 +99,7 @@ print("live", flush=True)
     assert other["cursor"] == tail["head"]
 
 
+@pytest.mark.real_process("A real worker's publication must release its dependent with no client asking.")
 def test_publication_releases_one_dependent_without_client(local_host, tmp_path):
     release = tmp_path / "release"
     side_effect = tmp_path / "dependent"
@@ -133,6 +135,7 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     assert notices["terminal"] == {"outcome": "succeeded"}
 
 
+@pytest.mark.real_process("Real job workers publish a key twice, and only the one whose data differs must fail.")
 def test_a_key_published_again_fails_the_job_only_when_its_data_differs(local_host):
     def publishing(name, *data):
         lines = "".join(
@@ -153,7 +156,7 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
 
 
 @pytest.mark.parametrize("removed", ["cwd", "interpreter"])
-def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(local_host, tmp_path, removed):
+def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(private_inline_host, tmp_path, removed):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     interpreter = tmp_path / "python-gone"
@@ -165,16 +168,17 @@ def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_t
     queued = replace(job, launch=launch)
     dependent = run_job("dependent", "", edges=(Edge(queued.id),))
     shutil.rmtree(checkout) if removed == "cwd" else None
-    admit(local_host, "removed", dependent, queued)
-    failed = wait_until(lambda: job_row(local_host, queued.id, "failed"))
+    admit(private_inline_host, "removed", dependent, queued)
+    failed = wait_until(lambda: job_row(private_inline_host, queued.id, "failed"))
     assert failed["outcome"]["error"]["code"] == "checkout_removed"
     assert failed["outcome"]["error"]["path"] == (str(checkout) if removed == "cwd" else str(interpreter))
-    blocked = wait_until(lambda: job_row(local_host, dependent.id, "blocked"))
+    blocked = wait_until(lambda: job_row(private_inline_host, dependent.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_ended"
     assert blocked["outcome"]["error"]["prerequisite"] == queued.id
     assert JobOutcome.model_validate(blocked["outcome"]).error == DependencyEnded(prerequisite=queued.id)
 
 
+@pytest.mark.real_process("Real job workers must release a dependent only on the completion of the attempt its edge names.")
 @pytest.mark.parametrize("stop_first", [False, True])
 def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_first):
     """Exercise real daemon scheduling with controlled worker events."""
@@ -210,6 +214,7 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
         assert deliveries.read_text().splitlines() == ["started"]
 
 
+@pytest.mark.real_process("A real warm worker must report a checkpoint stop and a typed error.")
 def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp_path):
     local_host.warm(minimal_worker.launch(tmp_path))
     first = Job("first", "project", "request", minimal_worker.launch(tmp_path))
@@ -233,6 +238,7 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     assert set(failed["outcome"]["error"]) == {"defect"}
 
 
+@pytest.mark.real_process("A Resume must retire only the attempt it continues, with attempts run by real workers.")
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.job_requests import JobConflict, ResumedRun
@@ -306,6 +312,7 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     assert newest.continues == successor.job_id
 
 
+@pytest.mark.real_process("A real worker that ignores SIGTERM must be killed, and its end told apart from a worker fault.")
 def test_force_escalates_and_separates_interruption_from_worker_fault(local_host, tmp_path):
     child_pid = tmp_path / "child-pid"
     ignores_term = run_job(
@@ -341,6 +348,7 @@ Path({str(child_pid)!r}).write_text(str(os.getpid()))
     assert outcome["error"]["code"] == "worker_signal"
 
 
+@pytest.mark.real_process("A real worker's terminal that one Host died committing must be committed by the next Host.")
 def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_host, tmp_path, monkeypatch):
     from feedbax.host.store import Store
 
@@ -367,30 +375,31 @@ def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_
     assert [event["job_id"] for event in terminals] == [job.id]
 
 
-def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
+def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(private_inline_host):
     a = run_job("a", "", edges=(Edge("b"),))
     b = run_job("b", "", edges=(Edge("a"),))
     with pytest.raises(HostDefect):
-        admit(local_host, "cycle", a, b)
-    assert local_host.jobs() == []
-    assert local_host.submissions(token="cycle") == []
-    assert local_host.events(stream_start(local_host))["events"] == []
+        admit(private_inline_host, "cycle", a, b)
+    assert private_inline_host.jobs() == []
+    assert private_inline_host.submissions(token="cycle") == []
+    assert private_inline_host.events(stream_start(private_inline_host))["events"] == []
 
 
-def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cause_is_logged(local_host, tmp_path, caplog):
+def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cause_is_logged(private_inline_host, tmp_path, caplog):
     """Caught: the Host closing the connection unanswered and unlogged when an operation met a file error, which a
     client reported as "host socket closed before a complete message" and as a Studio that is not running."""
     blocking = tmp_path / "blocking"
     blocking.write_text("")
     with pytest.raises(HostDefect) as raised:
-        local_host.output_facts(project="p", manifest_root=str(blocking / "results"), requests=["train:t"])
+        private_inline_host.output_facts(project="p", manifest_root=str(blocking / "results"), requests=["train:t"])
     assert any(
         record.exc_info and raised.value.ref in record.getMessage() and str(blocking) in str(record.exc_info[1])
         for record in caplog.records
     )
-    assert local_host.ping()["pid"] == os.getpid()
+    assert private_inline_host.ping()["pid"] == os.getpid()
 
 
+@pytest.mark.real_process("The Host must go on running the other job in a real worker after a defect ends the one it observed.")
 def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_host, monkeypatch, caplog):
     """[issue:e7a6742]: following one job raises. Caught: the Host exits, and the next client starts another into
     the same job; or the job ends without the ref under which the defect is logged; or the other job is not run."""
@@ -417,6 +426,7 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
     assert local_host.ping()["pid"] == os.getpid()
 
 
+@pytest.mark.real_process("A job must succeed in a real worker before admission rechecks it against an earlier snapshot.")
 def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
     followup = run_job("followup", "", request=first.request)
@@ -503,6 +513,7 @@ def _started_with_a_live_job(client, tmp_path):
     return job, [worker, *pool]
 
 
+@pytest.mark.real_process("Shutdown must end the Host with its live jobs and their real workers.")
 def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
     root = tmp_path / "host"
     with inline_host_at(root, executor=None) as client:
@@ -670,6 +681,7 @@ def test_shutdown_refuses_a_host_that_runs_on_after_closing_the_request_unanswer
     assert unanswered.value.refusals[0].code == "host_unanswered"
 
 
+@pytest.mark.real_process("A Host must exit when its real owner process dies and end its real job workers.")
 def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, monkeypatch):
     from feedbax.host.io import OWNER_ENV
 
@@ -685,6 +697,7 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, monkeypatch)
         owner.wait()
 
 
+@pytest.mark.real_process("An ownerless Host must stay while real workers run its jobs, then exit, and its successor must find them.")
 def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_finds_them(tmp_path, monkeypatch):
     import math
 
@@ -791,6 +804,7 @@ def test_clients_started_together_at_a_root_with_no_host_start_one(private_hosts
     assert len(launched) == 1 and pids == {launched[0].pid}
 
 
+@pytest.mark.real_process("A Host whose root is removed must exit and end its real job workers.")
 @pytest.mark.parametrize("removal", ["rename", "delete"])
 def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_path, removal):
     _, workers = _started_with_a_live_job(local_host, tmp_path)
@@ -803,6 +817,7 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
 
 
+@pytest.mark.real_process("A Host whose database is removed must exit and end its real job workers.")
 @pytest.mark.parametrize("database", ["gone", "replaced"])
 def test_a_host_whose_database_is_removed_exits_with_its_workers(local_host, tmp_path, database):
     """The Host makes a running job's missing delivery folder again, so a deletion of the root can find a folder it had
@@ -822,6 +837,7 @@ def test_a_host_whose_database_is_removed_exits_with_its_workers(local_host, tmp
     assert root.exists()
 
 
+@pytest.mark.real_process("A Host must keep its running job's real worker until its root, not its workers' folders, is gone.")
 def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
     """A deletion of the root reaches the folder of a worker that has exited before it reaches the root. Caught: the Host
     ended on the missing folder while its root was still there, so it left the worker of its running job

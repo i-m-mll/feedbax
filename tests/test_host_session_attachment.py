@@ -98,6 +98,7 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
             stop_daemon(first, pid)
 
 
+@pytest.mark.real_process("The session's job runs in a real worker while a new controller adopts the session and the Host restarts.")
 def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp_path):
     root = tmp_path / "venue"
     initialize(root)

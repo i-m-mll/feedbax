@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from tests.support.hang import HANG_SECONDS
 
 _CONFTEST = r"""
@@ -28,6 +30,7 @@ def test_fails_on_one_worker(tmp_path):
 """
 
 
+@pytest.mark.real_process("A real nested pytest worker must end once it has reported.")
 def test_a_worker_ends_once_it_has_reported(tmp_path):
     """Workers run no teardown after their session, and only a worker with a failure keeps its temporary tree."""
     repo = Path(__file__).resolve().parents[1]

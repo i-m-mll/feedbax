@@ -24,7 +24,7 @@ from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT
 from .source_roster import SourceRoster
 
 MAX_DELIVERIES = 50
-MAX_PEAK_RSS_BYTES = 2 * 2**30
+MAX_RESIDENT_BYTES = 2 * 2**30
 
 
 def _sources() -> dict[Path, tuple[int, int]]:
@@ -185,9 +185,13 @@ class Process:
     def retirement(self, threads: set[threading.Thread], served: int) -> str | None:
         if set(threading.enumerate()) != threads:
             return "the delivery changed the live Python threads"
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-        if peak > MAX_PEAK_RSS_BYTES:
-            return f"peak resident memory {peak / 2**20:.0f} MiB exceeds {MAX_PEAK_RSS_BYTES / 2**20:.0f} MiB"
+        # Imported after a delivery: the bootstrap imports the worker without the project's environment.
+        from .memory import resident_bytes
+
+        # By what the delivery left resident, not its peak: the peak was claimed through memory admission.
+        held = resident_bytes()
+        if held > MAX_RESIDENT_BYTES:
+            return f"it holds {held / 2**20:.0f} MiB after its delivery, more than {MAX_RESIDENT_BYTES / 2**20:.0f} MiB"
         if served >= MAX_DELIVERIES:
             return f"it has served {served} deliveries"
         return None

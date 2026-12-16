@@ -5,6 +5,7 @@ import sqlite3
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax._private_json import write_private_json
 from feedbax.contracts.base import sha256_bytes
@@ -101,6 +102,7 @@ def _recorded_devices(paths: AppPaths, booted: Boot, *records: Path) -> list[str
     return found
 
 
+@pytest.mark.real_process("Preparing the project's environment runs uv and its interpreter as real processes.")
 def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, tmp_path_factory, monkeypatch):
     """Caught: a saved window refused as moved after a reboot, because the folder's recorded identity and the id
     derived from it held the volume's device number, which macOS assigns at each boot."""

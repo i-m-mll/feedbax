@@ -61,6 +61,7 @@ print(json.dumps(loaded))
 """
 
 
+@pytest.mark.real_process("A fresh interpreter importing each module must leave its forbidden roots unloaded.")
 @pytest.mark.parametrize("row", sorted(ROWS))
 def test_importing_a_module_leaves_its_forbidden_roots_unloaded(row, tmp_path):
     """Caught: a module that loads a heavy or optional package at import, such as a facade that imports jax."""

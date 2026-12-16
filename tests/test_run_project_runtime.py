@@ -35,6 +35,7 @@ from tests.support.host import ended
 from tests.support.run_project_runtime import REPO, STUDIO, _fake_uv, install_package, _interpreter, uv_project
 
 
+@pytest.mark.real_process("Preparing the environment runs uv and the environment's interpreter as real processes.")
 def test_an_environment_whose_feedbax_changes_is_refused_and_an_unchanged_one_is_not_read_again(tmp_path, monkeypatch):
     """Caught: every ticket reading each file of the environment's Feedbax though none changed, or a kept identity that
     misses an edit to an editable Feedbax, so that a backend would plan with one Feedbax and compute with another."""
@@ -69,6 +70,7 @@ def test_an_environment_whose_feedbax_changes_is_refused_and_an_unchanged_one_is
     assert opened == [jobs]
 
 
+@pytest.mark.real_process("Preparing the environment runs uv and the environment's interpreter as real processes.")
 def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(tmp_path):
     """Caught: a reused sync after the Feedbax project a lock names by path changed its requirements, which the
     backend would meet as an import error rather than as a stale lock."""
@@ -91,6 +93,7 @@ def test_a_change_to_a_locked_path_projects_requirements_checks_the_lock_again(t
     assert checks() == 2
 
 
+@pytest.mark.real_process("Preparing the environment runs uv and the environment's interpreter as real processes.")
 def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, tmp_path_factory, monkeypatch):
     """Caught: the sync record keeping the interpreter's device number, which macOS assigns at boot, so every project's
     first open after a reboot ran `uv sync` again."""
