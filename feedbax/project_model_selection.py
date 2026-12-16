@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.application.task_signals import model_task_signals
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import ScopedValue
 from feedbax.contracts.model_document import SignalType
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.model_edit import ModelProjectionRequest, ModelTaskSignal
 from feedbax.contracts.objective_document import StoredObjectiveDocument
@@ -29,7 +30,7 @@ def task_signal(item: ScopedValue) -> ModelTaskSignal:
     ))
 
 
-def selected_model(definition: SelectedRunDefinition, document: str) -> object:
+def selected_model(definition: SelectedRunDefinition, document: str) -> JsonValue:
     managed, prefix = trial_document_slots(definition.payload)
     path = f"payload.{prefix}model"
     if (
@@ -63,11 +64,11 @@ def trial_task_slot(value: object, *, path: str = "task") -> TaskSource:
     return task.lower() if isinstance(task, StoredTaskDocument) else task
 
 
-def _trial_document[Document: BaseModel](path: str, value: object, schema: type[Document]) -> Document:
+def _trial_document[Document: BaseModel](path: str, value: JsonValue, schema: type[Document]) -> Document:
     from feedbax.project_location import ProjectFolderInvalid
 
     try:
-        return schema.model_validate(value)
+        return read_payload(schema, value)
     except ValidationError as error:
         raise ProjectFolderInvalid(
             f"{path} does not contain a valid {schema.__name__}."

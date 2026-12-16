@@ -20,6 +20,7 @@ from feedbax.contracts.model_document import (
     CompositeComponent, DelayAttachment, DelayInitialTask, DelayInitialValue, InterventionAttachment,
     LeafComponent, ModelDocument,
 )
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload, lower_model_field_value,
     stored_model_field_value,
@@ -351,7 +352,7 @@ def _reference_model(
     document = compose_document(project.documents.get, restored, regions=regions)
     if isinstance(document, ProjectDiagnostic):
         return None
-    return StoredModelDocument.model_validate(document.payload).lower(components)
+    return read_payload(StoredModelDocument, document.payload).lower(components)
 
 
 def _reset_text(
@@ -381,7 +382,7 @@ def _held_values(
         payload = selected_model(definition, document) if definition is not None else None
         if payload is None:
             continue
-        for field in _fields(StoredModelDocument.model_validate(payload).lower(components), owner, components):
+        for field in _fields(read_payload(StoredModelDocument, payload).lower(components), owner, components):
             values = held.setdefault(field.address.to_text(), [])
             if field.expression is None and not isinstance(field.numeric.value, UnresolvedValue) and field.numeric.value not in values:
                 values.append(field.numeric.value)
@@ -460,7 +461,7 @@ def model_fields(
         raise ProjectFolderInvalid(f"The Model document cannot be read: {document.detail}")
     if document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
         raise ProjectFolderInvalid("The Model document does not exist.")
-    model = StoredModelDocument.model_validate(document.payload).lower(components)
+    model = read_payload(StoredModelDocument, document.payload).lower(components)
     step = selected = plan = effective_model = None
     shown = project.documents.get(body.document)
     changes, reference = (
@@ -487,7 +488,7 @@ def model_fields(
         candidate = project.steps[key.step]
         if (isinstance(evaluate.scope, StepRuns) and plan.variants[:1] == (key.variant,)
                 and isinstance(candidate.base, InlineBase) and not candidate.deltas):
-            selected = next(row for row in plan.rows if row.key == key)
+            selected = plan.row(key)
             step = candidate
     elif body.run is not None:
         key = RunKey(body.run.variant, body.run.step, body.run.row)
@@ -498,23 +499,19 @@ def model_fields(
         definitions = tuple((item, plan.selected_definitions[item]) for item in (scoped or (key,))
                             if item in plan.selected_definitions)
         if definitions:
-            visible_axis_values = axis_values(
-                row for row in plan.rows if (row.key.variant, row.key.step) == (key.variant, key.step)
-            )
+            visible_axis_values = axis_values(plan.rows_of({(key.variant, key.step)}))
         definition = plan.selected_definitions.get(key)
         if definition is not None and (model_payload := selected_model(definition, body.document)) is not None:
-            effective_model = StoredModelDocument.model_validate(model_payload).lower(components)
-            selected = next((row for row in plan.rows if row.key == key), None)
+            effective_model = read_payload(StoredModelDocument, model_payload).lower(components)
+            selected = plan.row(key)
             if plan.steps[(key.variant, key.step)].kind == "train":
                 if project.sweep is None:
                     step = project.steps[key.step]
-                    picked = scoped or tuple(
-                        row.key for row in plan.rows if (row.key.variant, row.key.step) == (key.variant, key.step)
-                    )
+                    picked = scoped or tuple(row.key for row in plan.rows_of({(key.variant, key.step)}))
                     plan = folders.read_plan(
                         project_id, revision=body.revision, source_runs=(key, *picked), steps={(key.variant, key.step)},
                     ).plan
-                    runs = tuple(row.coordinates for row in plan.rows if row.key in picked)
+                    runs = tuple(row.coordinates for row in plan.rows_of({(key.variant, key.step)}) if row.key in picked)
                     held = _held_values(plan, picked, body.document, body.owner, components)
                 elif key.variant != plan.variants[0] and project.sweep.rows.get(key.variant) is not None:
                     variant = key.variant
@@ -523,8 +520,8 @@ def model_fields(
     entry_names: tuple[ScopedValue, ...] = ()
     if body.entry is not None and body.run is not None:
         scoped = SelectedValue("", body.entry.entry, body.entry.set)
-        effective_model = StoredModelDocument.model_validate(
-            value_model(project, body.run.step, scoped, body.document, regions=regions),
+        effective_model = read_payload(
+            StoredModelDocument, value_model(project, body.run.step, scoped, body.document, regions=regions),
         ).lower(components)
         step, runs, held, variant = None, None, {}, None
         entry = read_set(project.documents.get, body.entry.set).entries[body.entry.entry]

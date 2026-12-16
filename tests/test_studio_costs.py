@@ -6111,3 +6111,84 @@ def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tm
     }.items():
         counts, made = reads(name, **sizes)
         assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)
+
+
+
+_MODEL_SERVICE_READS = {
+    "model-fields": ("model/fields", "train-1", lambda run: {
+        "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
+    }),
+    "evaluated-model-fields": ("model/fields", "evaluate-1", lambda run: {
+        "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
+        "evaluate_scope": {"kind": "step"},
+    }),
+    "model-projection": ("model/projection", "train-1", lambda run: {
+        "run": run, "document": "point-mass", "rows": [run["row"]],
+    }),
+    "analyze": ("authoring/analyze", "velocity-analysis-1", lambda run: {"key": run}),
+    "model-export": ("loaded-models/export", "train-1", lambda run: {"key": run, "job_id": "absent", "completed_updates": 1}),
+}
+"""Each read of the Model and Analyze services: its route, the step it shows, and its body for a run of that step."""
+
+_SHOWN_CLOSURE = {
+    "train-1": {"train-1"},
+    "evaluate-1": {"train-1", "evaluate-1"},
+    "velocity-analysis-1": {"train-1", "evaluate-1", "velocity-analysis-1"},
+}
+"""The steps each shown step reads, in the swept project, and itself."""
+
+_WARM_MODEL_BUILDS = {"evaluated-model-fields": 4, "model-projection": 2}
+"""Stored Models a repeated read still builds: the projection's reply states its Model in stored form, once made and
+once checked as the reply; an Evaluate's Model is read again by `evaluate_sources`, which design C's C2a holds."""
+
+
+def _model_service_work(root: Path, steps: int, read: str, monkeypatch) -> tuple[Counter[str], Counter[str]]:
+    """The steps composed by the first ``read`` in a new backend over the swept project of ``steps`` steps, with nothing
+    compiled in the background, and the steps composed and the stored Models built and lowered by a repeat."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.populated_project import swept_project
+
+    path, step, body = _MODEL_SERVICE_READS[read]
+    project = swept_project(steps, 3)
+    # The row's key, from a copy of the project whose compile shares nothing with the backend's.
+    save_project(root / "keys" / NAME, project)
+    keys = ProjectFolder(root / "keys", application_registries())
+    row = next(iter(keys.read_plan(NAME, revision=None, steps={("default", step)}).plan.parts["default", step].rows))
+    keys.close()
+    save_project(root / "shown" / NAME, project)
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    built = "feedbax.contracts.stored_model:StoredModelDocument._physical_interface"
+    lowered = "feedbax.contracts.stored_model:StoredModelDocument.lower"
+    work = []
+    with TestClient(create_app(projects_dir=root / "shown", automatic_run="off")) as client:
+        revision = client.get(URL).json()["revision"]
+        asked = {"revision": revision} | body({"variant": "default", "step": step, "row": row.key.row})
+        for _ in range(2):
+            composed: Counter[str] = Counter()
+            with _compiled(composed), counting(built, lowered) as models:
+                response = client.post(f"{URL}/{path}", json=asked)
+            assert response.status_code == (422 if read == "model-export" else 200), response.text
+            work.append(composed + Counter({
+                "built": models["StoredModelDocument._physical_interface"].calls,
+                "lowered": models["StoredModelDocument.lower"].calls,
+            }))
+    cold, warm = work
+    return Counter({name: count for name, count in cold.items() if name not in {"built", "lowered"}}), warm
+
+
+@pytest.mark.parametrize("read", _MODEL_SERVICE_READS)
+def test_a_model_or_analyze_read_compiles_only_the_steps_it_shows_and_a_repeat_compiles_and_lowers_nothing(
+    read, tmp_path, monkeypatch,
+):
+    """Caught: a read of a run's Model fields, Model projection, Analyze authoring or Model export waits for the
+    project's other steps to compile, or a repeat composes a step, validates a stored Model again or lowers one. Varies
+    the rest of the project (110 and 330 steps)."""
+    shown = _SHOWN_CLOSURE[_MODEL_SERVICE_READS[read][1]]
+    for steps in (110, 330):
+        cold, warm = _model_service_work(tmp_path / str(steps), steps, read, monkeypatch)
+        assert cold.keys() <= shown, (steps, cold)
+        assert warm == Counter({"built": _WARM_MODEL_BUILDS.get(read, 0)}) - Counter(), (steps, warm)
