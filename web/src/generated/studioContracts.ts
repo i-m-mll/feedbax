@@ -4638,7 +4638,6 @@ export type StudioAnalyzeAuthoring = {
   "revision": Sha256;
   "document": string;
   "operations": Array<OperationDefinition>;
-  "value_lists": Array<StudioValueList>;
   "states": StudioDatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, StudioDatasetPort>>;
   "sources": Record<string, Record<string, Array<SourceVerdict>>>;
@@ -4718,6 +4717,18 @@ export type StudioAnalyzeTableColumnValues = {
 
 export type StudioAnalyzeTableValues = {
   "columns": Array<StudioAnalyzeTableColumnValues>;
+};
+
+export type StudioAnalyzeValues = {
+  "count": number;
+  "choices": Array<StudioChoice>;
+};
+
+export type StudioAnalyzeValuesRequest = {
+  "revision": Sha256;
+  "key": StudioSavedTrainKey;
+  "address": StudioCoordinateAddress;
+  "range"?: StudioMemberRange;
 };
 
 export type StudioAnalyzeWire = {
@@ -4936,6 +4947,11 @@ export type StudioCollectionPlan = {
   "emptied": StudioStoreFiles;
 };
 
+export type StudioCoordinateAddress = {
+  "source": StepInput | OperationDataset;
+  "coordinate": Name;
+};
+
 export type StudioCoordinateChoice = {
   "value": Name;
   "label": string;
@@ -4951,7 +4967,6 @@ export type StudioDatasetPort = {
   "variables": Record<string, StudioPortField>;
   "selected_variables"?: Record<string, StudioPortField>;
   "coordinates": Record<string, StudioPortField>;
-  "value_labels"?: Record<string, ValueListIndex>;
 };
 
 export type StudioDefinitionChange = {
@@ -5386,7 +5401,9 @@ export type StudioLibraryDocument = {
 
 export type StudioListedValues = {
   "kind": "listed";
-  "values": ValueListIndex;
+  "address": StudioCoordinateAddress;
+  "count": number;
+  "stated": Array<StudioChoice>;
 };
 
 export type StudioLoadedModelDoesNotFit = {
@@ -5800,7 +5817,6 @@ export type StudioPortField = {
   "label"?: string | null;
   "trial_time"?: TrialFigureTime | null;
   "stack_kind"?: StackCoordinateKind | null;
-  "values"?: ValueListIndex | null;
 };
 
 export type StudioPresentationWrite = {
@@ -7333,11 +7349,6 @@ export type StudioValueEnumerableSpec = {
   "n"?: number | null;
 };
 
-export type StudioValueList = {
-  "values": Array<JsonValue>;
-  "labels"?: Array<string> | null;
-};
-
 export type StudioValueSpec = {
   "schema_version"?: string;
   "value_form": "literal" | "reference" | "expression" | "function" | "schedule" | "distribution";
@@ -8035,8 +8046,6 @@ export type ValueBelowMinimum = {
   "at"?: Place;
   "minimum": number;
 };
-
-export type ValueListIndex = number;
 
 export type ValueMissing = {
   "code": "value_missing";
@@ -10099,6 +10108,7 @@ export const readPaths: readonly string[] = [
   "/api/projects/{project_id}/authoring/documents/choose",
   "/api/projects/{project_id}/authoring/trials/expression-menu",
   "/api/projects/{project_id}/authoring/analyze",
+  "/api/projects/{project_id}/authoring/analyze-values",
   "/api/projects/{project_id}/scene/geometry",
   "/api/projects/{project_id}/members",
   "/api/projects/{project_id}/model/connections",
@@ -16715,7 +16725,6 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "revision": Sha256Schema,
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "operations": z.array(OperationDefinitionSchema),
-    "value_lists": z.array(StudioValueListSchema),
     "states": z.union([StudioDatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioDatasetPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
@@ -16815,6 +16824,22 @@ export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableC
 export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
   z.object({
     "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+);
+
+export const StudioAnalyzeValuesSchema: z.ZodType<StudioAnalyzeValues> = z.lazy(() =>
+  z.object({
+    "count": z.number().int().safe(),
+    "choices": z.array(StudioChoiceSchema),
+  }).strict()
+);
+
+export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequest> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "key": StudioSavedTrainKeySchema,
+    "address": StudioCoordinateAddressSchema,
+    "range": StudioMemberRangeSchema.optional(),
   }).strict()
 );
 
@@ -17108,6 +17133,13 @@ export const StudioCollectionPlanSchema: z.ZodType<StudioCollectionPlan> = z.laz
   }).strict()
 );
 
+export const StudioCoordinateAddressSchema: z.ZodType<StudioCoordinateAddress> = z.lazy(() =>
+  z.object({
+    "source": z.union([StepInputSchema, OperationDatasetSchema]),
+    "coordinate": NameSchema,
+  }).strict()
+);
+
 export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z.lazy(() =>
   z.object({
     "value": NameSchema,
@@ -17128,7 +17160,6 @@ export const StudioDatasetPortSchema: z.ZodType<StudioDatasetPort> = z.lazy(() =
     "variables": z.record(NameSchema, StudioPortFieldSchema),
     "selected_variables": z.record(NameSchema, StudioPortFieldSchema).optional(),
     "coordinates": z.record(NameSchema, StudioPortFieldSchema),
-    "value_labels": z.record(NameSchema, ValueListIndexSchema).optional(),
   }).strict()
 );
 
@@ -17685,7 +17716,9 @@ export const StudioLibraryDocumentSchema: z.ZodType<StudioLibraryDocument> = z.l
 export const StudioListedValuesSchema: z.ZodType<StudioListedValues> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
-    "values": ValueListIndexSchema,
+    "address": StudioCoordinateAddressSchema,
+    "count": z.number().int().safe().min(0),
+    "stated": z.array(StudioChoiceSchema),
   }).strict()
 );
 
@@ -18215,7 +18248,6 @@ export const StudioPortFieldSchema: z.ZodType<StudioPortField> = z.lazy(() =>
     "label": z.union([z.string(), z.null()]).optional(),
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
-    "values": z.union([ValueListIndexSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -20157,13 +20189,6 @@ export const StudioValueEnumerableSpecSchema: z.ZodType<StudioValueEnumerableSpe
   }).strict().superRefine((input, ctx) => { const value = { ...{"scale": "linear"}, ...input }; if (value.form === 'list' && (!value.values || value.values.length === 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep list enumerables require at least one value" }); if (value.form === 'range' && (value.start == null || value.stop == null || value.count == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep range enumerables require start, stop, and count" }); if (value.form === 'range' && value.count != null && value.count < 1) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep range count must be positive" }); if (value.form === 'range' && value.scale === 'log' && value.start != null && value.stop != null && (value.start <= 0 || value.stop <= 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "log sweep ranges require positive start and stop" }); if (value.form === 'sampler' && (value.sampler == null || value.n == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep sampler enumerables require sampler and n" }); if (value.form === 'sampler' && value.n != null && value.n < 1) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep sampler n must be positive" }); })
 );
 
-export const StudioValueListSchema: z.ZodType<StudioValueList> = z.lazy(() =>
-  z.object({
-    "values": z.array(jsonValueSchema),
-    "labels": z.union([z.array(z.string().min(1)), z.null()]).optional(),
-  }).strict()
-);
-
 export const StudioValueSpecSchema: z.ZodType<StudioValueSpec> = z.lazy(() =>
   z.object({
     "schema_version": z.string().optional(),
@@ -21084,10 +21109,6 @@ export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =
     "at": PlaceSchema.optional(),
     "minimum": z.union([z.number().int().safe(), z.number().finite()]),
   }).strict()
-);
-
-export const ValueListIndexSchema: z.ZodType<ValueListIndex> = z.lazy(() =>
-  z.number().int().safe().min(0)
 );
 
 export const ValueMissingSchema: z.ZodType<ValueMissing> = z.lazy(() =>
@@ -22194,6 +22215,8 @@ export interface ContractTypeMap {
   StudioAnalyzeStep: StudioAnalyzeStep;
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValues;
   StudioAnalyzeTableValues: StudioAnalyzeTableValues;
+  StudioAnalyzeValues: StudioAnalyzeValues;
+  StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequest;
   StudioAnalyzeWire: StudioAnalyzeWire;
   StudioAuthoredDeclaration: StudioAuthoredDeclaration;
   StudioAuthoredFile: StudioAuthoredFile;
@@ -22231,6 +22254,7 @@ export interface ContractTypeMap {
   StudioCollectionApplied: StudioCollectionApplied;
   StudioCollectionApply: StudioCollectionApply;
   StudioCollectionPlan: StudioCollectionPlan;
+  StudioCoordinateAddress: StudioCoordinateAddress;
   StudioCoordinateChoice: StudioCoordinateChoice;
   StudioCursor: StudioCursor;
   StudioDatasetPort: StudioDatasetPort;
@@ -22557,7 +22581,6 @@ export interface ContractTypeMap {
   StudioValidationMembersRequest: StudioValidationMembersRequest;
   StudioValueChoices: StudioValueChoices;
   StudioValueEnumerableSpec: StudioValueEnumerableSpec;
-  StudioValueList: StudioValueList;
   StudioValueSpec: StudioValueSpec;
   StudioValueStructure: StudioValueStructure;
   StudioValueVariationSpec: StudioValueVariationSpec;
@@ -22670,7 +22693,6 @@ export interface ContractTypeMap {
   ValueAboveMaximum: ValueAboveMaximum;
   ValueBase: ValueBase;
   ValueBelowMinimum: ValueBelowMinimum;
-  ValueListIndex: ValueListIndex;
   ValueMissing: ValueMissing;
   ValueNotAbove: ValueNotAbove;
   ValueNotBelow: ValueNotBelow;
@@ -23503,6 +23525,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioAnalyzeStep: StudioAnalyzeStepSchema,
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValuesSchema,
   StudioAnalyzeTableValues: StudioAnalyzeTableValuesSchema,
+  StudioAnalyzeValues: StudioAnalyzeValuesSchema,
+  StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequestSchema,
   StudioAnalyzeWire: StudioAnalyzeWireSchema,
   StudioAuthoredDeclaration: StudioAuthoredDeclarationSchema,
   StudioAuthoredFile: StudioAuthoredFileSchema,
@@ -23540,6 +23564,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioCollectionApplied: StudioCollectionAppliedSchema,
   StudioCollectionApply: StudioCollectionApplySchema,
   StudioCollectionPlan: StudioCollectionPlanSchema,
+  StudioCoordinateAddress: StudioCoordinateAddressSchema,
   StudioCoordinateChoice: StudioCoordinateChoiceSchema,
   StudioCursor: StudioCursorSchema,
   StudioDatasetPort: StudioDatasetPortSchema,
@@ -23866,7 +23891,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioValidationMembersRequest: StudioValidationMembersRequestSchema,
   StudioValueChoices: StudioValueChoicesSchema,
   StudioValueEnumerableSpec: StudioValueEnumerableSpecSchema,
-  StudioValueList: StudioValueListSchema,
   StudioValueSpec: StudioValueSpecSchema,
   StudioValueStructure: StudioValueStructureSchema,
   StudioValueVariationSpec: StudioValueVariationSpecSchema,
@@ -23979,7 +24003,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ValueAboveMaximum: ValueAboveMaximumSchema,
   ValueBase: ValueBaseSchema,
   ValueBelowMinimum: ValueBelowMinimumSchema,
-  ValueListIndex: ValueListIndexSchema,
   ValueMissing: ValueMissingSchema,
   ValueNotAbove: ValueNotAboveSchema,
   ValueNotBelow: ValueNotBelowSchema,

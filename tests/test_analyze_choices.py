@@ -10,13 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
-from feedbax.contracts.analysis_document import AnalysisDocument
+from feedbax.contracts.analysis_document import AnalysisDocument, OperationElement, StepInput
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress, WireElement
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
-from feedbax.contracts.studio_analyze import StudioChoice
 from feedbax.dataset import Dataset
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
@@ -49,21 +48,7 @@ def _choices(raw):
 
 
 def _setting_choices(analysis, operations, row):
-    """The choices, with each list in the place of its index."""
-    lists = ValueLists()
-    choices = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS, lists)
-
-    def stated(values):
-        if values.kind != "listed":
-            return values
-        held = lists.lists[values.values]
-        return SimpleNamespace(kind="listed", values=[
-            StudioChoice(value=value, label=label) for value, label in zip(held.values, held.labels, strict=True)
-        ])
-
-    return {name: {setting: SimpleNamespace(coordinates=[
-        SimpleNamespace(value=choice.value, label=choice.label, values=stated(choice.values)) for choice in offered.coordinates
-    ]) if offered.kind == "coordinate_value" else offered for setting, offered in settings.items()} for name, settings in choices.items()}
+    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS, ValueLists())
 
 
 def _named(setting):
@@ -82,16 +67,16 @@ def test_choices_follow_the_wired_element_and_name_trial_coordinates_before_a_ru
     assert {DISTANCE: "Reach distance", BEARING: "Bearing", LOAD: "Load bank"}.items() <= _named(choices["summary"]["by"]).items()
     assert {"trial": "Trial", "state_time": "Time"}.items() <= _named(choices["summary"]["over"]).items()
     baseline = choices["change"]["baseline"]
-    assert [(value.value, value.label) for value in _values(baseline, LOAD).values] == [("quiet", "Quiet"), ("shift", "Shifted")]
-    assert [(value.value, value.label) for value in _values(baseline, BEARING).values] == [(-1, "Leftward"), (1, "Rightward")]
-    assert [value.value for value in _values(baseline, DISTANCE).values] == [0.25, 0.75]
-    assert all("m" in value.label for value in _values(baseline, DISTANCE).values)
-    trials = _values(baseline, "trial").values
+    assert [(value.value, value.label) for value in _values(baseline, LOAD).stated] == [("quiet", "Quiet"), ("shift", "Shifted")]
+    assert [(value.value, value.label) for value in _values(baseline, BEARING).stated] == [(-1, "Leftward"), (1, "Rightward")]
+    assert [value.value for value in _values(baseline, DISTANCE).stated] == [0.25, 0.75]
+    assert all("m" in value.label for value in _values(baseline, DISTANCE).stated)
+    trials = _values(baseline, "trial").stated
     assert len(trials) == 8 and all(value.label != value.value for value in trials)
 
     raw = _project()
     raw["documents"]["loads"]["payload"]["entries"]["quiet"]["label"] = "Calm"
-    assert [value.label for value in _values(_choices(raw)["change"]["baseline"], LOAD).values] == ["Calm", "Shifted"]
+    assert [value.label for value in _values(_choices(raw)["change"]["baseline"], LOAD).stated] == ["Calm", "Shifted"]
 
 
 def test_a_drawn_coordinate_offers_its_values_only_at_run():
@@ -172,7 +157,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
 
     choices = offered["selection.values.coordinate"]["by_value"]
     (trials,) = (choice for choice in choices["trial"]["coordinates"] if choice["value"] == "trial")
-    assert len(reply["value_lists"][trials["values"]["values"]]["labels"]) == 8
+    assert len(trials["values"]["stated"]) == 8
     assert {choice["value"] for choice in choices["state_time"]["coordinates"]} == {"state_time"}
 
     selection = {"kind": "range", "coordinate": "state_time", "minimum": 0.0}
@@ -219,7 +204,7 @@ def test_stacked_operation_outputs_offer_trials_in_cohort_order():
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "comparison", "default"))
     baseline = _setting_choices(analysis, operations, row)["change"]["baseline"]
-    assert [choice.value for choice in _values(baseline, "trial").values] == [
+    assert [choice.value for choice in _values(baseline, "trial").stated] == [
         f"reach-{member}-{bearing}--load={load}"
         for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")
     ]
@@ -357,4 +342,7 @@ def test_a_chosen_model_output_meets_a_port_that_declares_its_element_axis():
     port = DatasetPort(schema_ids=("tests.data",), variables={
         name: field.model_copy(update={"label": name}) for name, field in dataset.descriptor.variables.items()
     })
-    assert _named(_port_choices(registered, expected, port, [], _NO_MODELS, ValueLists())["command"]) == {command: command}
+    assert _named(_port_choices(
+        registered, expected, port, StepInput(input="states"),
+        OperationElement(operation="tests.respond", label="Respond", inputs={}), [], _NO_MODELS, ValueLists(),
+    )["command"]) == {command: command}

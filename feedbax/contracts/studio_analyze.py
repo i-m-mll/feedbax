@@ -14,6 +14,7 @@ from feedbax.contracts.operation import OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
+from feedbax.contracts.studio_trials import StudioMemberRange
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.table_document import NumberFormat
 
@@ -81,6 +82,33 @@ class StudioAnalyzeRequest(StrictModel):
     chosen_steps: list[ProjectName] = Field(default_factory=list)
 
 
+class StudioCoordinateAddress(StrictModel):
+    """A coordinate of a planned dataset: the step input or the operation output it is of, and its name."""
+
+    source: DatasetSource
+    coordinate: Name
+
+
+class StudioChoice(StrictModel):
+    value: JsonValue
+    label: NonemptyText
+
+
+class StudioAnalyzeValuesRequest(StrictModel):
+    """The choices of the coordinate at ``address``, as the run ``key`` reads it, that lie in ``range``."""
+
+    revision: Sha256
+    key: StudioSavedTrainKey
+    address: StudioCoordinateAddress
+    range: StudioMemberRange = Field(default_factory=StudioMemberRange)
+
+
+class StudioAnalyzeValues(StrictModel):
+    count: int
+    """The choices the whole coordinate has."""
+    choices: list[StudioChoice]
+
+
 class StudioFigureLayerValues(StrictModel):
     name: NonemptyText
     fill_alpha: float | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -111,11 +139,6 @@ class StudioAnalyzeTableValues(StrictModel):
     columns: list[StudioAnalyzeTableColumnValues]
 
 
-class StudioChoice(StrictModel):
-    value: JsonValue
-    label: NonemptyText
-
-
 class StudioNameChoices(StrictModel):
     """The variables, dimensions, coordinates or Task variables of the bound dataset, or the states of the bound Model, a setting may
     name."""
@@ -127,18 +150,6 @@ class StudioNameChoices(StrictModel):
     choices: list[StudioChoice]
 
 
-class StudioValueList(StrictModel):
-    """An ordered list of values, which the reply's other members name by its index."""
-
-    values: list[JsonValue]
-    labels: list[NonemptyText] | None = Field(default=None, exclude_if=lambda labels: labels is None)
-    """Each value's label, where the list is one of choices."""
-
-
-type ValueListIndex = Annotated[int, Field(ge=0)]
-"""The index of a list in the reply's ``value_lists``."""
-
-
 class StudioPortField(StrictModel):
     """A field of a planned dataset, as the page reads it."""
 
@@ -147,8 +158,6 @@ class StudioPortField(StrictModel):
     label: str | None = None
     trial_time: TrialFigureTime | None = Field(default=None, exclude_if=lambda value: value is None)
     stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
-    values: ValueListIndex | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The field's planned values. The list's labels need not be this field's: ``value_labels`` names those."""
 
 
 class StudioDatasetPort(StrictModel):
@@ -157,15 +166,21 @@ class StudioDatasetPort(StrictModel):
     variables: dict[Name, StudioPortField]
     selected_variables: dict[Name, StudioPortField] = Field(default_factory=dict, exclude_if=lambda value: not value)
     coordinates: dict[Name, StudioPortField]
-    value_labels: dict[Name, ValueListIndex] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """The members of each coordinate that Plan names, with their names."""
+
+
+STATED_CHOICES = 64
+"""The longest list of choices a reply states whole."""
 
 
 class StudioListedValues(StrictModel):
-    """Values the plan knows, each a choice by its label."""
+    """Values the plan knows, each a choice by its label. ``authoring/analyze-values`` reads at ``address`` a list of
+    which not all are ``stated``."""
 
     kind: Literal["listed"]
-    values: ValueListIndex
+    address: StudioCoordinateAddress
+    count: int = Field(ge=0)
+    stated: list[StudioChoice]
+    """Every choice of a list of at most ``STATED_CHOICES``; of a longer one, those of the values the document stores here."""
 
 
 class StudioRunValues(StrictModel):
@@ -280,9 +295,6 @@ class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
     operations: list[OperationDefinition]
-    value_lists: list[StudioValueList]
-    """Each distinct list of a coordinate's values, with their labels where they are choices, once. The ports and the
-    choices name it by its index."""
     states: StudioDatasetPort | None
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
     operation_outputs: dict[ProjectName, dict[ProjectName, StudioDatasetPort]] = Field(default_factory=dict)

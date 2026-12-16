@@ -38,6 +38,7 @@ from feedbax.contracts.request_specs import TrialDocuments
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.analysis_document import StepInput
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.identity import content_digest
@@ -4734,34 +4735,40 @@ def test_a_figures_listed_values_are_compared_once_whatever_their_number():
         )
         _CountedId.compared = 0
         lists = ValueLists()
-        (choice,) = figure_port(port, lists).selection
+        (choice,) = figure_port(port, StepInput(input="states"), lists, {}).selection
         found = _CountedId.compared
-        assert lists.lists[choice.values.values].values == list(ids)
+        offered = lists.choices(port, "trial")
+        assert [stated.value for stated in offered.between(0, len(offered))] == list(ids)
+        assert choice.values.count == trials
         return found
 
     small, large = compared(50), compared(100)
     assert large <= 2.1 * small + 10, (small, large)
 
 
-def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(tmp_path, monkeypatch):
-    """Caught: the reply to opening an Analyze step states a list of trials again for each port or setting that offers
-    it, or lists and names the trials again for each. Varies the ports and the trials apart."""
-    from feedbax.web.services import analyze_choices, figure_choices
+def test_an_analyze_reply_names_its_lists_and_a_picker_reads_the_range_it_asks_for(tmp_path, monkeypatch):
+    """Caught: the reply to opening an Analyze step carries or labels a list of trials, which a picker reads when it
+    opens; a port or setting that offers the trials reads them again; a picker's read labels choices it does not return.
+    Varies the ports, the trials and the range asked apart."""
+    from feedbax.web.services import value_lists
     from tests.support.evaluate_condition_coordinates import _project
 
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
-    named: Counter[str] = Counter()
-    for module, name in ((figure_choices, "figure_member_label"), (analyze_choices, "_listed_values")):
-        original = getattr(module, name)
-        monkeypatch.setattr(module, name, lambda *args, original=original, name=name: named.update([name]) or original(*args))
+    work: Counter[str] = Counter()
+    for owner, name in ((value_lists, "figure_member_label"), (value_lists, "CoordinateChoices")):
+        original = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *args, original=original, name=name: work.update([name]) or original(*args))
 
-    def read(ports: int, trials: int) -> tuple[int, int, Counter[str]]:
+    def read(ports: int, trials: int) -> tuple[int, Counter[str], dict[int, int]]:
         raw = _project()
         analysis = raw["documents"]["speed-analysis"]["payload"]
+        chosen = "reach-0-left--load=quiet"
         analysis["operations"] |= {f"speed-{port}": analysis["operations"]["speed"] for port in range(1, ports)} | {
-            f"change-{port}": {"label": "Change", "operation": "feedbax.difference", "params": {}, "inputs": {
-                "dataset": {"element": f"speed-{port}" if port else "speed", "product": "speed"},
-            }} for port in range(ports)
+            f"change-{port}": {
+                "label": "Change", "operation": "feedbax.difference",
+                "params": {"variable": "speed", "baseline": {"coordinate": "trial", "value": chosen}},
+                "inputs": {"dataset": {"element": f"speed-{port}" if port else "speed", "product": "speed"}},
+            } for port in range(ports)
         }
         reach = raw["documents"]["simple-reaches-task"]["payload"]["validation_trials"]["reach"]
         reach["over"]["length"] = f"linspace(0.25 m, 0.75 m, {trials // 4})"
@@ -4769,28 +4776,40 @@ def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(
         save_project(tmp_path / name, Project.model_validate(raw), name=name)
         with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
             url = f"/api/projects/{name}"
-            revision = client.get(url).json()["revision"]
-            named.clear()
-            response = client.post(f"{url}/authoring/analyze", json={"revision": revision, "key": _row("analyze")})
-        assert response.status_code == 200, response.text
-        reply = response.json()
-        lists = [json.dumps(stated) for stated in reply["value_lists"]]
-        assert len(set(lists)) == len(lists)
-        offered = [
-            next(choice for choice in choices if choice["value"] == "trial")["values"]["values"] for choices in (
-                *(reply["figure_outputs"][f"speed-{port}" if port else "speed"]["speed"]["selection"] for port in range(ports)),
-                *(reply["choices"][f"change-{port}"]["baseline"]["coordinates"] for port in range(ports)),
-            )
-        ]
-        assert len(set(offered)) == 1 and len(reply["value_lists"][offered[0]]["labels"]) == trials
-        return len(response.content), len(lists), named.copy()
+            body = {"revision": client.get(url).json()["revision"], "key": _row("analyze")}
+            work.clear()
+            response = client.post(f"{url}/authoring/analyze", json=body)
+            assert response.status_code == 200, response.text
+            opened, reply = work.copy(), response.json()
+            offered = [
+                next(choice for choice in choices if choice["value"] == "trial")["values"] for choices in (
+                    *(reply["figure_outputs"][f"speed-{port}" if port else "speed"]["speed"]["selection"] for port in range(ports)),
+                    *(reply["choices"][f"change-{port}"]["baseline"]["coordinates"] for port in range(ports)),
+                )
+            ]
+            assert {values["count"] for values in offered} == {trials}
+            (stated,) = offered[-1]["stated"]
+            assert stated["value"] == chosen and stated["label"] != chosen
+            labelled = {}
+            for asked in (10, 80):
+                work.clear()
+                answer = client.post(f"{url}/authoring/analyze-values", json=body | {
+                    "address": offered[0]["address"], "range": {"first": 0, "count": asked},
+                })
+                assert answer.status_code == 200, answer.text
+                assert answer.json()["count"] == trials and len(answer.json()["choices"]) == asked
+                labelled[asked] = work["figure_member_label"]
+        return len(response.content), opened, labelled
 
     sizes = {(ports, trials): read(ports, trials) for ports in (1, 4) for trials in (100, 10_000)}
-    assert len({lists for _, lists, _ in sizes.values()}) == 1, sizes
     for trials in (100, 10_000):
-        assert sizes[1, trials][2] == sizes[4, trials][2], sizes
-    more_ports = {trials: sizes[4, trials][0] - sizes[1, trials][0] for trials in (100, 10_000)}
-    assert more_ports[100] == more_ports[10_000], more_ports
+        assert sizes[1, trials][1]["CoordinateChoices"] == sizes[4, trials][1]["CoordinateChoices"], sizes
+    for ports in (1, 4):
+        small, large = sizes[ports, 100], sizes[ports, 10_000]
+        # A count has two more digits. At 100 trials the 25 distances are few enough to be stated whole.
+        assert large[0] < small[0] + 100, sizes
+        assert large[1]["figure_member_label"] <= small[1]["figure_member_label"], sizes
+    assert all(labelled == {10: 10, 80: 80} for _, _, labelled in sizes.values()), sizes
 
 
 def test_opening_an_analyze_step_reads_the_attempts_of_the_evaluates_it_stacks_alone(tmp_path, monkeypatch):

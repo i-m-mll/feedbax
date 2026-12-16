@@ -2,8 +2,8 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it } from 'vitest';
-import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding } from '@/generated/studioContracts';
-import type { FigurePort } from '@/api/analyzeCatalog';
+import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding, StudioFigurePort } from '@/generated/studioContracts';
+import { statedLists, stated } from '@/test/statedLists';
 import { FigureLayers, figureEdits, type FigureEdit } from './FigureLayers';
 import { heldBindings, heldPartNames, type BindingStatus } from './figureNames';
 import { studioName } from '@/components/activity/studioVocabulary';
@@ -36,7 +36,7 @@ it('removes a layer by its key, and writes the order only when kept layers move'
  * Two members stacked along a dimension of another name, in an order their keys do not sort in, with an axis of two
  * values that the Service offers by its value as a position and by its ids as a group.
  */
-const stacked: FigurePort = {
+const stacked: StudioFigurePort = {
   fields: {
     position: { dims: ['stack', 'xy', 'step'], label: 'Hand position' },
     member: { dims: ['stack'], label: 'Member', stack_kind: 'member' },
@@ -48,10 +48,10 @@ const stacked: FigurePort = {
   continuous_color: [{ value: 'load.value', label: 'Load' }], ordinal_color: [{ value: 'load', label: 'Load' }], line_dash: [],
   group: [{ value: 'member', label: 'Member' }, { value: 'load', label: 'Load' }],
   selection: [
-    { value: 'member', label: 'Member', values: { kind: 'listed', values: [
+    { value: 'member', label: 'Member', values: stated('member', [
       { value: 'z/default', label: 'Quiet' }, { value: 'a/default', label: 'Loud' },
-    ] } },
-    { value: 'xy', label: 'Direction', values: { kind: 'listed', values: [{ value: 'x', label: 'Across' }] } },
+    ]) },
+    { value: 'xy', label: 'Direction', values: stated('xy', [{ value: 'x', label: 'Across' }]) },
     { value: 'step', label: 'Step', values: { kind: 'at_run', dtype: 'integer' } },
   ],
   index_selection: [{ value: 'step', label: 'Step' }],
@@ -66,7 +66,7 @@ async function chosenLayer(read: Read = {}, reason?: (path: readonly string[]) =
   const edits: Parameters<FigureEdit>[1][] = [];
   const shown = (bound: BindingStatus, stored = layer, refusal?: string) => <FigureLayers figure={{ data: ['states'], layout: { main: { row: 1, col: 1 } }, layers: { points: stored, ...layers }, ...scales && { color_scales: scales } }}
     values={{ layers: { points: { name: 'Samples' } }, color_scales: {} } as never} roles={{ states: 'States' }}
-    port={() => stacked} bound={bound}
+    port={() => stacked} lists={statedLists} bound={bound}
     named={{ layers: { points: { name: 'Samples' } }, scales: { ids: { name: 'Identity' }, amounts: { name: 'Amount' } }, panels: {} }} edit={(_, next) => { edits.push(next); }} reason={reason} refusal={refusal} />;
   const { rerender, container } = render(shown(bound));
   await userEvent.click(screen.getByText('Samples'));

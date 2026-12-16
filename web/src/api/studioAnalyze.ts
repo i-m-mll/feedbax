@@ -1,6 +1,7 @@
-import { analyzeCatalog } from '@/api/analyzeCatalog';
 import { asApiRequestError, requestJson, sentBody } from '@/api/request';
-import { parseContract, type StudioAnalyzeRequest } from '@/generated/studioContracts';
+import {
+  parseContract, type StudioAnalyzeRequest, type StudioAnalyzeValuesRequest,
+} from '@/generated/studioContracts';
 
 export async function readStudioAnalyze(projectId: string, body: StudioAnalyzeRequest, signal: AbortSignal) {
   const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/analyze';
@@ -10,7 +11,20 @@ export async function readStudioAnalyze(projectId: string, body: StudioAnalyzeRe
     });
     const reviewed = parseContract('StudioAnalyzeAuthoring', response);
     if (reviewed.revision !== body.revision) throw new Error('Analyze revision changed');
-    return analyzeCatalog(reviewed);
+    return reviewed;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** The choices of a coordinate of a run's data, all of them or those in a range. */
+export async function readAnalyzeValues(projectId: string, body: StudioAnalyzeValuesRequest, signal: AbortSignal) {
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/analyze-values';
+  try {
+    const response = await requestJson(path, {
+      method: 'POST', body: sentBody('StudioAnalyzeValuesRequest', body, path), cache: 'no-store', signal,
+    });
+    return parseContract('StudioAnalyzeValues', response).choices;
   } catch (error) {
     throw asApiRequestError(error, path);
   }

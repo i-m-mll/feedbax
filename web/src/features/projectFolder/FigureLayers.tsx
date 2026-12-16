@@ -8,9 +8,9 @@ import { Tree } from '@/components/ui/Tree';
 import { rawField } from '@/components/values/adapters/raw';
 import type { FieldModel, FieldOption, StoredChoice } from '@/components/values/fieldModel';
 import { ValueField } from '@/components/values/ValueField';
-import type { CoordinateChoice, FigurePort } from '@/api/analyzeCatalog';
+import type { ListedValues } from '@/components/values/adapters/listedValues';
 import type {
-  ColorEncoding, ContinuousColorScale, IndexSelection, JsonValue, OrdinalColorScale, StoredFigureDocument,
+  ColorEncoding, ContinuousColorScale, IndexSelection, JsonValue, StudioCoordinateChoice as CoordinateChoice, StudioFigurePort as FigurePort, OrdinalColorScale, StoredFigureDocument,
   LineStyle, StoredFigurePanel, StoredLineLayer, StudioAnalyzeFigureValues, StudioFigureBinding, StudioFigureColorScaleValues, StudioFigureLayerValues, StoredPointsLayer, StoredRuleLayer, StoredSpanLayer, StoredTrajectoryLayer, VariableBinding,
 } from '@/generated/studioContracts';
 import type { HelpId } from '@/help/studioHelp';
@@ -135,12 +135,12 @@ function typedValue(text: string): string | number | boolean {
 }
 
 /** How an encoding reads as an axis label: its field's label, and each coordinate it selects. */
-function encodingLabel(encoding: Encoding, port: FigurePort | undefined) {
+function encodingLabel(encoding: Encoding, port: FigurePort | undefined, lists: ListedValues) {
   const variable = variableOf(encoding);
   const base = port?.fields[variable]?.label ?? variable;
   const select = Object.entries(selectOf(encoding)).map(([name, value]) => {
     const entry = port?.selection.find((choice) => choice.value === name);
-    const listed = entry?.values.kind === 'listed' ? entry.values.values.find((choice) => choice.value === value)?.label : undefined;
+    const listed = entry?.values.kind === 'listed' ? lists.label(entry.values, value) : undefined;
     return `${entry?.label ?? name} ${listed ?? (value !== null && typeof value === 'object' ? value.index : String(value))}`;
   });
   return [base, ...select].join(' · ');
@@ -176,7 +176,7 @@ function newLayer(mark: AddedMark, figure: Figure): Layer {
 /** Adds a layer as one Undo entry, and gives the key the Service allocated it. */
 export type AddFigureLayer = (label: string, layer: Layer) => Promise<string | undefined>;
 
-export function FigureLayers({ figure, values, roles, port, edit, addLayer, refusal, reason, bound, named }: {
+export function FigureLayers({ figure, values, roles, port, lists, edit, addLayer, refusal, reason, bound, named }: {
   figure: Figure;
   /**
    * The figure's effective looks, as the Service reads its stored form. They are of the figure the catalog was read for,
@@ -187,6 +187,8 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
   roles: Readonly<Record<string, string>>;
   /** The fields and choices of the data a role is bound to, when its fields are known. */
   port: (role: string) => FigurePort | undefined;
+  /** The lists of values the ports offer. */
+  lists: ListedValues;
   edit?: FigureEdit;
   addLayer?: AddFigureLayer;
   /** Why the figure's last layer edit was refused. */
@@ -256,7 +258,7 @@ export function FigureLayers({ figure, values, roles, port, edit, addLayer, refu
   });
   const addable = edit && layer && chosen ? selectable(layer, port(layer.role), layerDrafts(chosen.name)).addable : [];
   const shownFields = layer && chosen
-    ? layerFields(figure, chosen.name, layer, layerValues, roles, port(layer.role), layerDrafts(chosen.name), names, change, reason)
+    ? layerFields(figure, chosen.name, layer, layerValues, roles, port(layer.role), lists, layerDrafts(chosen.name), names, change, reason)
     : scale && scaleValues && chosen ? scaleFields(figure, chosen.name, scale, scaleValues, change)
       : panel && chosen ? panelFields(figure, chosen.name, panel, change) : [];
   const fieldId = ({ id }: FieldModel) => JSON.stringify([chosen && partId(chosen), id]);
@@ -359,7 +361,7 @@ const partPicker = (names: PartNames, model: FieldModel, keyOf: (value: JsonValu
 });
 
 function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigureLayerValues | undefined,
-  roles: Readonly<Record<string, string>>, port: FigurePort | undefined, drafts: LayerDrafts, names: Names,
+  roles: Readonly<Record<string, string>>, port: FigurePort | undefined, lists: ListedValues, drafts: LayerDrafts, names: Names,
   change?: Change, reason?: Reason): FieldModel[] {
   const field = fieldMaker(change);
   /** The Problem at `path` in the layer, or of the value stored there. */
@@ -371,7 +373,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   /** `model`, a typed field of the value stored at `path`, with its Problem. */
   const at = (path: readonly string[], model: FieldModel, held?: JsonValue): FieldModel =>
     ({ ...model, reason: problemAt(path, held) ?? model.reason });
-  const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, port,
+  const replaced = (next: Layer, document: Figure = figure): Figure => labelled(figure, layer, port, lists,
     { ...document, layers: { ...document.layers, [key]: next } });
   const panels = Object.keys(figure.layout);
   /**
@@ -396,9 +398,10 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       },
       commit: commit && ((edit) => {
         if (edit.kind === 'set' && 'options' in type) {
-          for (const { value, label } of type.options) {
-            const chosen = Array.isArray(edit.value) ? edit.value.includes(value) : JSON.stringify(edit.value) === JSON.stringify(value);
-            if (chosen && !holds(value)) names.pick({ path: full, value, label });
+          for (const value of Array.isArray(edit.value) ? edit.value : [edit.value]) {
+            const label = type.options.find((option) => JSON.stringify(option.value) === JSON.stringify(value))?.label
+              ?? ('served' in type ? type.served?.label(value) : undefined);
+            if (label !== undefined && !holds(value)) names.pick({ path: full, value, label });
           }
         }
         return commit(edit);
@@ -411,6 +414,8 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
   /** The Service's choices, each storing its value, or none. */
   const orNone = (choices: readonly FieldOption[]) =>
     ({ kind: 'choice' as const, options: [{ value: none(), label: none() }, ...choices] });
+  const listedOrNone = (values: CoordinateChoice['values'] | undefined) => values?.kind === 'listed'
+    ? { kind: 'choice' as const, ...lists.options(values, [{ value: none(), label: none() }]) } : orNone([]);
   const positions = port?.position ?? [];
   const common: FieldModel[] = [
     ...panels.length > 1 ? [partPicker(names.panels, field('panel', { kind: 'choice', options: namedOptions(names.panels, panels) }, layer.panel,
@@ -440,9 +445,9 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       return replaced((Object.keys(select).length ? { ...layer, select } : unselected) as Layer);
     };
     const title = { id: `select.${name}`, label };
-    const listed = entry?.values.kind === 'listed' ? entry.values.values : [];
-    return isIndex(selected) || selected === undefined && !listed.length ? at(['select', name], positioned(title, selected, set), selected)
-      : one(['select', name], field(title, orNone(listed), selected, (value) => set(value === none() ? undefined : value as Selection)), selected);
+    const listed = entry?.values.kind === 'listed' && entry.values.count > 0;
+    return isIndex(selected) || selected === undefined && !listed ? at(['select', name], positioned(title, selected, set), selected)
+      : one(['select', name], field(title, listedOrNone(entry?.values), selected, (value) => set(value === none() ? undefined : value as Selection)), selected);
   });
   /** The dimensions a layer's group and selection fix, by naming them or, for a stack's member, all it is stacked along. */
   const named = [...Object.keys(layer.select ?? {}), ...layer.group ?? []];
@@ -458,7 +463,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
     const place = [...path, 'select', name];
     if (isIndex(selected)) return at(place, positioned(titled(label), selected, set), selected);
     if (values.kind === 'listed' || values.dtype === 'id' || values.dtype === 'boolean') {
-      return one(place, field(titled(label), orNone(values.kind === 'listed' ? values.values : []), selected ?? none(),
+      return one(place, field(titled(label), listedOrNone(values), selected ?? none(),
         (entered) => set(entered === none() ? undefined : entered as Selection)), selected);
     }
     const title = titled(values.units ? studioFormat('withUnit', { name: label, unit: values.units }) : label);
@@ -478,7 +483,7 @@ function layerFields(figure: Figure, key: string, layer: Layer, own: StudioFigur
       .filter((name) => !port.fields[name]?.trial_time && port.selection.some((choice) => choice.value === name));
     return [...new Set([...free, ...Object.keys(stored)])].map((name) => selection(
       id, path, port.selection.find((choice) => choice.value === name)
-        ?? { value: name, label: coordinateLabel(port, name), values: { kind: 'listed', values: [] } },
+        ?? { value: name, label: coordinateLabel(port, name), values: { kind: 'at_run', dtype: 'id' } },
       stored[name], (next) => replaced(set(selecting(value, name, next))),
     ));
   };
@@ -658,7 +663,7 @@ const spatialAxes = ['x', 'y', 'z'] as const;
  * is labelled by the fields its trajectory reads, a label that is still the label of the encoding it was taken from
  * follows the encoding, and a panel that stops being 3D loses its z axis.
  */
-function labelled(before: Figure, layer: Layer, port: FigurePort | undefined, after: Figure): Figure {
+function labelled(before: Figure, layer: Layer, port: FigurePort | undefined, lists: ListedValues, after: Figure): Figure {
   const spatialIn = (document: Figure) => Object.values(document.layers)
     .find((item) => item.panel === layer.panel && isSpatial(item)) as StoredTrajectoryLayer | undefined;
   const was = spatialIn(before);
@@ -668,7 +673,7 @@ function labelled(before: Figure, layer: Layer, port: FigurePort | undefined, af
   const labels = panel.axes_labels ?? {};
   const label = (trajectory: StoredTrajectoryLayer, axis: typeof spatialAxes[number]) => {
     const encoding = trajectory.encode[axis];
-    return encoding ? encodingLabel(encoding, port) : null;
+    return encoding ? encodingLabel(encoding, port, lists) : null;
   };
   const next: StoredFigurePanel = !is ? { ...panel, axes_labels: { ...labels, z: null }, z_axis: null }
     : { ...panel, axes_labels: Object.fromEntries(spatialAxes.map((axis) =>

@@ -1,9 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StudioProjectDocument,
+  analysisDocumentSchemaId, type StudioAnalyzeAuthoring, type StudioProjectDocument,
 } from '../../src/generated/studioContracts';
-import { analyzeCatalog } from '../../src/api/analyzeCatalog';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox, reveal } from './fixtures/controls';
 import { payloadOf } from './fixtures/stored';
@@ -23,7 +22,7 @@ test('a Select is authored by values, range and typed run-time values along the 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
   await tab(page, 'analysis').click();
-  const choices = analyzeCatalog(await (await read).json()).choices.select;
+  const choices = (await (await read).json() as StudioAnalyzeAuthoring).choices!.select;
   await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })
     .getByRole('group', { name: 'Select Select', exact: true }).click();
   await reveal(page, 'inspector');
@@ -61,10 +60,10 @@ test('a Select is authored by values, range and typed run-time values along the 
   const [position, range, values] = [0, 1, 2];
 
   expect(await stored(() => choose(control('Selection'), values))).toEqual({
-    dimension: 'trial', selection: { kind: 'values', coordinate: 'trial', values: [trials.values[0].value] },
+    dimension: 'trial', selection: { kind: 'values', coordinate: 'trial', values: [trials.stated[0].value] },
   });
-  expect(await stored(() => pick(control('Add Values'), trials.values[4].label))).toEqual({
-    dimension: 'trial', selection: { kind: 'values', coordinate: 'trial', values: [trials.values[0].value, trials.values[4].value] },
+  expect(await stored(() => pick(control('Add Values'), trials.stated[4].label))).toEqual({
+    dimension: 'trial', selection: { kind: 'values', coordinate: 'trial', values: [trials.stated[0].value, trials.stated[4].value] },
   });
 
   await stored(() => pick(control('Dimension'), dimension('state_time')));

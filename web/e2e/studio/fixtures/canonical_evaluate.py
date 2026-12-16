@@ -262,6 +262,24 @@ def seed_selected_figure(home: str, project_id: str):
     return _seed(home, project_id, raw)
 
 
+def seed_long_list(home: str, project_id: str):
+    """The Speed by trial Analyze with a Select of the last two of a hundred trials, a list its catalog does not state whole."""
+    raw = _mean_figure_project()
+    task = raw["documents"]["task"]["payload"]
+    trial = next(iter(task["validation_trials"].values()))
+    task["validation_trials"] = {f"reach-{number}": trial | {"label": f"Reach {number}"} for number in range(100)}
+    analysis = raw["documents"]["analysis"]["payload"]
+    analysis["operations"]["select"] = {
+        "label": "Select",
+        "operation": "feedbax.select",
+        "params": {"dimension": "trial", "selection": {
+            "kind": "values", "coordinate": "trial", "values": ["reach-98", "reach-99"],
+        }},
+        "inputs": {"dataset": {"input": "states"}},
+    }
+    return _seed(home, project_id, raw)
+
+
 def _mean_figure_project():
     raw = _mean_conditions_project()
     raw["documents"]["analysis"] = {"schema": ANALYSIS_SCHEMA, "label": "Analysis", "payload": {
@@ -575,6 +593,7 @@ ACTIONS = {
     "seed-mean-figure": HomeSeed(seed_mean_figure),
     "seed-swept-mean-figure": HomeSeed(seed_swept_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-long-list": HomeSeed(seed_long_list),
     "seed-not-kept-mean-figure": HomeSeed(seed_not_kept_mean_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),

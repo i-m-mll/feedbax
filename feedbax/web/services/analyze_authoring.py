@@ -45,6 +45,8 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeReset,
     StudioAnalyzeTableColumnValues,
     StudioAnalyzeTableValues,
+    StudioAnalyzeValues,
+    StudioAnalyzeValuesRequest,
     StudioAnalyzeWire,
     StudioFigureColorScaleValues,
     StudioFigureLayerValues,
@@ -61,12 +63,12 @@ from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.authored_scope import preview_plan
-from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port
+from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port, stored_selections
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
 from feedbax.result_accounts import UNREAD
-from feedbax.web.services.value_lists import ValueLists
+from feedbax.web.services.value_lists import ValueLists, bound_port, dataset_port
 from feedbax.web.services.trial_scope import (
     base_value_edits, changed_from_base, document_write, lit_steps, preview_stored,
 )
@@ -211,10 +213,7 @@ def _table_values(analysis: AnalysisDocument | None, row: PlannedAnalyzeRun | No
         (source,) = view.inputs.values()
         port = None
         if row is not None:
-            port = (
-                row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
-                else row.dataset_outputs.get(source.element, {}).get(source.product)
-            )
+            port = bound_port(row, source)
         fields = port.variables | port.coordinates if port is not None else {}
         columns = []
         for column in view.table.columns:
@@ -770,8 +769,9 @@ def analyze_authoring(
     member = planned_states.coordinates.get(MEMBER) if planned_states is not None else None
     stack = planned_states if member is not None and member.dims else None
     states = authoring_dataset_port(port) if (port := states.port if states is not None else stack) is not None else None
+    selections = stored_selections(analysis, figures) if analysis is not None else {}
     figure_inputs = {
-        name: figure_port(authoring_dataset_port(port), lists)
+        name: figure_port(authoring_dataset_port(port), StepInput(input=name), lists, selections)
         for name, port in row.dataset_inputs.items()
     } if row is not None else {}
     binding_status = {}
@@ -779,10 +779,7 @@ def analyze_authoring(
         for name, figure in figures.items():
             schemas = {}
             for role, source in analysis.views[name].inputs.items():
-                port = (
-                    row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
-                    else row.dataset_outputs.get(source.element, {}).get(source.product)
-                )
+                port = bound_port(row, source)
                 if port is not None:
                     schemas[role] = port
             plan_problems = {
@@ -798,10 +795,9 @@ def analyze_authoring(
         revision=snapshot.revision,
         document=saved_document,
         operations=definitions,
-        value_lists=lists.lists,
-        states=lists.port(states) if states is not None else None,
+        states=dataset_port(states) if states is not None else None,
         operation_outputs={
-            name: {role: lists.port(port) for role, port in ports.items()}
+            name: {role: dataset_port(port) for role, port in ports.items()}
             for name, ports in outputs.items()
         },
         sources=sources,
@@ -811,7 +807,13 @@ def analyze_authoring(
         table_values=_table_values(analysis, row),
         figure_roles=figure_roles,
         figure_inputs=figure_inputs,
-        figure_outputs={name: {role: figure_port(port, lists) for role, port in ports.items()} for name, ports in outputs.items()},
+        figure_outputs={
+            name: {
+                role: figure_port(port, OperationDataset(element=name, product=role), lists, selections)
+                for role, port in ports.items()
+            }
+            for name, ports in outputs.items()
+        },
         figure_bindings=binding_status,
         input_names=_input_names(project, key.step, analysis, registry, regions),
         created_layer=created_layer if stored.files or stored.created else None,
@@ -823,4 +825,19 @@ def analyze_authoring(
                 problem, declaration=project_declaration_name(settled.configuration.project),
             ) for problem in problems
         ],
+    )
+
+
+def analyze_values(service: ProjectPlanService, project_id: str, body: StudioAnalyzeValuesRequest) -> StudioAnalyzeValues:
+    """The choices of one coordinate of a planned port that lie in a range."""
+    key = RunKey(body.key.variant, body.key.step, body.key.row)
+    plan = service.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
+    row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
+    port = bound_port(row, body.address.source) if row is not None else None
+    if port is None or body.address.coordinate not in port.coordinates:
+        raise ProjectFolderInvalid("The run's plan has no such coordinate.")
+    choices = ValueLists().choices(port, body.address.coordinate)
+    first, count = body.range.first, body.range.count
+    return StudioAnalyzeValues(
+        count=len(choices), choices=choices.between(first, len(choices) if count is None else first + count),
     )

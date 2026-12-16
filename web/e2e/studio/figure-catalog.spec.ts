@@ -33,7 +33,7 @@ async function openFigure(page: Page, request: APIRequestContext, studio: Studio
     direction: async () => {
       const { selection } = (await catalog()).figure_inputs!.states;
       const { label, values } = selection.find(({ value }) => value === 'xy')!;
-      const choices = values.kind === 'listed' ? values.values : [];
+      const choices = values.kind === 'listed' ? values.stated : [];
       return {
         field: inspector.getByRole('combobox', { name: new RegExp(`^Y\\b.*\\b${label}$`) }),
         x: choiceLabel(choices, 'x'), y: choiceLabel(choices, 'y'),

@@ -2,11 +2,13 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
-import type { DirectSettingChoices, ValueChoices } from '@/api/analyzeCatalog';
-import type { JsonValue } from '@/generated/studioContracts';
+import type { JsonValue, StudioDirectSettingChoices as DirectSettingChoices, StudioValueChoices as ValueChoices } from '@/generated/studioContracts';
 import { ValueField } from '../ValueField';
 import { partDraft, setPartDraft } from '../partDrafts';
+import { stated, statedLists } from '@/test/statedLists';
 import { settingChoiceField } from './settingChoices';
+
+const listed = { lists: statedLists, current: true };
 
 afterEach(() => {
   cleanup();
@@ -17,7 +19,7 @@ afterEach(() => {
 const baseline: ValueChoices = {
   kind: 'coordinate_value',
   coordinates: [
-    { value: 'load', label: 'Load bank', values: { kind: 'listed', values: [{ value: 'quiet', label: 'Quiet' }, { value: 'shift', label: 'Shifted' }] } },
+    { value: 'load', label: 'Load bank', values: stated('load', [{ value: 'quiet', label: 'Quiet' }, { value: 'shift', label: 'Shifted' }]) },
     { value: 'draw', label: 'Draw', values: { kind: 'at_run', dtype: 'real', units: 'm' } },
     { value: 'step', label: 'Step', values: { kind: 'at_run', dtype: 'integer' } },
     { value: 'entry', label: 'Entry', values: { kind: 'at_run', dtype: 'id' } },
@@ -28,7 +30,7 @@ const pair = { property: { type: 'object', properties: { coordinate: { type: 'st
 
 function baselineField(value: JsonValue) {
   const written: JsonValue[] = [];
-  const model = settingChoiceField({ id: 'baseline', label: 'Baseline', kind: 'coordinate_value', several: false, choices: baseline, value,
+  const model = settingChoiceField({ id: 'baseline', label: 'Baseline', kind: 'coordinate_value', several: false, listed, choices: baseline, value,
     schema: pair, change: (next) => { written.push(next); } });
   return { model, written };
 }
@@ -56,7 +58,7 @@ const ranged: DirectSettingChoices = { kind: 'coordinate', choices: [{ value: 'd
 function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined,
   offered: { range?: DirectSettingChoices; values?: DirectSettingChoices } = { range: ranged, values: baseline }) {
   const written: JsonValue[] = [];
-  const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: undefined, several: false, choices: undefined,
+  const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: undefined, several: false, listed, choices: undefined,
     nested: ([arm]) => arm === 'range' ? offered.range : arm === 'values' ? offered.values : undefined,
     value, schema: selection, reason, change: (next) => { written.push(next); } });
   return { model, written, part: (id: string) => model.parts!.find((part) => part.id === `selection.${id}`)! };
@@ -86,7 +88,7 @@ test('a coordinate known only at run takes a typed number when numeric and offer
 test('a new choice is appended after those held, which are shown in their order', async () => {
   const written: JsonValue[] = [];
   render(<ValueField model={settingChoiceField({
-    id: 'outputs', label: 'Outputs', kind: 'model_signals', several: true, value: ['b', 'a'], schema: { property: {}, root: {} },
+    id: 'outputs', label: 'Outputs', kind: 'model_signals', several: true, listed, value: ['b', 'a'], schema: { property: {}, root: {} },
     change: (next) => { written.push(next); },
     choices: { kind: 'model_signals', choices: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Gamma' }] },
   })} />);
