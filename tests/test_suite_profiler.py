@@ -10,6 +10,7 @@ import pytest
 from tests.support.hang import HANG_SECONDS
 
 
+@pytest.mark.real_process("The profiler must report a real nested pytest session's phases, fixtures and workers.")
 @pytest.mark.parametrize("workers", ["0", "2"])
 def test_profiler_reports_phases_fixtures_and_group_occupancy(tmp_path, workers):
     root = Path(__file__).resolve().parents[1]
@@ -71,6 +72,7 @@ def test_skip():
     ]
 
 
+@pytest.mark.real_process("The profiler must keep a crash of a real nested pytest worker.")
 def test_profiler_retains_worker_crash_without_worker_output(tmp_path):
     root = Path(__file__).resolve().parents[1]
     tests = tmp_path / "tests"
@@ -109,6 +111,7 @@ def test_profiler_retains_worker_crash_without_worker_output(tmp_path):
     assert "AttributeError" not in result.stdout + result.stderr
 
 
+@pytest.mark.real_process("The profiler must count the CPU of real processes started by a nested pytest session.")
 @pytest.mark.parametrize("workers", ["0", "1"])
 def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree_or_drop_its_tag(tmp_path, workers):
     root = Path(__file__).resolve().parents[1]
@@ -180,6 +183,7 @@ def test_idle():
     assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
 
 
+@pytest.mark.real_process("The profiler must count a real spawned process's memory against its nested pytest worker.")
 @pytest.mark.parametrize(("workers", "worker"), [("0", "main"), ("1", "gw0")])
 def test_profiler_counts_memory_of_a_spawned_process_against_its_worker(tmp_path, workers, worker):
     root = Path(__file__).resolve().parents[1]
@@ -244,3 +248,17 @@ def test_waiting_ratio_counts_in_process_tests_only():
     assert waiting_ratio(profile) == 2.0
     assert waiting_ratio(profile) > MAX_WAITING_RATIO
     assert waiting_ratio({"tests": {"host": {"seconds": 5.0, "cpu_seconds": 1.0, "real_process": True}}}) is None
+
+
+@pytest.mark.parametrize(("argv", "role"), [
+    (["/usr/bin/git", "commit", "-q", "-m", "fixture"], "git"),
+    (["/bin/sh", "-c", "python -m pytest"], "sh"),
+    ([sys.executable, "-m", "pytest", "-q"], "pytest"),
+    ([sys.executable, "-c", "pass"], f"{Path(sys.executable).name} -c"),
+    ([sys.executable, "scripts/full_suite.py"], "full_suite.py"),
+])
+def test_a_process_role_reads_module_and_code_only_of_a_python_interpreter(argv, role):
+    """Caught: `git commit -m <message>` counted as a Python module named by its message."""
+    from scripts.pytest_suite_profile import process_role
+
+    assert process_role(argv) == role

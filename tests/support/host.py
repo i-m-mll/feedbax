@@ -14,8 +14,8 @@ Studio server. `private_hosts` is where a test starts Hosts of its own, and it e
 Host root (`FEEDBAX_HOST_ROOT`) is a file for the whole session, so nothing reads or writes `~/.feedbax/host`.
 
 `inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
-no process and is shared and cleaned up like `host`. `local_host` is a Host of the test's own in the pytest
-process whose workers are real processes; it starts no Host process.
+no process and is shared and cleaned up like `host`; `private_inline_host` is one of the test's own. `local_host` is a
+Host of the test's own in the pytest process whose workers are real processes, so it is a Host fixture too.
 
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
@@ -92,7 +92,7 @@ T = TypeVar("T")
 FOLLOWER_THREAD = "studio-job-activity"
 READER_THREADS = frozenset({"compile-session"})
 """Threads that hold a project's reader and end by themselves, without its being closed."""
-HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts"})
+HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "local_host"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -583,6 +583,18 @@ def local_host(tmp_path) -> Iterator[HostClient]:
     from tests.support.inline_host import inline_host_at
 
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "local-home").host, executor=None) as client, _following(client.root, ""):
+        yield client
+
+
+@pytest.fixture
+def private_inline_host(tmp_path) -> Iterator[HostClient]:
+    """A Host of the test's own, served in this process, whose jobs run in this process too; see `inline_host_at`.
+
+    It is for a test that needs a root of its own; `inline_host` is the shared one.
+    """
+    from tests.support.inline_host import inline_host_at
+
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "inline-home").host) as client, _following(client.root, ""):
         yield client
 
 

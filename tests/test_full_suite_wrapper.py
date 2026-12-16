@@ -26,6 +26,7 @@ def load_full_suite_module():
     return module
 
 
+@pytest.mark.real_process("The suite wrapper must run both groups' pytest sessions on a real repository and omit the unselected tests.")
 def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> None:
     root = make_full_suite_repo(tmp_path / "repo")
     (root / "tests" / "test_placeholder.py").write_text(
@@ -91,6 +92,7 @@ def make_full_suite_repo(repo: Path) -> Path:
     return repo
 
 
+@pytest.mark.real_process("pytest itself must apply the default and command-line marker selection to a small corpus.")
 def test_profiles_and_affected_groups_select_their_categories(tmp_path: Path) -> None:
     """Exercise pytest's actual default/CLI marker precedence on a tiny corpus."""
     full_suite = load_full_suite_module()
@@ -291,6 +293,7 @@ TARGETED = "[{'min': 1}]"
 REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
 
 
+@pytest.mark.real_process("A real pytest session must report the worker count and booking the conftest answers for each selection.")
 @pytest.mark.parametrize(
     ("selection", "workers", "cost"),
     [

@@ -89,6 +89,7 @@ def test_recomputed_receipt_exports_after_an_old_format_and_interrupted_publicat
     assert destination.get_object(success_content_ref(collected.receipt.products["report"][0].content)) == b'{"kind":"report"}'
 
 
+@pytest.mark.real_process("A sync process interrupted midway must leave a Store that a later sync completes.")
 def test_selected_receipt_sync_survives_interruption(tmp_path):
     source = ImmutableArtifactBlobProvider(tmp_path / "source")
     destination = ImmutableArtifactBlobProvider(tmp_path / "destination")

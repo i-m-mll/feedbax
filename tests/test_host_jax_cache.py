@@ -111,6 +111,7 @@ def test_a_train_reading_the_compile_cache_saves_the_checkpoints_of_a_cold_compi
     assert warm["blobs"] and warm["blobs"] == cold["blobs"]
 
 
+@pytest.mark.real_process("Another process must hit the cache entry that one process wrote.")
 def test_installed_cache_writes_one_whole_entry_and_another_process_hits_it(tmp_path):
     directory = tmp_path / "cache"
     directory.mkdir()

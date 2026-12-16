@@ -46,10 +46,13 @@ XDIST_BOOTSTRAP = "import sys;exec(eval(sys.stdin.readline()))"
 def process_role(argv: list[str]) -> str:
     """What a process is, from its command line: a Host, a Studio server, a Host job role
     (`worker`, `launcher`, ...) by the name the launcher bootstrap runs it under, the module a
-    Python process runs with `-m`, or else the program's file name."""
+    Python process runs with `-m`, or else the program's file name. Only a Python interpreter's
+    `-m` and `-c` are read, so `git commit -m <message>` is `git`."""
     if not argv:
         return "unknown"
     program = Path(argv[0]).name
+    if not program.lower().startswith("python"):
+        return program
     if "-m" in argv[:-1]:
         module, *rest = argv[argv.index("-m") + 1:]
         if module == "feedbax.host" and HOST_CLIENT_COMMANDS & set(rest):
@@ -62,10 +65,8 @@ def process_role(argv: list[str]) -> str:
         if code == XDIST_BOOTSTRAP:
             return "pytest worker"
         return f"{program} -c"
-    if program.startswith("python"):
-        scripts = [arg for arg in argv[1:] if not arg.startswith("-") and arg.endswith(".py")]
-        return Path(scripts[0]).name if scripts else program
-    return program
+    scripts = [arg for arg in argv[1:] if not arg.startswith("-") and arg.endswith(".py")]
+    return Path(scripts[0]).name if scripts else program
 
 
 def _rusage_seconds(who: int) -> float:

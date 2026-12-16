@@ -25,6 +25,7 @@ def _run(host, control: Path, name: str, **modes) -> dict:
     return wait_until(lambda: (row := job_row(host, job.id)) and row["state"] not in ("queued", "assigned", "running") and row)
 
 
+@pytest.mark.real_process("Each Host bootstrap role must reach ready in a fresh isolated interpreter.")
 def test_host_bootstrap_roles_reach_ready_without_project_dependencies(tmp_path):
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"warm_entrypoint": "missing_executor:main", "preload": []}))
@@ -44,6 +45,7 @@ def test_host_bootstrap_roles_reach_ready_without_project_dependencies(tmp_path)
             assert receive(controller, MAX_RPC_BYTES)["kind"] == "ready", role
 
 
+@pytest.mark.real_process("One real worker must serve other projects until it loads project code.")
 def test_worker_serves_other_projects_until_it_loads_project_code(local_host, tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     for project in (first, second):
@@ -60,6 +62,7 @@ def test_worker_serves_other_projects_until_it_loads_project_code(local_host, tm
     assert other["worker_pid"] != a["worker_pid"]
 
 
+@pytest.mark.real_process("A real worker must retire after a failure, a left thread or a changed source.")
 @pytest.mark.parametrize("rule", ["failed", "thread", "source"])
 def test_worker_retires_after_a_failure_a_left_thread_or_a_changed_source(local_host, tmp_path, rule):
     module = tmp_path / "loaded.py"

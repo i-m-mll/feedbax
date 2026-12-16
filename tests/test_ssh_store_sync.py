@@ -22,6 +22,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.store_transport import LoopbackStore, loopback_store
 
 
+@pytest.mark.real_process("Each Store operation runs `store_sync` as a real process over the loopback connection.")
 def test_rsync_retry_sends_only_missing_objects_and_publishes_after_verification(tmp_path):
     source = ImmutableArtifactBlobProvider(tmp_path / "source with spaces")
     venue = ImmutableArtifactBlobProvider(tmp_path / "venue with spaces")
@@ -62,6 +63,7 @@ def test_rsync_retry_sends_only_missing_objects_and_publishes_after_verification
     assert pulled.read_ref(name) == closure.model_dump(mode="json")
 
 
+@pytest.mark.real_process("Each Store operation runs `store_sync` as a real process over the loopback connection.")
 def test_ssh_collection_verifies_the_bytes_before_admitting_success(tmp_path):
     venue = ImmutableArtifactBlobProvider(tmp_path / "venue")
     connection = loopback_store(venue.root, tmp_path / "connection")
@@ -172,6 +174,7 @@ def _lock_is_free(store: ImmutableArtifactBlobProvider) -> bool:
         return True
 
 
+@pytest.mark.real_process("Each Store operation runs `store_sync` as a real process over the loopback connection.")
 def test_collections_download_at_once_without_the_store_lock(tmp_path, monkeypatch):
     """Caught: each collection held the project Store's lock across its download, so collections ran in turn and
     every reader waited for them."""
@@ -214,6 +217,7 @@ def test_collections_download_at_once_without_the_store_lock(tmp_path, monkeypat
     assert not [path for path in (Path(local.root) / ".incoming").rglob("*") if path.is_file()]
 
 
+@pytest.mark.real_process("Each Store operation runs `store_sync` as a real process over the loopback connection.")
 def test_a_ref_changed_during_a_download_is_refused_at_admission(tmp_path, monkeypatch):
     venue = ImmutableArtifactBlobProvider(tmp_path / "venue")
     connection = loopback_store(venue.root, tmp_path / "connection")
