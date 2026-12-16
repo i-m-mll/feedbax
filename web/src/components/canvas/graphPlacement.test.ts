@@ -30,7 +30,7 @@ function placementGraph(captured: Captured): PlacementGraph {
       source: { card: source, port: portKey(portOf(captured, source, sourcePort, 'output')) },
       target: { card: target, port: portKey(portOf(captured, target, targetPort, 'input')) },
     })),
-    direction: 'right', gaps: { column: 48, card: 16 },
+    gaps: { column: 48, card: 16 },
   };
 }
 
