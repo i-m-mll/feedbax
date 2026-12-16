@@ -1,20 +1,25 @@
 """The identity of a compiler value by its content: one walk, whose digest the value keeps as long as it lives.
 
-A compiler value (a document, an address, a resolved Model, a request spec) is never changed after it is built: a
-function that would change one returns a new value. Its content is therefore walked once: the key of a frozen model, a
-tuple, a list or a mapping is the SHA-256 of its class, the fields it sets and its members' keys. It is the same in
-every process, so it keys both memo tables (`content_key`) and stamps that outlive the process (`content_digest`).
+A compiler value (a document, an address, a resolved Model, a request spec, a planned row) is never changed after it is
+built: a function that would change one returns a new value. Its content is therefore walked once: the key of a frozen
+model, a dataclass, a tuple, a list, a set or a mapping is the SHA-256 of its class, the fields it sets and its members'
+keys. It is the same in every process, so it keys both memo tables (`content_key`) and stamps that outlive the process
+(`content_digest`).
 Nothing here is kept by a count: an entry ends with the value it is about.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Container, Hashable, Iterable, Mapping
+from collections.abc import Callable, Collection, Container, Hashable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 import copyreg
+from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import cache, wraps
 from hashlib import sha256
 import marshal
+import threading
+from types import MappingProxyType
 from typing import Any, Concatenate, cast
 from weakref import WeakValueDictionary, ref
 
@@ -26,7 +31,7 @@ from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
 
 type Identified = object
-"""A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
+"""A compiler value: a model, a dataclass, a tuple, list, set or mapping of compiler values, bytes, a class, or a scalar."""
 
 class _Held(ref):
     """A weak reference to a compiler value, with its ``id``, its key in `_SHARED` and, once asked for, its content's digest."""
@@ -38,7 +43,7 @@ class _Held(ref):
 
 
 _MODELS: dict[int, _Held] = {}
-"""By ``id``, each shared value alive, and each other frozen model keyed. The entry ends with the value, before its
+"""By ``id``, each shared value alive, and each other frozen model or dataclass keyed that nothing can change. The entry ends with the value, before its
 ``id`` can be reused."""
 KEYED: Container[int] = _MODELS
 _SHARED: dict[tuple, _Held] = {}
@@ -61,6 +66,17 @@ def _hold(value: object, key: tuple | None) -> _Held:
     _MODELS[owner] = held
     return held
 
+
+_LONG = 64
+
+
+class _Walked(threading.local):
+    """By ``id``, each long tuple and dataclass this thread walked since `walked_once` began, and its key."""
+
+    values: dict[int, tuple[object, bytes]] | None = None
+
+
+_walked_here = _Walked()
 
 _ATOMS = frozenset((str, int, bool, float, type(None)))
 _TEXT = frozenset((str,))
@@ -140,6 +156,10 @@ copyreg.pickle(FrozenObject, lambda value: (freeze_json, (dict(value),)))
 copyreg.pickle(FrozenArray, lambda value: (freeze_json, (list(value),)))
 
 
+class NoContent(TypeError):
+    """A value holds something that no content stands for, such as a function."""
+
+
 class _Unspellable(Exception):
     """A non-string mapping key or a lone surrogate, which canonical JSON refuses with a path."""
 
@@ -164,6 +184,51 @@ def content_digest(value: Identified) -> str:
     return key.hex() if type(key) is bytes else sha256(_spelling((key,))).hexdigest()
 
 
+def kept_digest(value: Identified) -> bytes | None:
+    """`content_digest` of ``value``, as bytes, if it has been computed and ``value`` keeps it."""
+    held = _MODELS.get(id(value))
+    return held.digest if held is not None and held() is value else None
+
+
+@contextmanager
+def walked_once() -> Iterator[None]:
+    """Until it ends, while nothing walked changes, this thread walks each long tuple and each dataclass once, though
+    it cannot keep its own key. Each is held meanwhile."""
+    _walked_here.values = {}
+    try:
+        yield
+    finally:
+        _walked_here.values = None
+
+
+def keep_digest(value: Identified, digest: bytes) -> None:
+    """Keep ``digest``, which `content_digest` gave an equal value in some process, as that of ``value``, unless
+    something in ``value`` can change."""
+    if unchanging(value):
+        if (held := _MODELS.get(id(value))) is None or held() is not value:
+            held = _hold(value, None)
+        held.digest = digest
+
+
+def unchanging(value: object) -> bool:
+    """Whether nothing in ``value`` can change: it is a scalar, a frozen model, read-only JSON, or a frozen dataclass,
+    tuple, set or read-only mapping of such values."""
+    cls = type(value)
+    if cls in _ATOMS or cls is bytes or cls is FrozenObject or cls is FrozenArray:
+        return True
+    if isinstance(value, (tuple, frozenset)):
+        return _ATOMS.issuperset(map(type, value)) or all(map(unchanging, value))
+    if isinstance(value, BaseModel):
+        return bool(value.model_config.get("frozen", False))
+    if cls is MappingProxyType:
+        return all(map(unchanging, value)) and all(map(unchanging, value.values()))  # type: ignore[attr-defined]
+    if is_dataclass(cls):
+        if (held := _MODELS.get(id(value))) is not None and held() is value:
+            return True
+        return cls.__dataclass_params__.frozen and all(unchanging(getattr(value, name)) for name in _field_names(cls))  # type: ignore[attr-defined]
+    return isinstance(value, (Enum, type, str, int, float))
+
+
 def _key(value: object) -> Hashable:
     cls = type(value)
     if cls is str or cls is int or cls is bool or value is None:
@@ -171,6 +236,10 @@ def _key(value: object) -> Hashable:
     if cls is float:
         return cls, cast(float, value).hex()
     if cls is tuple:
+        if len(cast(tuple, value)) >= _LONG and (walked := _walked_here.values) is not None:
+            if (kept := walked.get(id(value))) is None:
+                kept = walked[id(value)] = value, _walked(tuple, (), list(map(_key, cast(tuple, value))))
+            return kept[1]
         return _walked(tuple, (), list(map(_key, cast(tuple, value))))
     if cls is dict:
         return _mapping_key(cast(dict, value))
@@ -180,7 +249,8 @@ def _key(value: object) -> Hashable:
         if (held := _MODELS.get(id(value))) is not None and held() is value:
             if (digest := held.digest) is None:
                 held.digest = digest = (
-                    _mapping_key(value) if cls is FrozenObject else _walked(list, (), list(map(_key, value)))
+                    _mapping_key(cast(Mapping, value)) if cls is FrozenObject
+                    else _walked(list, (), list(map(_key, cast(list, value))))
                 )
             return digest
     if isinstance(value, BaseModel):
@@ -201,7 +271,31 @@ def _key(value: object) -> Hashable:
         return cls, value.value
     if isinstance(value, (str, int, float)):
         return cls, value
-    raise TypeError(f"{cls.__qualname__} has no content key")
+    if cls is bytes:
+        return cls, sha256(cast(bytes, value)).hexdigest()
+    if isinstance(value, (frozenset, set)):
+        return _walked(cls, (), sorted(map(_key, value), key=lambda key: _spelling((key,))))
+    if isinstance(value, type):
+        return type, f"{value.__module__}.{value.__qualname__}"
+    if is_dataclass(cls):
+        if (held := _MODELS.get(id(value))) is not None and held() is value and held.digest is not None:
+            return held.digest
+        walked = _walked_here.values
+        if walked is not None and (kept := walked.get(id(value))) is not None:
+            return kept[1]
+        names = _field_names(cls)
+        digest = _walked(cls, names, [_key(getattr(value, name)) for name in names])
+        if cls.__weakrefoffset__ and unchanging(value):
+            _hold(value, None).digest = digest
+        elif walked is not None:
+            walked[id(value)] = value, digest
+        return digest
+    raise NoContent(f"{cls.__qualname__} has no content key")
+
+
+@cache
+def _field_names(cls: type) -> tuple[str, ...]:
+    return tuple(item.name for item in fields(cls))
 
 
 def _model_key(value: BaseModel) -> bytes:
@@ -210,7 +304,9 @@ def _model_key(value: BaseModel) -> bytes:
 
 def _mapping_key(value: Mapping) -> bytes:
     if not _TEXT.issuperset(map(type, value)):
-        raise _Unspellable
+        if any(isinstance(key, (str, int, float, type(None))) for key in value):
+            raise _Unspellable
+        return _walked(dict, (), [_key(part) for pair in value.items() for part in pair])
     return _walked(dict, value, list(map(_key, value.values())))
 
 

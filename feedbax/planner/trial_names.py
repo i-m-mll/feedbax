@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from feedbax.contracts.expression_sequence import structural_integer
 from feedbax.contracts.expression_storage import lower_expression
 from feedbax.contracts.expression_values import NameValue, ValueBase
+from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.member_family import NamedIndexValue, member_selections
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW, TrialSetField
@@ -79,12 +80,12 @@ def trial_name_parts(
                                     else f"Trial {number}")
         parts = (base_label, *(labels[axis][entry] for axis, entry in sorted(member.set_entries.items())))
         names[member.id] = parts
-    return names
+    return freeze_json(names)
 
 
 def numbered_trial_parts(ids: Iterable[str]) -> TrialNameParts:
     """Python Tasks declare trial IDs and order, without a separate label rule."""
-    return {id: (f"Trial {number}",) for number, id in enumerate(ids, 1)}
+    return freeze_json({id: (f"Trial {number}",) for number, id in enumerate(ids, 1)})
 
 
 def trial_labels(ids: Sequence[str], names: TrialNameParts) -> dict[str, str]:
@@ -101,7 +102,7 @@ def trial_coordinate_value_names(
     names: TrialValueNames, *, dimension: str, ids: tuple[str, ...], parts: TrialNameParts,
 ) -> TrialValueNames:
     """The trials' own names along ``dimension``, then ``names``, the Task's value names (`trial_value_names`)."""
-    return {dimension: trial_labels(ids, parts or numbered_trial_parts(ids)), **names}
+    return freeze_json({dimension: trial_labels(ids, parts or numbered_trial_parts(ids)), **names})
 
 
 def trial_value_names(

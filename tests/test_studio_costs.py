@@ -8,11 +8,12 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
-from functools import partial, wraps
+from functools import partial, reduce, wraps
 import gc
 import io
 import json
 import logging
+from operator import getitem
 import os
 import pickle
 import re
@@ -39,6 +40,7 @@ from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
+from feedbax.contracts.identity import content_digest
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import Project
@@ -70,6 +72,7 @@ from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
+from tests.support.kept_values import kept_groups
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL
 from tests.support.project_files import changing
@@ -1584,11 +1587,17 @@ def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_cha
 
 def test_rows_that_share_their_edits_encode_them_once_and_add_only_the_objects_that_name_the_seed(first_compile):
     """Caught: each seed encoding its Task and Model edits again, or keeping its own JSON of them in its request."""
+    from feedbax.contracts.dataset import FieldDescriptor
     from tests.support.compile_projects import many_models
 
     def names(arguments) -> tuple[str, ...] | None:
         value = arguments["value"]
-        return tuple(value) if isinstance(value, dict) else None
+        # A port's fields are no request's JSON, and its labels name each run and seed under a key that holds a digest.
+        if not isinstance(value, dict) or any(
+            isinstance(item, FieldDescriptor) or re.search("[0-9a-f]{64}", key) for key, item in value.items()
+        ):
+            return None
+        return tuple(value)
 
     def made(seeds: int) -> tuple[int, Counter[tuple[str, ...]]]:
         counts = _compile_cold(
@@ -3127,6 +3136,22 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     return projects
 
 
+def _kept_contents(cache: Path) -> dict[tuple[str, object], str]:
+    """The content of each entry kept in ``cache``, as a new process reads it, by its step and key. A value of the
+    registries is told by its key there."""
+    from ast import literal_eval
+
+    from feedbax.kept_values import KeptValues
+
+    (folder,) = cache.glob("*/*")
+    kept = KeptValues(folder)
+    return {
+        (family, key): content_digest((entry.stamp, entry.documents, entry.result, entry.reads))
+        for family in kept_groups(cache)
+        for key, entry in kept.read(literal_eval(family), lambda key: key).items()
+    }
+
+
 def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and the steps composed for it."""
     folders = ProjectFolder(projects, application_registries(), compile_cache=cache)
@@ -3189,15 +3214,84 @@ def test_kept_work_is_not_used_for_a_step_whose_document_changed(kept_code, tmp_
     assert composed == Counter({"wide": 1})
 
 
-def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_path):
+def test_damaged_kept_work_is_compiled_again_and_written_again(kept_code, tmp_path):
     """Caught: a damaged cache file fails the plan read, or stays damaged so that every later process pays for it."""
     first, compiled = _kept_read(kept_code, tmp_path / "cache")
     (kept,) = (tmp_path / "cache").glob("*/*")
-    damaged = sorted(kept.iterdir())[0]
-    damaged.write_bytes(damaged.read_bytes()[:40])
-    again, composed = _kept_read(kept_code, tmp_path / "cache")
-    assert again == first and 0 < composed.total() < compiled.total()
+    for damaged in kept.iterdir():
+        damaged.write_bytes(b"damaged" * 1000)
+    assert _kept_read(kept_code, tmp_path / "cache") == (first, compiled)
     assert _kept_read(kept_code, tmp_path / "cache")[1] == Counter()
+
+
+def test_kept_work_is_that_of_the_revision_written_however_many_edits_came_before(kept_code, tmp_path):
+    """Caught: the cache grows with each edit, rename or deletion, by entries no revision on disk has."""
+    from tests.support.compile_projects import branching
+
+    def edited(number: int) -> Project:
+        project = branching()
+        alone = project.steps.pop("alone")
+        if number % 3:
+            project.steps[f"alone-{number}"] = alone
+        project.steps["wide"].label = f"Wide {number}"
+        return project
+
+    for edits in (4, 8):
+        cache = tmp_path / f"after-{edits}"
+        folders = ProjectFolder(kept_code, application_registries(), compile_cache=cache)
+        for number in range(edits):
+            _save_steps(kept_code / "branching", edited(number))
+            folders.read_plan("branching", revision=folders.read("branching").revision)
+        folders.close()
+        _kept_read(kept_code, tmp_path / f"once-{edits}")
+        assert kept_groups(cache) == kept_groups(tmp_path / f"once-{edits}")
+
+
+def test_kept_work_after_edits_holds_what_a_compile_from_nothing_does(kept_code, tmp_path):
+    """Caught: a value an edit changed in place is kept under the name of what it was, or a row is kept though
+    something it reads changed, so a later process compiles from a wrong entry."""
+    from tests.support.compile_projects import edited_project
+
+    project, edits = edited_project(2, 1, 2, 2)
+    folders = ProjectFolder(kept_code, application_registries(), compile_cache=tmp_path / "edited")
+    save_project(kept_code / "edited", project)
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in (1, 2):
+        for name, at in edits.values():
+            path = kept_code / "edited" / name
+            content = json.loads(path.read_text())
+            held = reduce(getitem, at[:-1], content)
+            held[at[-1]] += number
+            with changing(path):
+                path.write_text(json.dumps(content))
+            folders.read_plan("edited", revision=folders.read("edited").revision)
+    folders.close()
+    _kept_misses(kept_code, tmp_path / "whole", application_registries(), "edited")
+    edited, whole = (_kept_contents(tmp_path / cache) for cache in ("edited", "whole"))
+    assert edited == whole
+
+
+def test_a_start_that_computes_nothing_writes_nothing_whatever_the_projects_size(kept_code, tmp_path, monkeypatch):
+    """Caught: a new process writes again what it read, at a cost that grows with the project."""
+    from feedbax import kept_values
+    from tests.support.compile_projects import many_models
+
+    written, writes = kept_values._written, []
+
+    def noted(db, known, encoded, families):
+        writes.append((sum(len(group.added) for group in encoded.groups.values()), len(encoded.shared)))
+        return written(db, known, encoded, families)
+
+    monkeypatch.setattr(kept_values, "_written", noted)
+    for steps in (1, 3):
+        save_project(kept_code / f"sized-{steps}", many_models(steps, 1, 2, 2))
+        for start in ("first", "later"):
+            writes.clear()
+            _, missed = _kept_misses(kept_code, tmp_path / "cache", application_registries(), f"sized-{steps}")
+            if start == "first":
+                assert missed and sum(map(sum, writes))
+            else:
+                assert not missed and not sum(map(sum, writes)), writes
 
 
 def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
@@ -3325,8 +3419,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
         file.write_bytes(b"{}")
     assert computed() == reading
     folders.close()
-    (kept,) = cache.glob("*/*")
-    assert len(list(kept.iterdir())) == len(plan.parts)
+    assert kept_groups(cache).keys() == {repr(at) for at in plan.parts}
 
 
 def _recorded_project(rows: int, others: int) -> Project:
@@ -3367,8 +3460,7 @@ def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pick
     _, first = _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     assert first.keys() == set(project.steps)
     assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
-    (kept,) = (tmp_path / "cache").glob("*/*")
-    assert len(list(kept.iterdir())) == len(project.steps), "one file per step"
+    assert kept_groups(tmp_path / "cache").keys() == {repr(("default", step)) for step in project.steps}
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
@@ -3389,9 +3481,9 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
-    from feedbax import keeping
+    from feedbax import kept_values
 
-    reduce = keeping._Pickler.reducer_override
+    reduce = kept_values._Pickler.reducer_override
 
     def refused_train(self, obj):
         if (scope := getattr(obj, "guard_scope", None)) is not None and scope[0].key == "array_metric_probe.recorded":
@@ -3401,7 +3493,7 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
     project = _recorded_project(1, 1)
     save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
-        patch.setattr(keeping._Pickler, "reducer_override", refused_train)
+        patch.setattr(kept_values._Pickler, "reducer_override", refused_train)
         _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused
@@ -4939,6 +5031,75 @@ def _save_steps(folder: Path, project: Project) -> None:
         for path in ended:
             path.unlink()
     save_project(folder, project)
+
+
+@pytest.mark.parametrize(("sizes", "changed"), [
+    ({}, 2), ({"seeds": 4}, 4), ({"masses": 4}, 2), ({"steps": 3}, 2), ({"revisions": 2}, 2),
+], ids=["base", "asked", "rows", "project", "history"])
+def test_an_edit_of_a_swept_value_lowers_only_the_rows_that_read_it(tmp_path, sizes, changed):
+    """Caught: an edit of one value of a sweep lowers every row of its step, or every row of an Analyze that reads it."""
+    from tests.support.compile_projects import many_models
+
+    sizes = {"steps": 1, "seeds": 2, "masses": 2, "revisions": 0} | sizes
+    save_project(tmp_path / "edited", many_models(sizes["steps"], 1, sizes["seeds"], sizes["masses"]))
+    folders = ProjectFolder(tmp_path, application_registries())
+    file = tmp_path / "edited" / "steps" / "evaluate-0.json"
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in range(sizes["revisions"] + 1):
+        content = json.loads(file.read_text())
+        content["sweep"]["axes"]["mass"]["values"][0] += 1 / 1024
+        with changing(file):
+            file.write_text(json.dumps(content))
+        computed = folders.read_plan("edited", revision=folders.read("edited").revision).computed
+    folders.close()
+    # Each step's composition and sweep, where they changed, and its rows.
+    assert {step: count for (_, step), count in computed.items() if count} == {
+        "evaluate-0": 2 + changed, "velocity-0": 1 + changed,
+    }
+
+
+def _authored_rows(rows: dict) -> dict:
+    return {"sweep": {"rows": rows}}
+
+
+def _task_sweep(*values: float) -> dict:
+    """A sweep of a member that the Task document does not have, whose every value is refused at its place."""
+    return {"sweep": {"axes": {"missing": {"path": "trial_documents.task.missing.member", "values": list(values)}}}}
+
+
+@pytest.mark.parametrize(("step", "before", "after"), [
+    pytest.param("train", _task_sweep(1.5, 2.5), _task_sweep(3.5, 1.5, 2.5), id="a refused value moves"),
+    pytest.param(
+        "evaluate", {"inputs": {"subject": {"step": "train", "checkpoint": "last"}}},
+        {"inputs": {"subject": {"step": "train-b", "checkpoint": "last"}}}, id="the input changes",
+    ),
+    pytest.param(
+        "evaluate", _authored_rows({"one": {"patches": {"params.seed": {"value": 1}}}, "two": {"patches": {"params.seed": {"value": 2}}}}),
+        _authored_rows({"one": {"patches": {"params.seed": {"value": 2}}}, "two": {"patches": {"params.seed": {"value": 1}}}}),
+        id="authored rows swap values",
+    ),
+    pytest.param("evaluate", {"label": "Evaluate"}, {"label": "Evaluate again", "group": ["Moved"]}, id="the step is renamed"),
+    pytest.param("train", {"label": "Train"}, {"label": "Train again"}, id="the Train is renamed"),
+])
+def test_a_plan_after_an_edit_of_a_step_is_that_of_a_compile_from_nothing(tmp_path, step, before, after):
+    """Caught: a row is used again though something it reads of its step, or of the step it reads, changed."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    for change in (before, after):
+        raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["steps"][step] |= deepcopy(change)
+        _save_steps(tmp_path / project, Project.model_validate(raw))
+        plan = folders.read_plan(project, revision=folders.read(project).revision).plan
+        whole = ProjectFolder(tmp_path, application_registries())
+        fresh = whole.read_plan(project, revision=None).plan
+        whole.close()
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics)
+        assert {row.key: content_digest(row) for row in plan.rows} == {row.key: content_digest(row) for row in fresh.rows}
+    folders.close()
+    if step == "train" and "sweep" in after:
+        places = {problem.authored_path for problem in plan.diagnostics if problem.authored_path is not None}
+        assert places == {f"/sweep/axes/missing/values/{index}" for index in range(3)}
 
 
 def test_a_step_compiles_again_when_the_card_that_holds_its_element_changes(tmp_path):

@@ -855,8 +855,8 @@ class _Documents:
                             step=self.step, document=reference.document,
                             document_path=pointer(tuple(item.patch.path.split("."))),
                         )
-                        if (origin := item.source) is not None:
-                            problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
+                        origin, _ = item.located()
+                        problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
                         raise problem from error
                 self.edited[reference.document] = draft
                 self.edited_patches[reference.document] = prepared
@@ -943,10 +943,9 @@ class _Documents:
                 else source_shape(cast(RootDocument, document).payload, ValueSource("document", name), variant)
             )
             for item, prepared in zip(patches, self.edited_patches[name], strict=True):
-                assert item.source is not None
                 if prepared.default_basis is not None:
                     shape = source_shape(prepared.default_basis, None, shape)
-                source = source_shape(item.patch.value, item.source, item.override)
+                source = source_shape(item.patch.value, *item.located())
                 shape = patch_source(shape, prepared.physical, source, expression=prepared.expression)
             self.edited_sources[name] = shape
         return source_at(self.edited_sources[name], parts)
@@ -1098,8 +1097,8 @@ class _Documents:
 class _DocumentRowPatch:
     patch: OverridePatch
     step_path: str
-    source: ValueSource | None
-    override: Any = None
+    located: Callable[[], tuple[ValueSource, Any]]
+    """The value's authored place and its variant override, which are read of the step only where they are asked for."""
 
 
 @dataclass(frozen=True)
@@ -1112,6 +1111,7 @@ class _PreparedDocumentPatch:
 
 @dataclass
 class _StepState:
+    kind: StepKind
     payload: dict[str, Any] | DocumentReference
     sweep: Sweep | None = None
     inputs: dict[str, InputBinding] = field(default_factory=dict)
@@ -1239,6 +1239,7 @@ class _Resolver:
                     step=name,
                 )
             parent = _StepState(
+                step.kind,
                 payload
                 if isinstance(base, (DocumentReference, RunBase))
                 else _pack(payload, "payload", name),
@@ -1303,6 +1304,7 @@ class _Resolver:
                     )
         reads = self.reads(name, active)
         return _StepState(
+            step.kind,
             payload,
             reads.sweep,
             dict(reads.inputs),
@@ -1423,7 +1425,7 @@ class _Resolver:
             else None
         )
         return _StepState(
-            selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
+            state.kind, selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
             root_document=state.root_document,
             root_pointer=state.root_pointer,
             set_fields=parent.set_fields,
@@ -1497,7 +1499,7 @@ class _Resolver:
         fields = []
         document_uses = state.document_uses
         set_fields = state.set_fields
-        expression_site, keyed_collection = self.patch_sites(state, self.project.steps[name].kind)
+        expression_site, keyed_collection = self.patch_sites(state, state.kind)
         try:
             for path, write in row.patches.items():
                 address = None
@@ -1523,13 +1525,13 @@ class _Resolver:
                 authored = patch.path
                 validate_stored_patch_path(payload, authored)
                 variation_index = None
-                if self.project.steps[name].kind == "evaluate" and (
+                if state.kind == "evaluate" and (
                     lowered := subject_task_write(payload, patch)
                 ) is not None:
                     patch, variation_index = lowered
                 elif (target := document_write_target(payload, patch.path)) is not None:
                     document, document_path = target
-                    if self.project.steps[name].kind == "evaluate" and (
+                    if state.kind == "evaluate" and (
                         read := subject_model_read(self.project, payload, document)
                     ) is not None:
                         if origins is not None:
@@ -1540,9 +1542,9 @@ class _Resolver:
                                 origins, OverridePatch(op="add", path=slot, value=None), source_shape(value, None),
                             )
                         payload = read
-                    source, override = self.row_source(row.patch_authors.get(authored, name), row, authored)
                     documents.setdefault(document, []).append(_DocumentRowPatch(
-                        patch.model_copy(update={"path": document_path}), authored, source, override,
+                        patch.model_copy(update={"path": document_path}), authored,
+                        partial(self.row_source, row.patch_authors.get(authored, name), row, authored),
                     ))
                     continue
                 if not isinstance(payload, dict):
@@ -1556,13 +1558,13 @@ class _Resolver:
                     patch = patch.model_copy(update={"value": _pack(patch.value, patch.path, name)})
                 variation = payload["params"]["variation"] if variation_index is not None else None
                 train_setting = (
-                    self.project.steps[name].kind == "train" and patch.op == "replace"
+                    state.kind == "train" and patch.op == "replace"
                     and patch.path.startswith("settings.")
                 )
                 if train_setting:
                     payload = train_sweep_basis(payload, patch.path, self.training_methods)
                 elif patch.op == "replace":
-                    payload = self.declared_basis(state, name, payload, tuple(patch.path.split(".")))
+                    payload = self.declared_basis(state, payload, tuple(patch.path.split(".")))
                 physical, expression = prepare_stored_patch(
                     payload, patch, expression_site=expression_site, keyed_collection=keyed_collection,
                 )
@@ -1624,7 +1626,7 @@ class _Resolver:
                 problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
             raise problem from error
         return _StepState(
-            payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
+            state.kind, payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
             root_document=state.root_document, root_pointer=state.root_pointer, row_document_patches={
                 document: tuple(patches) for document, patches in documents.items()
             }, set_fields=set_fields,
@@ -1637,7 +1639,7 @@ class _Resolver:
         """The run's Sets in trials after a sweep patch at ``set_fields.<name>…``."""
         from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 
-        match self.project.steps[name].kind:
+        match state.kind:
             case "analyze":
                 raise ValueError("An Analyze step cannot use a Set in trials.")
             case "report":
@@ -1651,12 +1653,12 @@ class _Resolver:
                 raise ValueError("Choose a Set document.")
         return fields
 
-    def declared_basis(self, state: _StepState, name: str, payload: Payload, path: tuple[str, ...]) -> Payload:
+    def declared_basis(self, state: _StepState, payload: Payload, path: tuple[str, ...]) -> Payload:
         """The payload with the declared default a sweep replaces at ``path`` exposed, where the payload omits it."""
         from feedbax.contracts.stored_regions import step_inline_model
 
         if state.root_document is None:
-            model = step_inline_model(self.project.steps[name].kind, payload)
+            model = step_inline_model(state.kind, payload)
         elif not state.root_pointer and (document := (self.read_document or self.project.documents.get)(
             state.root_document,
         )) is not None:
@@ -1668,7 +1670,7 @@ class _Resolver:
     def row_documents(self, name: str, state: _StepState, *, partial_figures: bool = False) -> _Documents:
         return _Documents(
             self.project, name, self.variant_sources, self.read_document,
-            external=self.readers.figure_external if self.project.steps[name].kind == "analyze" else None,
+            external=self.readers.figure_external if state.kind == "analyze" else None,
             partial_figures=partial_figures,
             row_patches=state.row_document_patches, training_methods=self.training_methods, regions=self.readers.stored_regions,
         )
@@ -1745,7 +1747,7 @@ class _Resolver:
                 )
         return ResolvedStep(
             name,
-            self.project.steps[name].kind,
+            state.kind,
             payload,
             state.sweep,
             state.inputs,
@@ -1812,8 +1814,16 @@ class StepComposition:
 
     @cached_property
     def row_basis(self) -> str:
-        """Hash the ordered payload and required paths before row-local patches."""
-        return sha256_bytes(to_json((self._state.payload, self._state.requires, sorted(self._state.document_uses))))
+        """Hash what a row's payload is resolved from before its own patches: the ordered payload, the document it is read
+        from and the required paths."""
+        state = self._state
+        return sha256_bytes(to_json((
+            state.payload, state.requires, sorted(state.document_uses), state.root_document, state.root_pointer,
+        )))
+
+    @property
+    def kind(self) -> StepKind:
+        return self._state.kind
 
     @property
     def sweep(self) -> Sweep | None:

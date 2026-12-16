@@ -39,6 +39,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax.host.progress", "feedbax.progress", "feedbax.host.memory",
     ),
     ("feedbax.contracts",),
+    ("feedbax.kept_values",),
     ("feedbax.mapped_call",),
     ("feedbax.examples",),
     ("feedbax.runtime.timing",),
