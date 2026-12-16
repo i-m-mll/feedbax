@@ -7,26 +7,28 @@ import type { StudioStepTrials } from '@/generated/studioContracts';
 import type { ProjectEditController } from './projectEditController';
 import { stepRead } from './stepReads';
 
-/** The step whose trials are read, as a run's key names it. */
+/** The step whose trials are read, and the run whose recorded trials are, as a run's key names them. */
 export interface TrialsStep {
   readonly variant: string;
   readonly step: string;
+  readonly row?: string;
 }
 
 /**
- * The trials of `of`'s runs, which the plan only counts. They are read again when the step has a new result, which
- * arrives without a new revision; until then the last ones read stay drawn.
+ * The trials `of`'s step states, which the plan only counts, and those its run recorded. They are read again when that
+ * run has a new result, which arrives without a new revision; until then the last ones read stay drawn.
  */
 export function useStepTrials(editor: ProjectEditController, shown: ShownPlan | undefined, current: boolean,
   of: TrialsStep | undefined) {
   const { project_id: project, revision } = useSyncExternalStore(editor.subscribe, editor.getSnapshot).saved;
   const queries = useQueryClient();
-  const results = shown?.window_map?.evaluations?.flatMap(({ key, result, previous }) =>
-    key.step === of?.step && key.variant === of.variant ? [result?.job_id, previous?.job_id] : []);
-  const step = ['step-trials', project, of?.variant, of?.step];
+  const recorded = of?.row === undefined ? undefined : shown?.window_map?.evaluations?.find(({ key }) =>
+    key.step === of.step && key.variant === of.variant && key.row === of.row);
+  const result = (recorded?.result ?? recorded?.previous)?.job_id;
+  const step = ['step-trials', project, of?.variant, of?.step, of?.row];
   return useQuery({
-    queryKey: [...step, revision, results],
-    ...stepRead(editor, revision, (signal) => fetchStepTrials(project, revision, of!.variant, of!.step, signal)),
+    queryKey: [...step, revision, result],
+    ...stepRead(editor, revision, (signal) => fetchStepTrials(project, revision, of!, signal)),
     enabled: current && !!of,
     placeholderData: () => of && newestRead<StudioStepTrials>(queries, step),
   });

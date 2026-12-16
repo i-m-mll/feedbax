@@ -85,11 +85,11 @@ export function drawnStepLabel(map: { readonly steps: readonly { readonly varian
   return map.steps.find((step) => step.variant === key.variant && step.step_id === key.step)!.label;
 }
 
-/** The trials of the step of `key` at `revision`, which the plan only counts. */
+/** The trials the step of `key` states at `revision`, which the plan only counts, and those its run recorded. */
 export async function stepTrials(
-  request: APIRequestContext, projectPath: string, revision: string, { variant, step }: Pick<RowKey, 'variant' | 'step'>,
+  request: APIRequestContext, projectPath: string, revision: string, { variant, step, row }: Pick<RowKey, 'variant' | 'step'> & Partial<RowKey>,
 ) {
-  const response = await request.get(`${projectPath}/step-trials`, { params: { revision, variant, step } });
+  const response = await request.get(`${projectPath}/step-trials`, { params: { revision, variant, step, ...row === undefined ? {} : { row } } });
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as StudioStepTrials;
 }

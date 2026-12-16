@@ -176,7 +176,8 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         detail = settled.evaluations.detail(by_step[name].key).result
         assert detail.checkpoint_source is None
         assert [item.completed_updates for item in detail.checkpoint_sources] == coordinates
-        recorded = service.step_trials(project, revision=plan.revision, variant=by_step[name].key.variant, step=name)
+        key = by_step[name].key
+        recorded = service.step_trials(project, revision=plan.revision, variant=key.variant, step=name, rows=[key.row])
         trials = [trial.id for trial in recorded.recorded[recorded.results[row["id"]]]]
         assert settled.evaluations[by_step[name].key].trials == detail.trials == len(trials)
         with result.open([target, position]) as dataset:
@@ -398,9 +399,8 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     assert source.job_id == producer.job_id and source.completed_updates == 3
     with result.open() as dataset:
         assert dataset.data("checkpoint").tolist() == [3]
-    recorded = service.step_trials(
-        project, revision=plan.revision, variant=by_step["exact"].key.variant, step="exact",
-    )
+    key = by_step["exact"].key
+    recorded = service.step_trials(project, revision=plan.revision, variant=key.variant, step="exact", rows=[key.row])
     trials = recorded.recorded[recorded.results[exact.job_id]]
     assert settled.evaluations[by_step["exact"].key].trials == detail.trials == len(trials)
     trial = trials[0].id

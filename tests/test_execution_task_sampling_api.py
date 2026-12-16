@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 import subprocess
 import sys
 
+import jax
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -19,11 +23,18 @@ from tests.support.document_task_parity import model_payload, pair_model, exampl
 from feedbax.contracts.expression_values import LENGTH, CallValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.objective_document import ObjectiveDocument, ObjectiveTerm
+from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
-from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.contracts.window import Window, WindowEpoch
+from feedbax.execution.trial_draw import DRAWS
+from feedbax.execution.trial_resolution import PAIRS, pair_trial_source
 from feedbax.expression_builtins import register_builtins
 from feedbax.contracts.expression_registry import FunctionRegistry
+from feedbax.planner.compile_counts import counting
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
+from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.saved_project import save_project
 
 
@@ -167,9 +178,6 @@ def test_preview_returns_active_samples_at_the_source_intervention_address(clien
 
 
 def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
-    from feedbax.contracts.project import Project
-    from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
     from tests.support.model_documents import read_changed_model
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -321,3 +329,61 @@ def test_term_preview_distinguishes_compile_problem_from_empty_window(client, ex
             assert problem["code"] == "unit_mismatch"
             assert problem["path"][:4] == ["objective", "terms", "bad-measure", "measure"]
             assert absent["problems"] == []
+
+
+@contextmanager
+def drawing():
+    """Count the traces and XLA compiles made while the block runs, and the Models and Tasks paired."""
+    counts = Counter()
+
+    def record(event, _seconds, **_):
+        if event in ("/jax/core/compile/jaxpr_trace_duration", "/jax/core/compile/backend_compile_duration"):
+            counts[event.rsplit("/", 1)[-1]] += 1
+
+    jax.monitoring.register_event_duration_secs_listener(record)
+    try:
+        with counting(pair_trial_source) as paired:
+            yield counts
+    finally:
+        jax.monitoring.unregister_event_duration_listener(record)
+    if pairs := paired["pair_trial_source"].calls:
+        counts["pairs"] = pairs
+
+
+@pytest.mark.parametrize("reads_model", [False, True], ids=["fixed", "until"])
+@pytest.mark.parametrize("controls", [{"nominal": True}, {"seed": 3, "count": 2}], ids=["nominal", "drawn"])
+def test_steps_that_share_a_task_draw_it_for_the_traces_of_one(tmp_path, reads_model, controls):
+    """Caught: a sample traced or compiled again for a repeat, or for another step of the same Task, Model and Objective,
+    or one request that pairs its Model and Task more than once."""
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    (task,) = (document for document in raw["documents"].values() if document["schema"] == STORED_TASK_DOCUMENT_SCHEMA_ID)
+    if reads_model:
+        epoch = list(task["payload"]["epochs"].values())[-1]
+        epoch["end"] = {"kind": "until", "condition": "norm(outputs.command) > 1e9", "limit": "20 st"}
+    for number, rate in enumerate((0.002, 0.003)):
+        other = raw["steps"][f"train-{number}"] = deepcopy(raw["steps"]["train"])
+        other["base"]["inline"]["settings"]["optimizer"]["learning_rate"] = {"type": "constant_schedule", "value": rate}
+    raw["steps"]["evaluate"] = managed_evaluation_step("train")
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "shared", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path)) as studio:
+        revision = studio.get("/api/projects/shared").json()["revision"]
+        whole_train_runs(studio, "shared", revision)
+
+        def draw(step):
+            with drawing() as counts:
+                response = studio.post("/api/execution/task-trials/sample", json={
+                    "project_id": "shared", "revision": revision,
+                    "run": {"variant": "default", "step": step, "row": "default"}, **controls,
+                })
+            assert response.status_code == 200, response.text
+            assert response.json()["drawn"]["kind"] == "trials", response.json()["drawn"]
+            return response.json()["drawn"], counts
+
+        DRAWS.clear()
+        PAIRS.clear()
+        first, cold = draw("train")
+        assert cold["pairs"] == 1 and cold["jaxpr_trace_duration"] and cold["backend_compile_duration"], cold
+        for step in ("train", "train-0", "train-1"):
+            assert draw(step) == (first, Counter())
+        PAIRS.clear()
+        assert draw("evaluate")[1]["pairs"] == 1

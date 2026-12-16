@@ -21,7 +21,7 @@ from feedbax.contracts.stored_model import StoredModelDocument, stored_model_att
 from feedbax.contracts.task_document import SetInterventionKey, StoredTaskDocument, TaskDocument
 from feedbax.execution.trial_record import intervention_windows
 from feedbax.execution.trial_resolution import (
-    PreparedTrialExecution, PreviewTrialSource, compile_trial_execution, preview_trial_source,
+    PreparedTrialExecution, PreviewTrialSource, TrialPairs, compile_trial_execution, preview_trial_source,
 )
 from feedbax.planner.project_plan import compile_project
 from feedbax.runtime._graph_key_schedule import model_initialization_key
@@ -468,7 +468,7 @@ def test_weighted_set_switches_real_training_trials_at_the_window_boundaries():
     parameters = TaskParameters()
     representative = preview_trial_source(
         document.model, document.task, registry, functions, python_tasks=application_registries().python_tasks,
-        input_bindings=document.input_bindings, nominal=True,
+        input_bindings=document.input_bindings, nominal=True, pairs=TrialPairs(),
     )
     assert isinstance(representative, PreviewTrialSource), representative
     assert int(representative.task.ahead(parameters, jr.key(0), jr.key(0)).variables["bank"]) == 3

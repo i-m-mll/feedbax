@@ -100,8 +100,10 @@ export function fetchStoppedCheckpoint(project: string, revision: string, job: s
   return readContract(`${path}?${query}`, 'StudioStoppedCheckpoint', signal);
 }
 
-export function fetchStepTrials(project: string, revision: string, variant: string, step: string, signal: AbortSignal) {
-  const query = new URLSearchParams({ revision, variant, step });
+/** The trials a step's Task states, and those that the result shown of its run `row` recorded. */
+export function fetchStepTrials(project: string, revision: string,
+  { variant, step, row }: { readonly variant: string; readonly step: string; readonly row?: string }, signal: AbortSignal) {
+  const query = new URLSearchParams({ revision, variant, step, ...row === undefined ? {} : { row } });
   return readContract(`/api/projects/${encodeURIComponent(project)}/step-trials?${query}`, 'StudioStepTrials', signal);
 }
 

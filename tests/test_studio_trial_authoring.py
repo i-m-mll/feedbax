@@ -658,7 +658,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
     for view, expected in ((before, "window-int-1"), (after, "window-int-2")):
         (row,) = view.window_map(evaluation_tasks=window_tasks).rows
         assert row.evaluation_conditions == 1
-        stated = window_service.step_trials(view.settled.plan, view.settled.plan.rows, None, window_tasks)
+        stated = window_service.step_trials(view.settled.plan, view.settled.plan.rows, window_tasks)
         assert [trial.model_dump() for trial in stated.conditions] == [{"id": expected, "name": "Trial 1"}]
         (row,) = view.window_map(evaluation_tasks=PythonTaskRegistry("Python task")).rows
         assert row.evaluation_conditions is None

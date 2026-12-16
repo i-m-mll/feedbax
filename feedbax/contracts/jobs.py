@@ -265,7 +265,7 @@ class StudioStepTrials(StrictModel):
     """The trials every run's Task states, in the order of the first run's."""
     recorded: list[list[StudioTrialName]]
     results: dict[str, int]
-    """The index in ``recorded`` of the trials each of the step's saved results recorded, by job."""
+    """The index in ``recorded`` of the trials the result shown of each run asked recorded, by job."""
 
 
 class StudioSavedEvaluationRead(StrictModel):
