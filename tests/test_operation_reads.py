@@ -251,9 +251,10 @@ def test_a_resolved_output_takes_its_fields_from_its_resolver_and_the_run_is_hel
 
     data = Dataset.from_arrays({"speed": Variable(np.arange(3.0), ("trial",))}, schema_id="tests.x")
     def run(params):
-        return run_operation(
+        (renamed,) = run_operation(
             operation, params, {}, {"dataset": data}, registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
-        )
+        ).values()
+        return renamed
 
     np.testing.assert_array_equal(run(params).data("pace"), [0.0, 1.0, 2.0])
     with pytest.raises(ValueError, match="pace"):
