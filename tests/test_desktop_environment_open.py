@@ -321,6 +321,7 @@ def _ticket_socket(path: Path, transport: ControlRouter):
             yield
 
 
+@pytest.mark.real_process("Opening a project runs its uv and its environment's interpreter as real processes.")
 def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_path, studio_root, monkeypatch):
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)

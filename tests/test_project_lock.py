@@ -120,6 +120,7 @@ def _sealed_files(snapshots: Path, lock: ProjectLock) -> set[str]:
     return {path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()}
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheel.")
 def test_a_project_seals_as_its_lock_and_the_wheel_of_its_tracked_package(tmp_path):
     root = _project(tmp_path)
     commit = run_fixture_git(root, "rev-parse", "HEAD").strip()
@@ -136,6 +137,7 @@ def test_a_project_seals_as_its_lock_and_the_wheel_of_its_tracked_package(tmp_pa
     assert members == set(PACKAGE)
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheel.")
 def test_a_project_is_built_once_per_commit(tmp_path):
     root = _project(tmp_path)
     uv = _uv(tmp_path)
@@ -150,6 +152,7 @@ def test_a_project_is_built_once_per_commit(tmp_path):
     assert second.snapshot.content_sha256 != first.snapshot.content_sha256
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheels.")
 def test_a_project_ships_the_wheel_of_the_feedbax_checkout_its_lock_names(tmp_path):
     checkout = _feedbax(tmp_path)
     root = _project(tmp_path, lock=LOCAL)
@@ -174,6 +177,7 @@ def test_a_project_ships_the_wheel_of_the_feedbax_checkout_its_lock_names(tmp_pa
     assert _builds(tmp_path) == 5
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheels.")
 def test_a_project_ships_the_wheel_of_a_release_feedbax_project_its_lock_names(tmp_path):
     """Caught: a project that locks a Studio release's Feedbax project, which is not a Git checkout, refused a machine,
     or a release project whose package differs from its provenance shipped as that commit."""
@@ -200,6 +204,7 @@ def test_a_project_ships_the_wheel_of_a_release_feedbax_project_its_lock_names(t
         seal_project_lock(root, tmp_path / "other-snapshots", uv=uv)
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process.")
 @pytest.mark.parametrize(("pyproject", "lock", "current"), [
     pytest.param(PYPROJECT, REGISTRY, False, id="lock out of date"),
     pytest.param(PYPROJECT.replace("remote", "cluster"), REGISTRY, True, id="no remote group"),
@@ -212,6 +217,7 @@ def test_a_machine_is_refused_a_project_it_could_not_install(tmp_path, pyproject
     assert not (tmp_path / "snapshots").exists()
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheel.")
 def test_a_wheel_holding_an_uncommitted_file_is_refused(tmp_path):
     root = _project(tmp_path)
     (root / "src" / "fixture_science" / "token.secret").write_text("not committed\n")
@@ -220,6 +226,7 @@ def test_a_wheel_holding_an_uncommitted_file_is_refused(tmp_path):
     assert not list((tmp_path / "snapshots").glob("*/*"))
 
 
+@pytest.mark.real_process("The seal runs uv, here a Python stand-in, as a real process to build the wheel.")
 @pytest.mark.parametrize(("build", "message"), [
     pytest.param("native", "builds for This Mac only", id="not py3-none-any"),
     pytest.param("fail", "did not build", id="failed build"),

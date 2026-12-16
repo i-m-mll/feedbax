@@ -151,6 +151,7 @@ def _check_planned_requests(text: TextProject, *, require_runnable: bool = False
         assert decode_request(data, plan.documents.__getitem__).id == request_id
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize("name", tuple(load_shipped_projects()))
 def test_shipped_example_requests_can_be_read(name, registries, tmp_path):
     configuration = ProjectConfiguration(project="Fixture", store="results")
@@ -160,6 +161,7 @@ def test_shipped_example_requests_can_be_read(name, registries, tmp_path):
 
 # Catches: a step based on another drawn without the wires it inherits, or with one it replaced or removed, until the
 # plan is read.
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 def test_the_map_from_files_follows_base_steps(registries, tmp_path):
     raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     steps = raw["steps"]
@@ -223,6 +225,7 @@ def _verify_folder(registries: StoredRegionRegistries, root: Path) -> None:
         )
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize(("action", "arguments"), list(_action_cases()))
 def test_browser_python_seed(action, arguments, registries, tmp_path):
     if isinstance(action, FileSeed):
@@ -273,6 +276,7 @@ def _typescript_seeds() -> dict[str, object]:
         return _dump_seeds("files", given.name)
 
 
+@pytest.mark.real_process("Bun must really build the TypeScript seeds and draw their map.")
 @pytest.mark.parametrize("name", _typescript_seed_plan()["samples"])
 def test_browser_typescript_seed(name, registries, tmp_path):
     _create_files(tmp_path, registries, _typescript_seeds()[name])
@@ -296,6 +300,7 @@ _JSON_PAYLOAD_ROLES: dict[str, _DocumentPayload | _StepPayload] = {
 _JSON_FIXTURES = tuple(sorted(_FIXTURES.rglob("*.json")))
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize("path", _JSON_FIXTURES, ids=lambda path: str(path.relative_to(_FIXTURES)))
 def test_browser_json_seed(path, registries, tmp_path):
     relative = str(path.relative_to(_FIXTURES))

@@ -8,6 +8,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
@@ -86,6 +87,7 @@ def _resume(root):
             assert actual_array.tobytes() == wanted.tobytes(), f"continuation leaf {index}"
 
 
+@pytest.mark.real_process("A registered channel's checkpoint must continue in a fresh Python process.")
 def test_registered_channel_checkpoint_continues_in_fresh_process(tmp_path):
     model = _setup()
     prefix = jnp.array([[-0.5, 1.25], [-2.0, 3.0]], dtype=jnp.float32)

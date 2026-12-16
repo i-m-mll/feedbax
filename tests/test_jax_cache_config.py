@@ -89,6 +89,7 @@ def test_cache():
 """
 
 
+@pytest.mark.real_process("Real pytest, xdist and Host processes must share one JAX cache and restore the caller's setting.")
 @pytest.mark.parametrize(
     ("outcome", "workers", "override", "returncode"),
     [

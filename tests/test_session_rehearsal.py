@@ -111,8 +111,8 @@ def _controller(root: Path, provider_root: Path, transport: Path, session_id):
         raise AssertionError("Didn't interrupt the accepted delivery.")
 
 
-def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+def test_remote_stop_accepts_before_contacting_the_venue(private_inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_inline_host.root))
     provider = _VenueInProcess(tmp_path / "provider")
     driver = _driver(tmp_path / "controller", provider)
     profile = SessionTargetProfile(
