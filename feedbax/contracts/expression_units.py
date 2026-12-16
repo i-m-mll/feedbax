@@ -1,7 +1,7 @@
 """Unit spellings and canonical magnitudes for authored expressions."""
 
 from dataclasses import dataclass
-from math import pi
+from math import isclose, pi
 import re
 from types import MappingProxyType
 
@@ -46,7 +46,10 @@ _BASES = MappingProxyType({
 """The symbol of each base dimension, in the order a composed spelling writes them."""
 
 _SYMBOLS = MappingProxyType(
-    {name: unit for name, unit in UNITS.items() if name and name not in ("1", "st") and not set(name) & {"*", "/"}}
+    {
+        spelling: UNITS[name] for spelling, name in UNIT_SPELLINGS.items()
+        if name not in ("1", "st") and not set(name) & {"*", "/"}
+    }
     | {symbol: Unit(Dimensions(**{dimension: 1})) for dimension, symbol in _BASES.items()}
 )
 """The single symbols a composed spelling is made of."""
@@ -70,9 +73,9 @@ def canonical_unit(dimensions: Dimensions) -> str:
 
 
 def unit_of(text: str) -> Unit | None:
-    """The unit a field's ``units`` names: a registered spelling, or symbols joined by ``*`` and ``/`` with whole
-    powers, as ``canonical_unit`` writes them. None for any other text."""
-    if (unit := UNITS.get(text)) is not None:
+    """The unit a field's ``units`` names: any spelling a number's unit can be typed as, or symbols joined by ``*``
+    and ``/`` with whole powers, as ``canonical_unit`` writes them. None for any other text."""
+    if (unit := UNITS.get(UNIT_SPELLINGS.get(text, text))) is not None:
         return unit
     parts = re.split(r"([*/])", text)
     dimensions, scale = DIMENSIONLESS, 1.0
@@ -86,3 +89,22 @@ def unit_of(text: str) -> Unit | None:
         power = sign * int(match[2] or 1)
         dimensions, scale = dimensions.combine(symbol.dimensions, power), scale * symbol.scale**power
     return Unit(dimensions, scale)
+
+
+def combined_unit(first: str | None, second: str | None, *, divide: bool = False) -> str | None:
+    """The unit of the product, or with ``divide`` the quotient, of two fields' units, as the numbers are stored; None
+    when it cannot be stated truly, which is never dimensionless. Both read at scale 1, it is ``canonical_unit`` of
+    the combined dimensions. Otherwise it is the two spellings joined, when ``unit_of`` reads that text back with the
+    dimensions and scale of the combination. A unit that is not read gives None."""
+    if first is None or second is None or (left := unit_of(first)) is None or (right := unit_of(second)) is None:
+        return None
+    sign = -1 if divide else 1
+    dimensions = left.dimensions.combine(right.dimensions, sign)
+    scale = left.scale * right.scale**sign
+    if left.scale == 1 and right.scale == 1:
+        return canonical_unit(dimensions)
+    text = f"{first}{'/' if divide else '*'}{second}"
+    joined = unit_of(text)
+    if joined is None or joined.dimensions != dimensions or not isclose(joined.scale, scale, rel_tol=1e-12):
+        return None
+    return text

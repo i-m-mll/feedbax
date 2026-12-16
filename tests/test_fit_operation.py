@@ -66,3 +66,18 @@ def test_x_may_be_a_coordinate_broadcast_by_dimension_name():
     for r in range(3):
         slope, intercept = np.polyfit(level, y[r], 1)
         np.testing.assert_allclose([result.data("slope")[r], result.data("intercept")[r]], [slope, intercept], rtol=1e-10)
+
+
+def test_a_slope_states_the_units_of_y_over_x_where_both_are_read():
+    dataset, _, _ = _dataset()
+    assert _fit(dataset, y="y", x="x", over="point").descriptor.variables["slope"].units is None
+    metres_over_seconds = Dataset.from_arrays(
+        {
+            "y": Variable(dataset.data("y"), ("replicate", "group", "point"), dtype="float", units="m"),
+            "x": Variable(dataset.data("x"), ("group", "point"), dtype="float", units="s"),
+        },
+        schema_id="tests.fit",
+    )
+    result = _fit(metres_over_seconds, y="y", x="x", over="point")
+    assert result.descriptor.variables["slope"].units == "m/s"
+    assert result.descriptor.variables["intercept"].units == "m"

@@ -38,12 +38,13 @@ class Variable:
     space: SignalSpace | None = field(default=None, kw_only=True)
     trial_time: TrialFigureTime | None = field(default=None, kw_only=True)
     step: StepLabel | None = field(default=None, kw_only=True)
+    levels: tuple[str, ...] | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_field(cls, data: Array, field: FieldDescriptor, dims: Dimensions) -> Variable:
         return cls(
             data, dims, dtype=field.dtype, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
-            space=field.space, trial_time=field.trial_time, step=field.step,
+            space=field.space, trial_time=field.trial_time, step=field.step, levels=field.levels,
         )
 
 
@@ -165,6 +166,7 @@ class Dataset:
                 space=variable.space,
                 trial_time=variable.trial_time,
                 step=variable.step,
+                levels=variable.levels,
                 inline_values=inline_values,
             )
 

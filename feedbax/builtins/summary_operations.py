@@ -174,9 +174,9 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             if is_listed_set_family_key(name) and None in known:
                 return _problem("by", _missing(field=coordinate, name=name))
             values = np.asarray(known, dtype={"float": np.float64, "int": None, "bool": np.bool_}.get(coordinate.dtype, object))
-            distinct, _ = _distinct_labels(values)
+            distinct, _ = _distinct_labels(values, coordinate.levels)
             known = tuple(distinct.tolist())
-        groups[name] = coordinate.model_copy(update={"dims": (name,), "inline_values": known})
+        groups[name] = grouped_field(coordinate, name, known)
     dims = (*((VARIABLE_DIM,) if several else ()), *remaining, *by)
     carry = _carried(source, remaining)
     named = {VARIABLE_DIM: _VARIABLE_COORDINATE.model_copy(update={"inline_values": names})} if several else {}
@@ -303,10 +303,32 @@ def _group_labels(
             labels = first.squeeze(axis)
             dims.pop(axis)
     flat = np.broadcast_to(_along(labels, tuple(dims), over), shape).reshape(-1)
-    return _distinct_labels(flat)
+    return _distinct_labels(flat, field.levels)
 
 
-def _distinct_labels(flat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def grouped_field(
+    coordinate: FieldDescriptor, name: str, members: tuple | None,
+) -> FieldDescriptor:
+    """The coordinate of the groups of ``coordinate``'s values: along ``name`` alone, listing ``members`` where known,
+    and stating those of its levels that are present."""
+    levels = coordinate.levels if members is None or coordinate.levels is None else tuple(
+        level for level in coordinate.levels if level in members
+    )
+    return coordinate.model_copy(update={"dims": (name,), "inline_values": members, "levels": levels})
+
+
+def _distinct_labels(flat: np.ndarray, levels: tuple[str, ...] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The distinct values of ``flat`` in order, and each one's position in them: in the order of ``levels`` where
+    stated, otherwise sorted."""
+    if levels is not None:
+        position = {level: index for index, level in enumerate(levels)}
+        unknown = {value for value in flat.tolist() if value is not None and value not in position}
+        if unknown:
+            raise ValueError(f"Values outside the levels: {sorted(map(str, unknown))}")
+        rank = np.fromiter((len(levels) if value is None else position[value] for value in flat.tolist()), dtype=np.intp, count=flat.size)
+        present, inverse = np.unique(rank, return_inverse=True)
+        names = [None if index == len(levels) else levels[index] for index in present.tolist()]
+        return np.asarray(names, dtype=object if None in names or flat.dtype.kind == "O" else None), inverse
     if flat.dtype.kind == "O":
         known = {(type(value), value): value for value in flat}
         distinct = sorted(known.values(), key=lambda value: (value is None, type(value).__name__, value))

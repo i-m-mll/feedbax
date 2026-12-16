@@ -22,7 +22,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
 from feedbax.contracts.refusal import Refused
-from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
 )
@@ -333,8 +333,7 @@ def _compute(
         if isinstance(ports, tuple):
             raise OperationParametersInvalid(ports)
         readers = {
-            name: OperationReads(port, parameters, operation.value.setting_paths)
-            for name, port in ports.items()
+            name: operation.value.reader(name, parameters) for name, port in ports.items()
             if isinstance(port, DatasetInputPort)
         }
         dataset_bindings = {name: bindings[name] for name in readers}

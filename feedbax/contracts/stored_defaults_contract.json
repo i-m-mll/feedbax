@@ -12,6 +12,13 @@
     "variables": null
   },
   "feedbax.builtins.bin_operation.BinRange": {},
+  "feedbax.builtins.compute_operation.ComputeParameters": {
+    "names": {},
+    "shape": []
+  },
+  "feedbax.builtins.compute_operation.NameSource": {
+    "input": null
+  },
   "feedbax.builtins.control.continuous._DerivativeConfig": {
     "dt": 0.01,
     "n_dims": 1,

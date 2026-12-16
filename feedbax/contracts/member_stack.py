@@ -21,7 +21,7 @@ from feedbax.contracts.step_numbers import STEP_LABELS
 MEMBER = "member"
 COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time", "step")
 """The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
-PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
+PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind", "levels")
 """The descriptor members a stack does not compare."""
 
 
