@@ -86,7 +86,7 @@ import {
   type MapPlacement,
   type MapPlacementInput,
 } from './pipelineMapPlacement';
-import { placePipelineMap } from './pipelineMapWorker';
+import { placePipelineMap } from '../canvas/layoutWorker';
 import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, stepName, type GroupPath, type MapGroup, type MapScene } from './mapGroups';
 import { CollapsedGroupCard, groupStep, MapGroupFrame } from './MapGroupCards';
 import { mapInputRowId, mapInputRows } from './mapInputRows';

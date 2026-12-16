@@ -14,6 +14,7 @@ import { studioAccessibleName, studioName } from '@/components/activity/studioVo
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { directRoute, roundedPath, route, type Heading } from '@/components/canvas/cardGeometry';
 import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
+import type { PlacementCard } from '@/components/canvas/graphPlacement';
 import { StudioCanvas, type CanvasViewport, type CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
 import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -421,8 +422,8 @@ type Props = {
   arrange: StudioCommand;
   /** The graph waits to be shown until its cards are measured and arranged. */
   arranging: boolean;
-  /** Each card's measured size, whenever one changes. */
-  onMeasure(sizes: ReadonlyMap<string, { width: number; height: number }>): void;
+  /** Each card's measured size and ports, and the view's width over its height to a quarter, whenever one changes. */
+  onMeasure(cards: ReadonlyMap<string, PlacementCard>, aspectRatio: number): void;
   /** Shows every port's type; without it a port shows its type while hovered or focused. */
   types: StudioCommand;
   typesShown: boolean;
@@ -538,15 +539,19 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
     });
   }, [drawnNodes, setNodes, getInternalNode]);
   useLayoutEffect(() => { setEdges(drawnEdges); }, [drawnEdges, setEdges]);
-  const sizes = useStore(({ nodeLookup }) => [...nodeLookup.values()].flatMap(({ id, measured }) =>
-    measured.width && measured.height ? [`${id}\t${measured.width}\t${measured.height}`] : []).join('\n'));
+  const sizes = useStore(({ nodeLookup, width, height }) => JSON.stringify([
+    width && height ? Math.round(width / height * 4) / 4 : 1,
+    [...nodeLookup.values()].flatMap(({ id, measured, internals }): PlacementCard[] => !measured.width || !measured.height ? [] : [{
+      id, width: measured.width, height: measured.height,
+      ports: [...internals.handleBounds?.source ?? [], ...internals.handleBounds?.target ?? []].flatMap((handle) => handle.id
+        ? [{ id: handle.id, side: handle.position === Position.Left ? 'left' : 'right', offset: handle.y + handle.height / 2 }] : []),
+    }]),
+  ]));
   const measured = useRef(onMeasure);
   measured.current = onMeasure;
   useLayoutEffect(() => {
-    measured.current(new Map(sizes ? sizes.split('\n').map((row) => {
-      const [id, width, height] = row.split('\t');
-      return [id, { width: Number(width), height: Number(height) }];
-    }) : []));
+    const [aspectRatio, cards] = JSON.parse(sizes) as [number, PlacementCard[]];
+    measured.current(new Map(cards.map((card) => [card.id, card])), aspectRatio);
   }, [sizes]);
   return <CanvasStrip viewport={viewportCommands} tools={<>
     <IconButton label={collapse.label} icon={<ChevronsDownUp />} {...commandAttributes(collapse, 'right')} pressed={collapsed}
