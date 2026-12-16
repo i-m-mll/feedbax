@@ -598,7 +598,7 @@ def _compute(
     _drawn_alike(datasets)
     gathered = {
         role: fields for role, dataset in datasets.items()
-        if (fields := operation.value.gathered(role, parameters, dataset.descriptor.coords))
+        if (fields := operation.value.gathered(role, parameters, dataset_port(dataset)))
     }
     outputs = _per_draw(gathered, datasets, lambda drawn: _operate(store, step, parameters, drawn, admission, wanted)) if gathered else (
         _operate(store, step, parameters, datasets, admission, wanted)
@@ -932,9 +932,11 @@ def _blocks(
     returns a `DatasetCall` claims through its call. A refused job's failure, by request, states the size of each
     output that alone exceeds what runs may use: cutting bounds the memory a job works in, not its outputs.
 
-    Every output has a port (`_ports`). Its size is the port's, where the port states every size it has, and is
-    otherwise predicted to be no larger than the inputs it is made from, times the draws per member of each counted
-    dimension its operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
+    Every output has a port (`_ports`), resolved forward from the job's edge, and its size is the port's. A resolver
+    states every size its inputs let it (`RegisteredOperation._resolved`), so only an operation with a declared output
+    and no resolver, whose output has a dimension its inputs lack, leaves one out. Its output is then estimated, not
+    bounded: as large as the inputs it is made from, times the draws per member of each counted dimension its
+    operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
     peak is the largest sum, over the order, of the values alive at a step: those made earlier and read later, the
     step's edge inputs, its outputs and the working arrays their ports state. Run in blocks, every output the job
     hands out is also held whole until the last block."""
@@ -959,7 +961,8 @@ def _blocks(
         key=lambda dim: (dim != REPLICATE_DIM, -next(iter(sizes[dim]))),
     )
     dimension = next((
-        dim for dim in candidates if all(_maps_along(step, *read[step.request.id], dim) for step in running)
+        dim for dim in candidates
+        if all(_maps_along(step, read[step.request.id][0], inputs.get(step.request.id, {}), dim) for step in running)
     ), None)
     members = next(iter(sizes[dimension])) if dimension is not None else 1
     edges: dict[RequestId, list[tuple[int, int]]] = {}
@@ -969,6 +972,7 @@ def _blocks(
         edges.setdefault(request, []).append(size)
     last = {value: index for index, step in enumerate(running) for value in made[step.request.id].values()}
     predicted: dict[_Value, tuple[int, int]] = {}
+    estimated: set[RequestId] = set()
     working: dict[RequestId, list[tuple[int, int]]] = defaultdict(list)
     for step in running:
         request = step.request.id
@@ -978,14 +982,16 @@ def _blocks(
         growth = math.prod(
             port.element_sizes[each.draws] / port.element_sizes[each.counted]
             for role, port in inputs.get(request, {}).items() for each in counted(port.coordinates).values()
-            if not _operation(step).value.maps_along(role, read[request][0], each.counted)
+            if each.counted in _operation(step).value.reads_across(role, read[request][0], port)
         )
-        bound = (
+        estimate = (
             math.ceil(growth * sum(fixed for fixed, _ in sources)), math.ceil(growth * sum(per for _, per in sources)),
         )
         for name in step.produces:
             stated = _port_size(outputs[request, name], dimension)
-            predicted[request, name] = stated if stated is not None else bound
+            if stated is None:
+                estimated.add(request)
+            predicted[request, name] = stated if stated is not None else estimate
             if outputs[request, name].working:
                 working[request].append(_working_size(outputs[request, name], dimension))
 
@@ -1015,7 +1021,7 @@ def _blocks(
     granted = admission.hold(need, peak(1) if dimension is not None else need)
     if isinstance(granted, memory.Refused):
         return {
-            step.request.id: _too_large(size, granted.budget) if (size := sum(
+            step.request.id: _too_large(size, granted.budget, step.request.id in estimated) if (size := sum(
                 each for (request, _), each in whole.items() if request == step.request.id
             )) > granted.budget else granted.error()
             for step in running if _answers(step)
@@ -1028,24 +1034,25 @@ def _blocks(
     return _Cut(dimension, tuple(range(start, min(start + size, members)) for start in range(0, members, size)))
 
 
-def _too_large(size: int, budget: int) -> dict[str, Any]:
-    """The failure of an operation whose outputs alone need more memory than runs may use."""
+def _too_large(size: int, budget: int, estimated: bool) -> dict[str, Any]:
+    """The failure of an operation whose outputs alone need more memory than runs may use, or are estimated to."""
+    needs = "is estimated to need" if estimated else "needs"
     return {"code": memory.REFUSED_CODE, "message": (
-        f"Its output needs {memory.size_text(size)} of memory; Memory for runs is {memory.size_text(budget)}. "
+        f"Its output {needs} {memory.size_text(size)} of memory; Memory for runs is {memory.size_text(budget)}. "
         "Place an Interval after it in the same job."
     )}
 
 
 def _maps_along(
-    step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader | None], dimension: str,
+    step: JobStep, parameters: BaseModel | None, ports: Mapping[str, DatasetPort], dimension: str,
 ) -> bool:
-    """Whether a step is a map along ``dimension`` of every input: an operation whose every input is a dataset, and
-    which reads across that dimension of none."""
+    """Whether a step is a map along ``dimension`` of every input: an operation whose every input is a dataset with
+    a port (`_ports`), and which reads across that dimension of none."""
     if not isinstance(step.request.spec, AnalysisRequestSpec) or parameters is None:
         return False
     operation = _operation(step)
-    return step.request.inputs.keys() == readers.keys() and all(
-        operation.value.maps_along(role, parameters, dimension) for role in readers
+    return step.request.inputs.keys() == ports.keys() and all(
+        dimension not in operation.value.reads_across(role, parameters, port) for role, port in ports.items()
     )
 
 

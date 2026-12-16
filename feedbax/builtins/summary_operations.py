@@ -194,6 +194,9 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             "count": _SUMMARY.variables["count"].model_copy(update={"dims": dims}),
         },
         "coordinates": carry["coordinates"] | named | groups,
+        "element_sizes": {
+            name: len(group.inline_values) for name, group in groups.items() if group.inline_values is not None
+        } | ({VARIABLE_DIM: len(names)} if several else {}),
     })
 
 

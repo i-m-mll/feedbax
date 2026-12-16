@@ -11,7 +11,8 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
 from feedbax.analysis.selector_settings import (
-    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
+    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, selected_coordinates,
+    stated_step_failures,
 )
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset_readers import OperationReads
@@ -232,21 +233,6 @@ class RegisteredOperation:
                 read.update(field.dims)
         return frozenset(read) & present
 
-    def maps_along(self, role: str, params: BaseModel, dimension: str) -> bool:
-        """Whether the operation is a map along ``dimension`` of the input bound to ``role`` under ``params``, whatever
-        fields that input holds: its declaration does not read across it, and no setting it reads across chooses it
-        or chooses a field, whose dimensions only the input would tell."""
-        expected = self.port(role, params)
-        if (across := expected.reads_across) is None:
-            return dimension == REPLICATE_DIM and not expected.uses_replicate_axis
-        if dimension in across.dimensions:
-            return False
-        data = params.model_dump(mode="json", by_alias=True)
-        return not any(
-            setting in across.settings and (chosen == dimension or not _names_dimensions(expected, setting))
-            for setting, chosen in selector_field_reads(expected, data, self.setting_paths)
-        )
-
     def fields_read(
         self, params: BaseModel, inputs: Mapping[str, DatasetPort], wanted: Mapping[str, Collection[str] | None],
     ) -> dict[str, frozenset[str] | None]:
@@ -364,26 +350,55 @@ class RegisteredOperation:
             return failures
         return self._resolved(name, inputs, params)
 
-    def gathered(
-        self, role: str, params: BaseModel, coordinates: Mapping[str, FieldDescriptor],
-    ) -> dict[str, Counts]:
-        """The counts coordinates among ``coordinates``, of the dataset input bound to ``role``, that the operation
-        reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
+    def gathered(self, role: str, params: BaseModel, port: DatasetPort) -> dict[str, Counts]:
+        """The counts coordinates of ``port``, the dataset input bound to ``role``, whose counted dimension the
+        operation reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
         and its outputs gain their draws in front."""
         across = self.port(role, params).reads_across
         if across is not None and across.accepts_counts:
             return {}
         return {
-            name: counts for name, counts in counted(coordinates).items()
-            if not self.maps_along(role, params, counts.counted)
+            name: counts for name, counts in counted(port.coordinates).items()
+            if counts.counted in self.reads_across(role, params, port)
         }
 
     def _resolved(
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        """Output ``name``'s port. Where every input states the size of each of its dimensions and lists the values
+        of each coordinate a setting names, as the port an operation reads at run does, an output with
+        a resolver states the size of each of its own and of its working arrays: from an input, from a setting, or from
+        those values. One that
+        does not is a defect of its resolver."""
+        resolved = self._drawn(name, inputs, params)
+        if (
+            not isinstance(resolved, tuple) and name in self.resolvers and self._sized(inputs, params)
+            and (unsized := sorted(
+                {*resolved.dimensions, *(dim for dims in resolved.working for dim in dims)} - resolved.element_sizes.keys()
+            ))
+        ):
+            raise TypeError(f"The resolver of {self.definition.key}'s {name} states no size for {unsized}.")
+        return resolved
+
+    def _sized(self, inputs: Mapping[str, DatasetPort], params: BaseModel) -> bool:
+        """Whether ``inputs`` give a resolver every size it could need."""
+        data = params.model_dump(mode="json", by_alias=True)
+        return all(
+            port.dimensions <= port.element_sizes.keys() and all(
+                field.inline_values is not None
+                for coordinate in selected_coordinates(self.port(role, params), data, self.setting_paths)
+                if (field := port.coordinates.get(coordinate)) is not None
+            )
+            for role, port in inputs.items()
+            if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
+        )
+
+    def _drawn(
+        self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         resolved = self._fitted(name, inputs, params)
         gathered = {
-            role: tuple(self.gathered(role, params, port.coordinates).values()) for role, port in inputs.items()
+            role: tuple(self.gathered(role, params, port).values()) for role, port in inputs.items()
             if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
         }
         if isinstance(resolved, tuple) or not any(gathered.values()):
@@ -447,7 +462,7 @@ class RegisteredOperation:
             "working": resolved.working,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,
-            ),
+            ) | resolved.element_sizes,
         })
         source = inputs.get(output.carries) if output.carries is not None else None
         return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted

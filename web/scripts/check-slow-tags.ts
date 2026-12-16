@@ -22,7 +22,7 @@ type Spec = { title: string; file: string; line: number; tags: string[] };
 type ListedSuite = { title: string; specs: Spec[]; suites?: ListedSuite[] };
 const listing = Bun.spawnSync(
   [process.execPath, '--no-env-file', '--bun', 'playwright', 'test', '--config', 'playwright.studio.config.ts', '--list', '--reporter=json'],
-  { cwd: web, env: { PATH: process.env.PATH!, FEEDBAX_BROWSER_TEST_RUNNER: '1', FEEDBAX_STUDIO_TIER: 'all' } },
+  { cwd: web, env: { PATH: process.env.PATH!, FEEDBAX_BROWSER_TEST_RUNNER: '1', FEEDBAX_STUDIO_TIER: 'all', FEEDBAX_STUDIO_E2E_WORKERS: '1' } },
 );
 if (listing.exitCode !== 0) throw new Error(`Listing the Studio browser tests failed:\n${listing.stderr.toString()}`);
 const { suites } = JSON.parse(listing.stdout.toString()) as { suites: ListedSuite[] };

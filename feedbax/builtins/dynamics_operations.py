@@ -111,6 +111,9 @@ def _pca_port(
             "hidden_unit": coordinate.model_copy(update={"dims": ("hidden_unit",), "label": coordinate.label or "Hidden unit"}),
         },
         "singleton_dimensions": tuple(dim for dim in source.singleton_dimensions if dim in axes),
+        "element_sizes": {dim: size for dim, size in source.element_sizes.items() if dim in axes} | (
+            {"hidden_unit": size} if (size := source.element_sizes.get(unit)) is not None else {}
+        ) | {"component": params.n_components},
     })
 
 

@@ -96,10 +96,11 @@ class _Renamed(StrictModel):
 
 
 def _renamed_port(inputs: Mapping[str, DatasetPort], params) -> DatasetPort:
-    field = inputs["dataset"].variables[params.variable]
+    source = inputs["dataset"]
+    field = source.variables[params.variable]
     return DatasetPort(schema_ids=("tests.renamed.v1",), variables={
         params.name: FieldDescriptor(dims=field.dims, dtype="float", label=params.name),
-    })
+    }, element_sizes={dim: size for dim, size in source.element_sizes.items() if dim in field.dims})
 
 
 def _renamed(

@@ -617,12 +617,59 @@ def test_an_admit_refusal_is_waited_out(tmp_path: Path, monkeypatch: pytest.Monk
     assert full_suite.lease_root() == tmp_path
 
     runs = iter([Result(full_suite.ADMIT_REFUSED), Result(0, collected=["tests/test_a.py::test_a"])])
-    monkeypatch.setattr("scripts.develop_run.lease_root", lambda: tmp_path)
     monkeypatch.setattr("scripts.develop_run.pytest_watch.run", lambda *args, **kwargs: next(runs))
     checkout = Checkout(None, tmp_path, None, tmp_path / "log", [], tmp_path / "costs.json")  # type: ignore[arg-type]
     checkout.prepared = ("head", Path(sys.executable))
     assert checkout.pytest("head", "in-process", ["tests"], None, leave_out=[]).finished
     assert [run.returncode for run in checkout.runs] == [0]
+
+
+def test_the_develop_run_holds_no_lease_while_its_suites_run_or_while_it_waits(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease the run held while it waited for a whole pass would be killed at its time limit, and one held while the
+    Studio browser runner ran would be booked at the runner's memory, which admit keeps after the runner ends. Each
+    suite is admitted by the process that runs it."""
+    holders: set[str] = set()
+    held: dict[str, list[bool]] = {"pytest": [], "studio": [], "wait": []}
+    run_command = subprocess.run
+
+    def admit(command, *args, **kwargs):
+        match command:
+            case ["admit", "acquire", "--pid", pid, *_]:
+                holders.add(pid)
+                return subprocess.CompletedProcess(command, 0, json.dumps({"root": str(tmp_path)}))
+            case ["admit", "release", "--pid", pid]:
+                holders.discard(pid)
+                return subprocess.CompletedProcess(command, 0)
+        return run_command(command, *args, **kwargs)
+
+    def pytest_run(*args, **kwargs):
+        held["pytest"].append(bool(holders))
+        return Result(0)
+
+    def studio(self, sha, tier, wanted):
+        held["studio"].append(bool(holders))
+        return Result(0)
+
+    monkeypatch.setattr(subprocess, "run", admit)
+    monkeypatch.setattr("scripts.develop_run.pytest_watch.run", pytest_run)
+    monkeypatch.setattr(Checkout, "studio", studio)
+    runner = Runner(repo, tmp_path, FakeLedger())
+    clock = [_committed(repo, merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")) + 300]
+
+    def wait(seconds: float) -> Wake:
+        held["wait"].append(bool(holders))
+        clock[0] += seconds
+        return Wake.TIMEOUT
+
+    records = follow(
+        runner.run(), ledger=runner.ledger, memo_dir=tmp_path / "memo", prepare=runner.prepare, now=lambda: clock[0],
+        wait=wait,
+    )
+    assert [record.pass_kind for record in records] == ["first", "whole"]
+    assert held == {"pytest": [False] * len(held["pytest"]), "studio": [False, False], "wait": [False]}
+    assert held["pytest"]
 
 
 def test_the_timed_group_waits_for_a_quiet_machine_and_runs_in_the_next_whole_pass_when_it_was_not(
