@@ -30,7 +30,7 @@ export const pythonEnvironment = {
 };
 
 /** The backend each Studio instance runs: Studio's own, or a stand-in for it. */
-export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions' | 'timed' | 'aborts';
+export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions' | 'timed' | 'aborts' | 'reads';
 
 /** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
 export function folderChoice(home: string) {
@@ -46,6 +46,7 @@ const backendModules: Record<StudioBackend, string> = {
   conditions: 'web.e2e.studio.fixtures.step_conditions_backend',
   timed: 'web.e2e.studio.fixtures.timed_backend',
   aborts: 'web.e2e.studio.fixtures.abort_probe_backend',
+  reads: 'web.e2e.studio.fixtures.read_order_backend',
 };
 
 /**

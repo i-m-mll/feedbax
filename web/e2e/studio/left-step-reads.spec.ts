@@ -1,23 +1,14 @@
 import type { Request, Route } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
-import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { isPlan } from './fixtures/heldRequest';
-import { tab } from './fixtures/page';
-
-const module = 'web.e2e.studio.fixtures.populated';
-const size = 40;
-/** Twenty steps of the generated project, whose last is an Evaluate, the kind of step with the most reads. */
-const steps = [1, 2, 3, 4, 5].flatMap((group) =>
-  ['train', 'velocity-analysis', 'report', 'evaluate'].map((kind) => `${kind}-${group}`));
+import { leftSteps, openLeftSteps, seedLeftSteps, selectStep } from './fixtures/leftSteps';
 
 // Catches a read made without its query's signal: the backend, which knows what a window shows by the reads it keeps
 // open, then works for steps the window has left before the one it shows.
 test('a window that moves through steps keeps open only the reads of the step it shows', { tag: '@slow' }, async ({ page, studio }) => {
   // The first run after a change to Feedbax's source computes the project's saved results.
   test.setTimeout(300_000);
-  const name = 'left-step-reads';
-  const project: string = JSON.parse(await runProjectFixture(module, 'seed', studio.home, name, `${size}`));
-  await runProjectFixture(module, 'results', studio.home, name, `${size}`);
+  const project = await seedLeftSteps(studio, 'left-step-reads');
   const projectPath = `/api/projects/${encodeURIComponent(project)}`;
   const ofStep = (path: string) => path.startsWith(`${projectPath}/`) && !isPlan(projectPath)(path);
   const path = (request: Request) => new URL(request.url()).pathname;
@@ -35,10 +26,7 @@ test('a window that moves through steps keeps open only the reads of the step it
   page.on('requestfinished', ended);
   page.on('requestfailed', ended);
 
-  await page.goto(`/?project=${encodeURIComponent(project)}`);
-  await tab(page, 'runs').click();
-  await expect(page.locator('[data-map-card]')).toHaveCount(size);
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+  await openLeftSteps(page, project);
   await expect.poll(() => open.size).toBe(0);
 
   // From here the Service answers no read of a step, as when it is busy with others.
@@ -48,11 +36,9 @@ test('a window that moves through steps keeps open only the reads of the step it
     if (holding) held.push(route);
     else await route.fallback();
   });
-  for (const step of steps) {
+  for (const step of leftSteps) {
     shown = step;
-    // A card outside the map's view is selected without moving the map to it.
-    await mapStep(page, step).dispatchEvent('click');
-    await expect(mapStep(page, step)).toHaveAttribute('aria-current', 'step');
+    await selectStep(page, step);
     await expect.poll(() => asked.get(step)?.size ?? 0, { message: `${step} is read` }).toBeGreaterThan(0);
   }
   await expect.poll(() => [...new Set(open.values())]).toEqual([shown]);
