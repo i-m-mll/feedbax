@@ -8,11 +8,12 @@ declare global { interface Window { openedSteps: { step: string; asked: Asked[];
 
 /**
  * Names each request the page makes while `openedSteps.step` is set, and follows it to its answer or its end. With
- * `readOnly`, from the page's start, the page writes nothing and starts no run: every request but a read is answered
- * with nothing and listed in `refused`, and its checks of the statuses ask for no automatic run.
+ * `readPaths`, from the page's start, the page writes nothing and starts no run: every request but a GET and a POST to
+ * one of those paths is answered with nothing and listed in `refused`, and its checks of the statuses ask for no
+ * automatic run.
  */
-export function followRequests(readOnly: boolean) {
-  const reads = /^\/api\/(execution\/task-trials\/sample|jobs\/warm|projects\/[^/]+\/(authoring\/.+|scene\/geometry|model\/(connections|projection|attachment-defaults|fields|evaluate-model)|files\/read|members\/name|run-details|result-keeping\/(held|planned-outputs|outputs)|figures\/mean|evaluate-(replay|objective)))$/;
+export function followRequests(readPaths: readonly string[] | null) {
+  const reads = readPaths && new RegExp(`^(${readPaths.map((path) => path.replace(/\{[^}]+\}/g, '[^/]+')).join('|')})$`);
   const state = window.openedSteps = { step: '', asked: [] as Asked[], refused: [] as string[] };
   performance.setResourceTimingBufferSize(1_000_000);
   const send = window.fetch;
@@ -20,8 +21,8 @@ export function followRequests(readOnly: boolean) {
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (readOnly && url.pathname.startsWith('/api/')) {
-      if (method !== 'GET' && !reads.test(url.pathname)) {
+    if (reads && url.pathname.startsWith('/api/')) {
+      if (method !== 'GET' && !(method === 'POST' && reads.test(url.pathname))) {
         state.refused.push(`${method} ${url.pathname}`);
         return new Response(null, { status: 204 });
       }

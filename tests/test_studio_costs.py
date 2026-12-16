@@ -728,6 +728,114 @@ def test_a_request_being_answered_holds_the_background_compile_and_its_end_resum
     assert _requests.count == 0
 
 
+@pytest.mark.parametrize("gone", (0, 5, 50))
+def test_a_read_whose_client_goes_while_it_is_queued_starts_no_handler_and_a_write_always_runs(gone):
+    """Caught: the reads of pages a window has left run before those of the page it shows; a read that still has its
+    client is dropped; or a write is held behind the reads, or dropped."""
+    import asyncio
+    from threading import Event
+
+    from fastapi import APIRouter, FastAPI
+
+    from feedbax.keeping import READS_AT_ONCE
+    from feedbax.web.boundary import CLIENT_GONE
+    from feedbax.web.reads import StudioRoute, read
+    from tests.support.asgi_client import Asked, until
+
+    app, router, release = FastAPI(), APIRouter(route_class=StudioRoute), Event()
+    started: list[str] = []
+    written: list[str] = []
+
+    @router.get("/read/{name}")
+    @read
+    def reading(name: str) -> None:
+        started.append(name)
+        assert release.wait(HANG_SECONDS)
+
+    @router.post("/write")
+    def write() -> None:
+        written.append("started")
+        assert release.wait(HANG_SECONDS)
+        written.append("done")
+
+    app.include_router(router)
+
+    async def ask() -> None:
+        running = [Asked(app, f"/read/running-{number}") for number in range(READS_AT_ONCE)]
+        await until(lambda: len(started) == READS_AT_ONCE)
+        left = [Asked(app, f"/read/left-{number}") for number in range(gone)]
+        shown = [Asked(app, f"/read/shown-{number}") for number in range(2)]
+        writing = Asked(app, "/write", "POST")
+        await until(lambda: written)
+        for each in (*left, writing):
+            each.leave()
+        assert [await each.ended() for each in left] == [CLIENT_GONE] * gone
+        release.set()
+        assert [await each.ended() for each in (*running, *shown, writing)] == [200] * (READS_AT_ONCE + 3)
+
+    try:
+        asyncio.run(ask())
+    finally:
+        release.set()
+    assert sorted(started) == sorted([*(f"running-{number}" for number in range(READS_AT_ONCE)), "shown-0", "shown-1"])
+    assert written == ["started", "done"]
+
+
+def test_a_batch_of_statuses_starts_once_no_read_computes(tmp_path, monkeypatch):
+    """Caught: the statuses of a whole project are read beside the reads of the page a window shows."""
+    from threading import Event
+
+    from feedbax.keeping import Read
+    from feedbax.web.services import project_plan
+
+    order: list[str] = []
+    held, checked = Event(), Event()
+    wait = project_plan.wait_for_reads
+    monkeypatch.setattr(project_plan, "wait_for_reads", lambda ended: held.set() or wait(ended))
+    check_steps = project_plan.ProjectPlanService._check_steps
+
+    def checking(*args, **kwargs):
+        order.append("statuses")
+        try:
+            check_steps(*args, **kwargs)
+        finally:
+            checked.set()
+
+    monkeypatch.setattr(project_plan.ProjectPlanService, "_check_steps", checking)
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        computing = Read(lambda: None)
+        computing.ask()
+        try:
+            assert client.get(f"{URL}/train-runs", params={"revision": revision}).status_code == 200
+            assert held.wait(HANG_SECONDS)
+            order.append("read")
+        finally:
+            computing.end()
+        assert checked.wait(HANG_SECONDS)
+    assert order[:2] == ["read", "statuses"]
+
+
+def test_the_read_after_an_update_gives_way_before_each_result(tmp_path, monkeypatch, inline_host):
+    """Caught: the read after an update reads every result of a step while a window waits."""
+    from feedbax.desktop.read_again import read_again
+    from feedbax.planner import compile_session
+    from tests.support.commands import backend
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    trained_pairs(tmp_path, inline_host, pairs=2, history=False)
+    gave_way: list[None] = []
+    quiet = compile_session.wait_for_quiet
+    monkeypatch.setattr(compile_session, "wait_for_quiet", lambda ended: gave_way.append(None) or quiet(ended))
+    with backend(tmp_path, host=inline_host) as state:
+        state.project_plan.read(PAIRS, revision=None)
+        assert not gave_way, "a read that something asked for waits for nothing"
+        read_again(state, PAIRS)
+        results = len(inline_host.jobs())
+    assert results and len(gave_way) >= results
+
+
 def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_compiles_the_variants(tmp_path, monkeypatch):
     """Caught: an edit that chooses between a document and a document based on it reads its users from a plan that
     lacks some of the variant's steps, or a Model field read waits for steps other than its own."""

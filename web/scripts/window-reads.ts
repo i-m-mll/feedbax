@@ -6,6 +6,7 @@
 import { chromium, type Page } from '@playwright/test';
 import { createInterface } from 'node:readline';
 import { followRequests, openStep } from '../e2e/studio/fixtures/openedSteps';
+import { readPaths } from '../src/generated/studioContracts';
 
 const QUIET_SECONDS = 5;
 const LIMIT_SECONDS = 900;
@@ -80,7 +81,7 @@ try {
   process.stdout.write('ready\n');
   const line = await new Promise<string>((resolve) => createInterface({ input: process.stdin }).once('line', resolve));
   const { origin, ticket, pace } = JSON.parse(line) as { origin: string; ticket: string; pace: number };
-  await page.addInitScript(followRequests, true);
+  await page.addInitScript(followRequests, readPaths);
   await page.addInitScript(() => { window.openedSteps.step = 'first open'; });
   const opened = now();
   await page.goto(`${origin}/_desktop/connect#${ticket}`);
