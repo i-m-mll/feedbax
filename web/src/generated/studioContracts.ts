@@ -16861,7 +16861,7 @@ export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(
 export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
   z.object({
     "kind": z.literal("declare"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "binding": z.union([StepReferenceSchema, DocumentInputReferenceSchema]),
   }).strict()
@@ -16885,7 +16885,7 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
 export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(() =>
   z.object({
     "kind": z.literal("group"),
-    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
+    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$"))).min(1),
     "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
@@ -16893,7 +16893,7 @@ export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(()
 export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
@@ -16916,7 +16916,7 @@ export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset> = z.lazy(()
 export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument> = z.lazy(() =>
   z.object({
     "kind": z.literal("save_as_document"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
@@ -16955,7 +16955,7 @@ export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues>
 export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup> = z.lazy(() =>
   z.object({
     "kind": z.literal("ungroup"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
@@ -16978,7 +16978,7 @@ export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequ
 export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "source": z.union([StepInputSchema, OperationDatasetSchema]),
   }).strict()

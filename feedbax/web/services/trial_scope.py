@@ -44,6 +44,8 @@ from feedbax.project_members import generated_name, numbered_document_label
 from feedbax.project_folder import _free_member_name, document_file
 from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.web.services.analysis_scopes import placed_edits
 from feedbax.web.services.axis_values import axis_values, values_rule
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import preview_authored_files
@@ -456,6 +458,8 @@ def _document_stores(
             return
         keyed = partial(stored_keyed_collection, document.schema_id)
         document_edits = edits if adapt is None else adapt(old(name))
+        if document.schema_id == ANALYSIS_SCHEMA:
+            document_edits = placed_edits(project, old(name), document_edits, regions)
         content = _edited(old(name), document_edits, member_name(documents, name), keyed)
         delta = changes(name, old(name), content)
         order = fork_ordered and any(isinstance(edit, OrderDocumentMembers) for edit in delta.values())

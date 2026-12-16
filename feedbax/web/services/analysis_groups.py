@@ -5,20 +5,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
-from pydantic import TypeAdapter
-
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, COMPOSITE_SEPARATOR
 from feedbax.contracts.project import (
-    Differences, DocumentEdit, Payload, Project, RemoveProjectValue, RootDocument, SetProjectValue, base_chain,
+    DocumentEdit, Payload, Project, RemoveProjectValue, RootDocument, SetProjectValue, base_chain,
     member_name,
 )
 from feedbax.contracts.project_inputs import DocumentReference
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.result_address import payload_elements, project_holders
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.base import diagnostic_detail
@@ -36,9 +33,9 @@ from feedbax.project_members import (
     _mapped_sweep, _renamed_patch_targets,
 )
 from feedbax.studio.selection import StoredEdit
+from feedbax.web.services.analysis_scopes import composed_view, interior, scope_pointer, scoped, split_element
 from feedbax.web.services.trial_scope import DocumentUsers, content_edits, document_write
 
-_DIFFERENCES = TypeAdapter(Differences)
 
 
 @dataclass(frozen=True)
@@ -69,20 +66,6 @@ def _payload(project: Project, name: str, regions: StoredRegionResolver) -> Payl
     return composed.payload
 
 
-def _interior(project: Project, element: dict, regions: StoredRegionResolver) -> Payload:
-    """A composite's content as it is placed: its base with its differences applied, without the base's views."""
-    base = element["base"]
-    if "inline" in base:
-        content = base["inline"]
-    else:
-        content = {key: value for key, value in _payload(project, base["document"], regions).items() if key != "views"}
-    if differences := element.get("differences"):
-        content = apply_document_differences(
-            ANALYSIS_SCHEMA, content, _DIFFERENCES.validate_python(differences), registries=regions,
-        )
-    return content
-
-
 def _unrelated_keys(project: Project, document: str, regions: StoredRegionResolver) -> Callable[[str], bool]:
     """Whether an Analysis document that a step runs, outside ``document``'s family, holds a key at its top level: the
     keys a new top-level element may not take (`shared_element_keys`)."""
@@ -104,15 +87,37 @@ def _unrelated_keys(project: Project, document: str, regions: StoredRegionResolv
     return lambda key: key in keys()
 
 
+def _scope(project: Project, payload: Payload, composites: tuple[str, ...], regions: StoredRegionResolver) -> Payload:
+    """The interior of ``composites``: as stored while every composite on the way is inline, else as composed."""
+    scope = payload
+    for key in composites:
+        element = scope.get("operations", {}).get(key) if isinstance(scope, dict) else None
+        if not isinstance(element, dict) or not isinstance(base := element.get("base"), dict):
+            raise ValueError(f"{key!r} is not a composite.")
+        if "inline" not in base:
+            return interior(composed_view(project, payload, regions), composites)
+        scope = base["inline"]
+    return scope
+
+
 def regroup_edit(
     project: Project, document: str, change: StudioAnalyzeRegroup, chosen: frozenset[str], regions: StoredRegionResolver,
 ) -> RegroupEdit:
-    """The edits of ``change`` to ``document``, which the ``chosen`` steps read, and to the steps it reaches."""
+    """The edits of ``change`` to ``document``, which the ``chosen`` steps read, and to the steps it reaches. Inside a
+    composite the edits are of its interior, stored by the document rule (`placed_edits`), and a new key need only
+    differ from its siblings'."""
     payload = _payload(project, document, regions)
-    operations = payload.get("operations", {})
+    paths = [*change.elements] if isinstance(change, StudioAnalyzeGroup) else [change.element]
+    scopes = {split_element(path)[0] for path in paths}
+    if len(scopes) != 1:
+        raise ValueError("Choose operations held by one composite, or by the card.")
+    (composites,) = scopes
+    keys = [split_element(path)[1] for path in paths]
+    scope = _scope(project, payload, composites, regions)
+    operations = scope.get("operations", {})
     if isinstance(change, StudioAnalyzeSaveAsDocument):
-        return _save_as_document(project, payload, change)
-    taken = _unrelated_keys(project, document, regions)
+        return _save_as_document(project, scope, composites, keys[0], change.label)
+    taken = _unrelated_keys(project, document, regions) if not composites else lambda _: False
     holders = project_holders(project, regions=regions)
     references = [
         (name, role, index, value)
@@ -121,24 +126,33 @@ def regroup_edit(
         for index, value in (enumerate(binding) if isinstance(binding, list) else [(None, binding)])
         if isinstance(value, dict) and value.get("step") in chosen and "element" in value and not value.get("unresolved")
         and holders.card_of(value["step"], value["element"]) == value["step"]
-    ]
+    ] if not composites else []
     if isinstance(change, StudioAnalyzeGroup):
-        held = payload_elements(payload)
+        held = payload_elements(scope)
         free = lambda key: key in held or taken(key)  # noqa: E731
         key = (
             allocate_member_name(change.label, set(), free, "composite").id if change.label is not None
             else generated_name("composite", free)
         )
         read = {(value["element"], value["product"]) for *_, value in references if "product" in value}
-        regrouped = group_elements(payload, set(change.elements), key, change.label, read)
+        regrouped = group_elements(scope, set(keys), key, change.label, read)
     else:
-        key = change.element
-        element = operations.get(change.element)
+        key = keys[0]
+        element = operations.get(key)
         if not isinstance(element, dict) or "base" not in element:
             raise ValueError("Choose a composite to ungroup.")
-        regrouped = ungroup_element(payload, change.element, _interior(project, element, regions), taken)
+        inside = interior(composed_view(project, scope, regions), (key,))
+        regrouped = ungroup_element(scope, key, inside, taken)
+        key = COMPOSITE_SEPARATOR.join((*composites, key))
+    if composites:
+        prefix = ".".join(scope_pointer(composites)) + "."
+        within = regrouped.paths
+        regrouped = replace(regrouped, paths=lambda path: (
+            prefix + within(path.removeprefix(prefix)) if path.startswith(prefix) else path
+        ))
+        key = key if COMPOSITE_SEPARATOR in key else COMPOSITE_SEPARATOR.join((*composites, key))
     return RegroupEdit(
-        content_edits(payload, regrouped.payload, schema_id=ANALYSIS_SCHEMA),
+        scoped(composites, content_edits(scope, regrouped.payload, schema_id=ANALYSIS_SCHEMA)),
         _step_patches(project, document, chosen, regrouped, references), key,
     )
 
@@ -195,20 +209,22 @@ def _step_patches(
     ]
 
 
-def _save_as_document(project: Project, payload: Payload, change: StudioAnalyzeSaveAsDocument) -> RegroupEdit:
-    element = payload.get("operations", {}).get(change.element)
+def _save_as_document(
+    project: Project, scope: Payload, composites: tuple[str, ...], key: str, label: str | None,
+) -> RegroupEdit:
+    element = scope.get("operations", {}).get(key)
     if not isinstance(element, dict) or "inline" not in element.get("base", {}):
         raise ValueError("Choose a composite written in this Analysis.")
-    named = new_document_name(project.documents, ANALYSIS_SCHEMA, change.label or element.get("label"))
+    named = new_document_name(project.documents, ANALYSIS_SCHEMA, label or element.get("label"))
     created = CreateNamedDocument(kind="document", id=named.id, document=RootDocument(
         schema=ANALYSIS_SCHEMA, label=named.label, payload=element["base"]["inline"],
     ))
     edits: list[DocumentEdit] = [SetProjectValue(
-        op="replace", path=pointer(("operations", change.element, "base")), value={"document": named.id},
+        op="replace", path=pointer(("operations", key, "base")), value={"document": named.id},
     )]
     if element.get("label") == named.label:
-        edits.append(RemoveProjectValue(op="remove", path=pointer(("operations", change.element, "label"))))
-    return RegroupEdit(edits, [], change.element, (created,))
+        edits.append(RemoveProjectValue(op="remove", path=pointer(("operations", key, "label"))))
+    return RegroupEdit(scoped(composites, edits), [], COMPOSITE_SEPARATOR.join((*composites, key)), (created,))
 
 
 def stored_regroup(
