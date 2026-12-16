@@ -38,7 +38,7 @@ def _measures(seed: int = 0) -> Dataset:
 
 
 def _port(data: Dataset) -> DatasetPort:
-    return dataset_port(data, selected=data.descriptor.variables)
+    return dataset_port(data, selected=data.descriptor.variables, selected_coordinates=data.descriptor.coords)
 
 
 def _run(tmp_path, key: str, params, data: Dataset) -> tuple[Dataset, DatasetPort]:
@@ -128,7 +128,10 @@ def test_difference_of_every_float_variable_keeps_each_variable_under_its_name(t
         "setpoint": Variable(rng.normal(size=(_TIME,)), ("time",)),
     }
     data = Dataset.from_arrays(
-        fields, coords={"arm": Variable(np.array(["x", "y", "base", "z", "w", "v", "u"]), ("trial",))},
+        fields, coords={
+            "arm": Variable(np.array(["x", "y", "base", "z", "w", "v", "u"]), ("trial",)),
+            "tag": Variable(np.arange(_TRIALS), ("trial",)),
+        },
         schema_id="tests.measures",
     )
     params = DifferenceParameters(baseline={"coordinate": "arm", "value": "base"})

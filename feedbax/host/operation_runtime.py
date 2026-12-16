@@ -194,6 +194,8 @@ def run_operation(
                     if port.schema_ids == "any" or setting in operation.value.variable_refusals
                 ])
                 coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
+                if output.fields == "resolved" and output.carries == name:
+                    coordinates = tuple(value.descriptor.coords)
                 ports[name] = dataset_port(value, selected=selected, selected_coordinates=coordinates)
         fitted = operation.value.resolve_output(ports, parameters, output_role)
         if isinstance(fitted, tuple):

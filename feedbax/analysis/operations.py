@@ -75,8 +75,6 @@ class DatasetOutput:
     resolve: OutputResolver | None = field(default=None, kw_only=True)
     resolved_dtypes: frozenset[str] = field(default=frozenset(), kw_only=True)
     """Declared output fields whose dtype the resolver reads from a selected input field."""
-    resolved_variables: bool = field(default=False, kw_only=True)
-    """Whether the resolver names the output's variables, under the declared schema, in place of the declared ones."""
     carries: str | None = None
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
@@ -177,8 +175,6 @@ class RegisteredOperation:
     """Whether the operation returns a `DatasetCall` in place of its Dataset."""
     input_roles: Mapping[str, InputRoles] = field(default_factory=dict)
     reads: SettingReads | None = None
-    resolved_variables: frozenset[str] = frozenset()
-    """The outputs whose resolver names their variables."""
 
     def input_ports(self, params: BaseModel) -> dict[str, OperationInputPort] | tuple[ValidationFailure, ...]:
         """The operation's inputs by role under ``params``: each family input is one role per name its settings give,
@@ -358,9 +354,7 @@ class RegisteredOperation:
             ):
                 raise TypeError(f"resolved output fields must declare their dtypes: {untyped}")
         else:
-            if resolved.schema_ids != output.schema_ids or (
-                name not in self.resolved_variables and resolved.variables.keys() != output.variables.keys()
-            ):
+            if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
                 raise TypeError("resolved output must keep the operation's declared schema and variable names")
             fields = resolved.variables | resolved.coordinates
             for field_name, declared in (output.variables | output.coordinates).items():
@@ -602,7 +596,6 @@ class OperationRegistry:
                 declaration.signal_predicates, declaration.variable_refusals,
                 declaration.choice_predicates, named_settings, setting_paths, declaration.driven_inputs,
                 returns_call=value_type is DatasetCall, input_roles=declaration.input_roles, reads=declaration.reads,
-                resolved_variables=frozenset(output.name for output in outputs if output.resolved_variables),
             ),
             renamed_from=declaration.renamed_from,
         )

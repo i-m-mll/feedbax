@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from feedbax.analysis.operation_inputs import (
     OperationParametersInvalid, candidate_variables, dataset_port, selected_variable_failures,
 )
-from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
+from feedbax.analysis.operations import DatasetOutput, OutputResolver, Resolved, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
@@ -446,7 +446,7 @@ def difference(
     dataset: Annotated[Dataset, _DIFFERENCE_INPUT],
     params: DifferenceParameters,
 ) -> Annotated[Dataset, DatasetOutput(
-    "difference", _DIFFERENCE, label="Difference", carries="dataset", resolve=_difference_port, resolved_variables=True,
+    "difference", Resolved(_DIFFERENCE.schema_ids[0]), label="Difference", carries="dataset", resolve=_difference_port,
 )]:
     """Subtract the matching baseline from each member of each float variable, or of the one named, pairing other
     dimensions with themselves."""
