@@ -106,7 +106,7 @@ def completed_train(paths, host, project, attempt, successor):
 
 
 def completed_receipt(paths, host, project, attempt, successor):
-    return completed_train(paths, host, project, attempt, successor)["outcome"]["receipt"]
+    return completed_train(paths, host, project, attempt, successor)["outcome"]["completion"]["receipt"]
 
 
 def result(paths, host, project, attempt, successor, revision, evaluation, trial):
@@ -123,8 +123,8 @@ def result(paths, host, project, attempt, successor, revision, evaluation, trial
     jobs = JobService(host, new_application_registry_bundle())
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluation)
     rollout = read_job(host, project, evaluation)
-    train_ref = ContentObjectRef.model_validate(train["outcome"]["store_success"])
-    rollout_ref = ContentObjectRef.model_validate(rollout["outcome"]["store_success"])
+    train_ref = ContentObjectRef.model_validate(train["answer"]["receipt"])
+    rollout_ref = ContentObjectRef.model_validate(rollout["answer"]["receipt"])
     view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
     receipt = view.read_receipt(rollout_ref)
     assert receipt.attempt == evaluation

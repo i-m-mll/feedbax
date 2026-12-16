@@ -400,9 +400,9 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     expect(retained.members).toEqual(sources.map(({ result, request_id }, index) => ({
       key: memberKeys[index], job_id: result!.job_id, request_id,
       evaluation_manifest_sha256: result!.receipt.manifest_sha256,
-      store_success_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      receipt_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     })));
-    expect(new Set(retained.members.map(({ store_success_sha256 }: { store_success_sha256: string }) => store_success_sha256)).size).toBe(2);
+    expect(new Set(retained.members.map(({ receipt_sha256 }: { receipt_sha256: string }) => receipt_sha256)).size).toBe(2);
     // Each request carries the trial rule as authored; the trials both conditions recorded are compared above.
     const condition = { seed: 0, trial_policy: 'paired', trial_set: { kind: 'every_condition' } };
     expect(retained.condition_inputs).toEqual([

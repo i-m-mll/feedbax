@@ -192,9 +192,9 @@ def last_train_loss(job):
 
 
 def train_success(job, store):
-    ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+    ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
     receipt = SuccessView(store).read_owned_success(ref).receipt
-    assert (receipt.attempt, receipt.request.id) == (job["id"], job["request"])
+    assert (receipt.attempt, receipt.request.id) == (job["attempt"], job["request"])
     return ref, receipt
 
 
