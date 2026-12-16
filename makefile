@@ -2,7 +2,7 @@
 
 BASE ?= $(shell git merge-base HEAD develop)
 
-test:
+test: lint-fatal
 	$(if $(FAILED),scripts/full_suite.sh --failed,$(if $(T),scripts/full_suite.sh --affected-tests $(T),uv run --no-sync python scripts/affected_gate.py --base $(BASE)))
 
 test-all:
@@ -17,7 +17,7 @@ lint:
 	uv run ruff check feedbax tests scripts
 
 lint-fatal:
-	uv run ruff check feedbax tests scripts --select E9,F63,F7,F82,B023 --ignore F722,F821
+	uv run --no-sync ruff check feedbax tests scripts --select E9,F63,F7,F82,B023 --ignore F722,F821
 
 typecheck:
 	scripts/pyright.sh
