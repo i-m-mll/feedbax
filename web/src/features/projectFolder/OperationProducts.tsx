@@ -8,7 +8,7 @@ import { Section } from '@/components/ui/Section';
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from '@/components/ui/Table';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import {
-  parseContract, type DatasetDescriptor, type FieldDescriptor, type JsonValue, type StudioSavedLightHistory, type StudioSavedLightResult,
+  parseContract, StudioRemovedNameSchema, type DatasetDescriptor, type FieldDescriptor, type JsonValue, type StudioSavedLightHistory, type StudioSavedLightResult,
 } from '@/generated/studioContracts';
 import { LightResultChoice } from './SavedLightProducts';
 import { StudioName } from '@/help/StudioName';
@@ -39,6 +39,11 @@ function fieldName(name: string, field: FieldDescriptor) {
 }
 
 function shownValue(value: JsonValue) {
+  const removed = StudioRemovedNameSchema.safeParse(value);
+  if (removed.success) {
+    const { removed: kind, number } = removed.data;
+    return studioAccessibleName(kind === 'step' ? 'removedStep' : 'removedOperation', number > 1 ? number : undefined);
+  }
   return typeof value === 'number' ? shownNumber.format(value) : typeof value === 'string' ? value : JSON.stringify(value);
 }
 

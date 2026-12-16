@@ -280,6 +280,15 @@ class StudioAnalyzeAuthoring(StrictModel):
 MAX_OPERATION_DATASET_PAGE = 256
 
 
+class StudioRemovedName(StrictModel):
+    """A step label's value in a result whose step or operation the project no longer holds, in place of its name. The
+    page gives it a word of its own."""
+
+    removed: Literal["step", "operation"]
+    number: int = Field(ge=1)
+    """Which of the result's removed steps or operations it is, in the order its labels state them."""
+
+
 class StudioOperationDatasetPage(StrictModel):
     """A bounded page of one field, flattened in the descriptor's dimension order."""
 

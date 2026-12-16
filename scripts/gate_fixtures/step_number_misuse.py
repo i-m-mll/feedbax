@@ -16,7 +16,11 @@ def copy_table(first: StepNames[str]) -> object:
 
 
 def join_tables(first: StepNames[str], second: StepNames[str], identities: dict[StepIdentity, StepNumber]) -> object:
-    return StepNames(first, identities)  # misuse
+    return StepNames.planned(first, identities)  # misuse
+
+
+def join_stored_tables(first: StepNames[str]) -> object:
+    return StepNames.stored(first)  # misuse
 
 
 def number_from_identity(identity: StepIdentity) -> StepNumber:

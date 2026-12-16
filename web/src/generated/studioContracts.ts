@@ -6127,6 +6127,11 @@ export type StudioRemoveKeptRequest = {
   "plan"?: Sha256 | null;
 };
 
+export type StudioRemovedName = {
+  "removed": "step" | "operation";
+  "number": number;
+};
+
 export type StudioRemovedRuns = {
   "revision": string;
   "runs": Array<StudioSavedTrainKey>;
@@ -18558,6 +18563,13 @@ export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> =
   }).strict()
 );
 
+export const StudioRemovedNameSchema: z.ZodType<StudioRemovedName> = z.lazy(() =>
+  z.object({
+    "removed": z.union([z.literal("step"), z.literal("operation")]),
+    "number": z.number().int().safe().min(1),
+  }).strict()
+);
+
 export const StudioRemovedRunsSchema: z.ZodType<StudioRemovedRuns> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
@@ -22282,6 +22294,7 @@ export interface ContractTypeMap {
   StudioRemovalRestored: StudioRemovalRestored;
   StudioRemoveClassMember: StudioRemoveClassMember;
   StudioRemoveKeptRequest: StudioRemoveKeptRequest;
+  StudioRemovedName: StudioRemovedName;
   StudioRemovedRuns: StudioRemovedRuns;
   StudioRemovedRunsRequest: StudioRemovedRunsRequest;
   StudioReplayFile: StudioReplayFile;
@@ -23585,6 +23598,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRemovalRestored: StudioRemovalRestoredSchema,
   StudioRemoveClassMember: StudioRemoveClassMemberSchema,
   StudioRemoveKeptRequest: StudioRemoveKeptRequestSchema,
+  StudioRemovedName: StudioRemovedNameSchema,
   StudioRemovedRuns: StudioRemovedRunsSchema,
   StudioRemovedRunsRequest: StudioRemovedRunsRequestSchema,
   StudioReplayFile: StudioReplayFileSchema,
