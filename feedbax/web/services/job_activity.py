@@ -24,6 +24,7 @@ from feedbax.jobs import (
     ActivityRead,
     InvalidJobRecord,
     JobService,
+    SEEN_ALL,
 )
 from feedbax.phases import waiting
 
@@ -238,7 +239,15 @@ class JobActivity:
         with self._changed:
             # Rows are kept in the order of their latest change, so Activity can order projects by recency.
             for entry in page.entries:
-                if entry.event["kind"] == "seen":
+                if entry.event["kind"] == SEEN_ALL:
+                    project = entry.event["data"].get("project")
+                    for job, row in self._rows.items():
+                        if (
+                            isinstance(row, StudioActivityJob) and row.ended_at_ms is not None and not row.seen
+                            and project in (None, row.project_id)
+                        ):
+                            self._rows[job] = row.model_copy(update={"seen": True})
+                elif entry.event["kind"] == "seen":
                     if entry.activity is not None and entry.activity.job_id in self._rows:
                         self._rows[entry.activity.job_id] = entry.activity
                 elif entry.activity is not None:

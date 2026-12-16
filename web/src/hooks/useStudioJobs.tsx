@@ -134,10 +134,17 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       if (!advances(frame)) return;
       const { activity, unreadable } = event;
       if (event.kind === 'frame') void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
+      if (event.kind === 'seen_all') {
+        // Dismiss All Runs: every run of its project, or of every project, that ended before it is seen.
+        if (ownsSnapshot) seenBefore(typeof event.data.project === 'string' ? event.data.project : null);
+        return;
+      }
       if (event.kind === 'seen') {
         // Dismissing a run changes the row of a run the window lists, and lists no other.
         if (activity && ownsSnapshot) setSeen([event.job_id]);
-      } else if ((activity || unreadable) && ownsSnapshot && !event.venue) {
+        return;
+      }
+      if ((activity || unreadable) && ownsSnapshot && !event.venue) {
         cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
           if (!snapshot) return snapshot;
           const others = snapshot.jobs.filter((job) => job.job_id !== event.job_id);
@@ -272,6 +279,15 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       }));
     }
     seenHere.current = setSeen;
+
+    function seenBefore(project: string | null) {
+      cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => snapshot && ({
+        ...snapshot,
+        jobs: snapshot.jobs.map((job) => job.ended_at_ms != null && !job.seen && (project === null || job.project_id === project)
+          ? { ...job, seen: true } : job),
+        after: project === null ? null : snapshot.after,
+      }));
+    }
 
     function retryConnection() {
       parentRefresh?.();

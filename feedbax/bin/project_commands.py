@@ -466,6 +466,16 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
         project_argument(command)
 
 
+class _InProject(argparse.Action):
+    """An argument that names something of one project, which is the one in the working directory unless
+    ``--project-dir`` names another."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        setattr(namespace, self.dest, values)
+        if values is not None and namespace.project_dir is None:
+            namespace.project_dir = Path(".")
+
+
 def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="jobs_command", required=True)
     dismiss = commands.add_parser(
@@ -474,12 +484,16 @@ def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
         "opening failed.",
     )
     dismissed = dismiss.add_mutually_exclusive_group(required=True)
-    dismissed.add_argument("id", nargs="?", help="The job's id.")
+    dismissed.add_argument("id", nargs="?", action=_InProject, help="The job's id.")
     dismissed.add_argument(
-        "--all", action="store_true", help="Dismiss every finished job of the project not yet dismissed (Dismiss All Runs).",
+        "--all", action="store_true",
+        help="Dismiss every finished job not yet dismissed, of every project or of the one --project-dir names "
+        "(Dismiss All Runs).",
     )
-    dismissed.add_argument("--run", help="The run's name, as `feedbax run` takes it, whose machine opening failed.")
-    dismiss.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    dismissed.add_argument(
+        "--run", action=_InProject, help="The run's name, as `feedbax run` takes it, whose machine opening failed.",
+    )
+    dismiss.add_argument("--project-dir", type=Path, default=None, help=_PROJECT_DIR_HELP)
     dismiss.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
     )
