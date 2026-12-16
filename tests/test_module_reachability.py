@@ -11,6 +11,7 @@ RLRMP3 = "imported by rlrmp3, which tracks the installed release"
 
 KEPT: dict[str, str] = {
     "feedbax.host.worker": "a Host worker role, which launcher.command loads by name",
+    "feedbax.expression_arrays": "the evaluation of a formula over stored arrays, which the Compute operation (lane D1 of fb73a81) is built on",
     "feedbax.planner.compile_counts": "the compile's count hook, used by the count tests and scripts/compile_profile.py",
     "feedbax.analysis.aligned": RLRMP3,
     "feedbax.analysis.linear_dataset": RLRMP3,

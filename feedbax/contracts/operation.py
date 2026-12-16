@@ -46,6 +46,9 @@ class DatasetPort(SharedModel):
     """Declared scientific axes preserved when present in the bound dataset."""
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
+    element_sizes: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The size of each dimension that indexes a field's elements, such as ``xy`` and ``{key}:axis{i}``, where Plan
+    knows it."""
 
     @field_validator("coordinates")
     @classmethod

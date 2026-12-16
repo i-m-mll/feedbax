@@ -1105,7 +1105,7 @@ def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edit
 
 _DOCUMENT_VALUES = (
     "LeafComponent", "ModelWire", "GraphInterior", "ModelDocument", "ComponentSpec", "WireSpec", "GraphSpec",
-    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
+    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "CallValue", "LiteralValue",
     "NameValue", "ValueType",
 )
 """What the Models, Tasks and Objectives of a project's runs are made of, as authored, lowered and compiled."""

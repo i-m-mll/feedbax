@@ -129,10 +129,16 @@ def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict
         variables=labelled(common.variables),
         coordinates=labelled(common.coordinates),
     )
-    port = port.model_copy(update={"singleton_dimensions": tuple(
-        dim for dim in ports[0].singleton_dimensions
-        if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
-    )})
+    port = port.model_copy(update={
+        "singleton_dimensions": tuple(
+            dim for dim in ports[0].singleton_dimensions
+            if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
+        ),
+        "element_sizes": {
+            dim: size for dim, size in ports[0].element_sizes.items()
+            if dim in port.dimensions and all(other.element_sizes.get(dim) == size for other in ports[1:])
+        },
+    })
     labels = common_coordinate_value_labels(source.value_labels for source in ports)
     omitted = {name: replace(absence, label=shown(name)) for name, absence in common.omitted.items()}
     return with_coordinate_value_labels(port, labels), omitted

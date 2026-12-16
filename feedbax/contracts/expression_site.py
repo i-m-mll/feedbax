@@ -79,7 +79,7 @@ def project_site(
         entry.display_class == FunctionClass.SHAPE for entry in offered
     ):
         kinds.append(FieldKind.SHAPE)
-    if any(item.level <= site.finest and site.expected.accepts(item.type) for item in site.names):
+    if any(item.level <= site.finest and (site.expected is None or site.expected.accepts(item.type)) for item in site.names):
         kinds.append(FieldKind.LINK)
     parts = ()
     if not defer_parts:
@@ -259,7 +259,7 @@ def read_field(
     if isinstance(value, SweepList):
         checks = [(("members", i), item, site) for i, item in enumerate(value.members)]
     elif isinstance(value, SequenceValue):
-        if site.expected.shape or site.expected.base == ValueBase.BOOLEAN:
+        if site.expected is not None and (site.expected.shape or site.expected.base == ValueBase.BOOLEAN):
             return (
                 Problem(
                     code=ProblemCode.TYPE_MISMATCH, reason="A range requires a numeric scalar site."

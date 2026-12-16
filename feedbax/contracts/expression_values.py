@@ -108,8 +108,9 @@ class ScopedValue(ScopedValueBase):
 
 
 class Site(ValueRecord):
-    expected: ValueType
     finest: Level
+    expected: ValueType | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The type the field requires. With none, a check infers the type from the expression alone."""
     names: tuple[ScopedValue, ...] = ()
     structural: bool = False
     list_count: Annotated[StrictInt, Field(gt=0)] | None = None

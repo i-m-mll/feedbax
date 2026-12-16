@@ -217,10 +217,11 @@ def infer_constant_type(
     tree: Expression, functions: FunctionRegistry, *, path: NodePath = (),
 ) -> ValueType | tuple[Problem, ...]:
     """Infer the type of a run-level constant without imposing a destination's type."""
-    site = Site(expected=ValueType(base=ValueBase.REAL), finest=Level.RUN, structural=True)
-    run, _, _ = _checker(site, functions, path)
-    result = run(tree, match_expected=False)
+    result = check(tree, CONSTANT_SITE, functions, path=path)
     return result.root.type if isinstance(result, Checked) else result
+
+
+CONSTANT_SITE = Site(finest=Level.RUN, structural=True)
 
 
 def _checker(
@@ -533,18 +534,18 @@ def _checker(
             checked[at[len(path) :]] = typed
         return typed
 
-    def run(tree: Expression, *, collect: bool = True, match_expected: bool = True) -> Checked | tuple[Problem, ...]:
+    def run(tree: Expression, *, collect: bool = True) -> Checked | tuple[Problem, ...]:
         nonlocal record
         record = collect
         problems.clear()
-        expected = site.expected if match_expected else None
+        expected = site.expected
         root = visit(tree, path, expected.dimensions if expected else None, expected.base if expected else None)
         if root is not None:
             if expected is not None and not expected.accepts_shape_and_base(root.type):
                 problem(
                     tree,
                     ProblemCode.TYPE_MISMATCH,
-                    f"Expected {site.expected.base} {site.expected.shape}.",
+                    f"Expected {expected.base} {expected.shape}.",
                     path,
                 )
             elif expected is not None and root.type.dimensions != expected.dimensions:
@@ -558,7 +559,7 @@ def _checker(
                 problem(
                     tree,
                     ProblemCode.TYPE_MISMATCH,
-                    f"Expected {site.expected.space} space, got {root.type.space} space.",
+                    f"Expected {expected.space} space, got {root.type.space} space.",
                     path,
                 )
             if root.level > site.finest:

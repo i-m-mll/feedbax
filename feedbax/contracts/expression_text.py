@@ -711,7 +711,7 @@ def print_field(value: FieldValue, site: Site, *, fragment: bool = False) -> str
         case SweepSample(draw=draw, count=count):
             return f"sample({_print(draw, names)}, {count})"
         case _:
-            return _print(value, names, expected=None if fragment else site.expected.base)
+            return _print(value, names, expected=None if fragment or site.expected is None else site.expected.base)
 
 
 def print_stored_expression(value: Expression) -> Scalar | str:

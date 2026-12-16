@@ -779,6 +779,7 @@ export type DatasetInputPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
   "label": string;
   "kind"?: "dataset";
   "takes"?: Takes;
@@ -794,6 +795,7 @@ export type DatasetOutputPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
   "label": string;
   "carries"?: string | null;
   "member_dimension"?: string | null;
@@ -808,6 +810,7 @@ export type DatasetPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
 };
 
 export type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector;
@@ -11498,6 +11501,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "takes": TakesSchema.optional(),
@@ -11515,6 +11519,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
     "member_dimension": z.union([z.string(), z.null()]).optional(),
@@ -11531,6 +11536,7 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
   }).strict()
 );
 
