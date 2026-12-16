@@ -1,5 +1,4 @@
 import {
-  StudioEarlierJobsSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
   StudioMachinesChangedSchema,
@@ -9,7 +8,6 @@ import {
   StudioProjectDocumentsChangedSchema,
   StudioProjectReadAgainSchema,
   type StudioCursor,
-  type StudioEarlierJobs,
   type StudioJobEvent,
   type StudioPlanCheckFailed,
   type StudioPlanStepChecked,
@@ -48,14 +46,13 @@ type Broadcast =
   | { type: 'cursor'; cursor: StudioCursor }
   | { type: 'read-again' }
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
-  | { type: 'earlier-jobs'; read: StudioEarlierJobs; frame: StudioCursor | null }
   | { type: 'machines-changed' }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
   | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }
   | { type: 'documents'; change: StudioProjectDocumentsChanged; frame: StudioCursor | null }
   | { type: 'project-read-again'; change: StudioProjectReadAgain }
-  | { type: 'seen'; jobId: string };
+  | { type: 'seen'; jobIds: string[] };
 
 class JobStreamHub {
   private readonly id = crypto.randomUUID();
@@ -115,7 +112,7 @@ class JobStreamHub {
             hub.publish({ type: 'read', cursor: command.cursor });
             break;
           case 'seen':
-            hub.publish({ type: 'seen', jobId: command.jobId });
+            hub.publish({ type: 'seen', jobIds: command.jobIds });
             break;
         }
       },
@@ -229,10 +226,6 @@ class JobStreamHub {
         if (message.frame) this.cursor = message.frame;
         this.toJobs({ type: 'event', event: message.event, frame: message.frame });
         break;
-      case 'earlier-jobs':
-        if (message.frame) this.cursor = message.frame;
-        this.toJobs(message);
-        break;
       case 'machines-changed':
         this.toJobs({ type: 'machines-changed' });
         break;
@@ -252,7 +245,7 @@ class JobStreamHub {
         this.toFolders(message, message.change.project_id);
         break;
       case 'seen':
-        this.toJobs({ type: 'seen', jobId: message.jobId });
+        this.toJobs({ type: 'seen', jobIds: message.jobIds });
         break;
     }
   }
@@ -371,9 +364,6 @@ class JobStreamHub {
     stream.onmessage = read((data, frame) => {
       this.publish({ type: 'event', event: StudioJobEventSchema.parse(data), frame });
     });
-    stream.addEventListener('earlier_jobs', read((data, frame) => {
-      this.publish({ type: 'earlier-jobs', read: StudioEarlierJobsSchema.parse(data), frame });
-    }));
     stream.addEventListener('venue_event', read((data) => {
       const event = StudioJobEventSchema.parse(data);
       if (event.venue) this.publish({ type: 'event', event, frame: null });

@@ -31,7 +31,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.request_refs import RequestId, RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
-    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioEarlierJobs, StudioJobSnapshot, StudioJobStopItem,
+    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioSubmissionActor, StudioVenueStream,
     RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
@@ -1590,9 +1590,9 @@ class ProjectRemoteRuns:
         )
         return remote_snapshot(state, held, local, project=project, now_ms=time_ns() // 1_000_000)
 
-    def earlier(self, rows: StudioEarlierJobs) -> StudioEarlierJobs:
-        """``rows`` as ``snapshot`` gives them to a window that shows the machines."""
-        return rows.model_copy(update={"jobs": without_continued_resume(self._read(), rows.jobs)})
+    def listed(self, jobs: Sequence[StudioActivityJob]) -> list[StudioActivityJob]:
+        """``jobs`` of this Mac as ``snapshot`` gives them to a window that shows the machines."""
+        return without_continued_resume(self._read(), jobs)
 
     def plan_facts(
         self, reviewed: SettledProjectPlan,

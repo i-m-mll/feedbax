@@ -139,8 +139,9 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset(LIVE_STATES)
-_ROW_EVENTS = frozenset({"continued", "redefined"})
-"""The kinds that say only that another admission changed their job's Activity row, and that are none of its run's."""
+_ROW_EVENTS = frozenset({"continued", "redefined", "seen"})
+"""The kinds that say only that their job's Activity row changed, by another admission or by Dismiss, and that are
+none of its run's."""
 _HOST_ONLY_EVENTS = frozenset({"dependency_bound", "kept"}) | _ROW_EVENTS
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
@@ -195,32 +196,15 @@ class HostRows:
     succeeded one reads its result's standing from the Store."""
 
     def __init__(
-        self, rows: Iterable[dict[str, Any]], *, seen: Collection[str], current: Mapping[tuple[str, str, str], str],
+        self, rows: Iterable[dict[str, Any]], *, current: Mapping[tuple[str, str, str], str],
         retained: Mapping[str, dict[str, Any]], view: Callable[[dict[str, Any]], ResultView | ResultNotKnown],
     ) -> None:
-        """``seen`` are the jobs marked seen, ``current`` the current request of each address, ``retained`` the jobs
-        whose results the reused ones hold, and ``view`` opens the Store a job's record names."""
+        """``current`` is the current request of each address, ``retained`` the jobs whose results the reused ones
+        hold, and ``view`` opens the Store a job's record names."""
         self._rows = {row["id"]: row for row in rows}
-        self._seen = seen
         self._current = current
         self._retained = retained
         self._view = view
-
-    @property
-    def projects(self) -> dict[str, str]:
-        """The project of each row, by job."""
-        return {job_id: row["project"] for job_id, row in self._rows.items()}
-
-    def split(self) -> tuple[HostRows, HostRows]:
-        """The rows that have not ended or are not marked seen, and the rest."""
-        parts: tuple[list, list] = [], []
-        for row in self._rows.values():
-            parts[row["state"] not in _LIVE_STATES and row["id"] in self._seen].append(row)
-        first, rest = (
-            HostRows(part, seen=self._seen, current=self._current, retained=self._retained, view=self._view)
-            for part in parts
-        )
-        return first, rest
 
     def read(self, job_ids: Iterable[str] | None = None) -> Iterator[tuple[str, StudioActivityJob | InvalidJobRecord]]:
         """The Activity rows of ``job_ids``, by default of every row, each read when it is asked for and on its own, so
@@ -256,7 +240,7 @@ class HostRows:
                 row,
                 result=intact,
                 reused_receipt=receipt if reused and intact is True else None,
-                seen=row["id"] in self._seen,
+                seen=row["seen_at_ms"] is not None,
                 earlier_definition=self._current.get(key, request_id) != request_id,
                 actor=_submission_actor(row["data"]),
             )
@@ -270,13 +254,17 @@ class HostRows:
         return InvalidJobRecord(row["project"], job_id, label if isinstance(label, str) else None, error)
 
 
+ACTIVITY_PAGE = 50
+"""How many ended runs one read of what Activity lists gives."""
+
+
 @dataclass(frozen=True, slots=True)
-class ActivitySnapshot:
+class ActivityRead:
     cursor: Cursor
     rows: tuple[StudioActivityJob | InvalidJobRecord, ...]
-    """The jobs that have not ended, and the ended ones not yet seen."""
-    earlier: HostRows
-    """The rest, as the Host holds them at ``cursor``; none of their results has been read."""
+    """The jobs that have not ended, unless the read continues another, and the newest ended ones not yet seen."""
+    after: tuple[int, int] | None
+    """Where the next read continues, while more ended ones not seen remain."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2072,13 +2060,44 @@ class JobService(PlanJobReader):
                 self.host.prohibit_start()
             return result
 
-    def activity_snapshot(self) -> ActivitySnapshot:
-        """Read the rows of the jobs that have not ended and of the ended ones not yet seen, and hold the rest."""
-        snapshot = self.host.jobs_snapshot()
-        first, earlier = self._host_rows(snapshot["jobs"]).split()
-        return ActivitySnapshot(
-            cursor=host_cursor(snapshot["cursor"]), rows=tuple(row for _, row in first.read()), earlier=earlier,
+    def activity(
+        self, project: str | None, *, after: tuple[int, int] | None = None, limit: int = ACTIVITY_PAGE,
+    ) -> ActivityRead:
+        """What Activity lists of ``project``, or of every project: the jobs that have not ended, unless the read
+        continues from ``after``, and the newest ``limit`` ended ones not seen. Costs what it returns."""
+        read = self.host.activity(project=project, after=after, limit=limit)
+        continued = read["after"]
+        return ActivityRead(
+            cursor=host_cursor(read["cursor"]), rows=tuple(row for _, row in self._host_rows(read["jobs"]).read()),
+            after=(continued[0], continued[1]) if continued is not None else None,
         )
+
+    def attempts(self, job_id: str) -> list[StudioActivityJob]:
+        """The Studio job ``job_id`` and the attempts it continues, oldest first, each read by its id."""
+        rows: list[dict[str, Any]] = []
+        following: str | None = job_id
+        while following is not None and following not in {row["id"] for row in rows}:
+            found = [row for row in self.host.jobs_snapshot(job_ids=(following,))["jobs"] if is_studio_job(row)]
+            if not found:
+                break
+            rows.append(found[0])
+            following = found[0]["continues"]
+        if not rows:
+            raise job_missing(job_id)
+        projected = self._activity_rows(rows)
+        return [projected[row["id"]] for row in reversed(rows)]
+
+    def activity_rows(self, job_ids: Sequence[str]) -> dict[str, StudioActivityJob]:
+        """The Activity rows of the Studio jobs ``job_ids``, by job, each read by its id; one that cannot be read is
+        left out."""
+        if not job_ids:
+            return {}
+        rows = self._activity_results(self.host.jobs_snapshot(job_ids=tuple(dict.fromkeys(job_ids)))["jobs"])
+        return {job_id: row for job_id, row in rows.items() if isinstance(row, StudioActivityJob)}
+
+    def see_all(self, project: str | None) -> list[str]:
+        """Mark seen every ended job of ``project``, or of every project, not seen yet; the jobs marked."""
+        return self.host.see_all(project)
 
     def project_venue_activity(
         self, rows: Sequence[dict[str, Any]], *, pending: set[str], collected: set[str],
@@ -2290,8 +2309,8 @@ class JobService(PlanJobReader):
             raise job_missing(job_id)
         if rows[0]["state"] in _LIVE_STATES:
             raise JobConflict("Only a finished run can be acknowledged.")
-        self.host.record_put(_seen_key(job_id), {"seen": True})
-        return self._activity_rows(rows)[job_id]
+        self.host.see([job_id])
+        return self._activity_rows(self.host.jobs(job_id=job_id))[job_id]
 
     def activity_page(
         self, *, after: Cursor | None, projects: tuple[str, ...] = (), wait: float,
@@ -2478,9 +2497,7 @@ class JobService(PlanJobReader):
     def _host_rows(self, rows: list[dict[str, Any]]) -> HostRows:
         rows = [row for row in rows if is_studio_job(row)]
         if not rows:
-            return HostRows((), seen=(), current={}, retained={}, view=self._recorded_view)
-        ended = {_seen_key(row["id"]): row["id"] for row in rows if row["state"] not in _LIVE_STATES}
-        seen = self.host.record_get_many(list(ended))
+            return HostRows((), current={}, retained={}, view=self._recorded_view)
         current = self.host.address_requests(sorted({
             (row["project"], root, address) for row in rows
             if isinstance(root := row["data"].get("manifest_root"), str)
@@ -2492,9 +2509,7 @@ class JobService(PlanJobReader):
             retained.update({
                 row["id"]: row for row in self.host.jobs_snapshot(job_ids=tuple(missing))["jobs"]
             })
-        return HostRows(
-            rows, seen={ended[key] for key in seen}, current=current, retained=retained, view=self._recorded_view,
-        )
+        return HostRows(rows, current=current, retained=retained, view=self._recorded_view)
 
     def _recorded_view(self, job: dict[str, Any]) -> ResultView | ResultNotKnown:
         """The Store ``job``'s record names, read through the kept reads of its project when that is open here."""
@@ -3332,6 +3347,7 @@ def _project_event(
 
 
 def _seen_key(job_id: str) -> str:
+    """The record that a machine's job ``job_id``, which this Mac's Host does not hold, was seen."""
     return f"activity/seen/{job_id}"
 
 

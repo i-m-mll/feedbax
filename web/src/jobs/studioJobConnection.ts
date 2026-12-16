@@ -1,5 +1,5 @@
 import type {
-  StudioCursor, StudioEarlierJobs, StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged,
+  StudioCursor, StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectDocumentsChanged,
   StudioProjectReadAgain,
 } from '@/generated/studioContracts';
 
@@ -13,7 +13,7 @@ export type StudioJobCommand =
   | { type: 'release' }
   | { type: 'retry' }
   | { type: 'read'; cursor: StudioCursor }
-  | { type: 'seen'; jobId: string };
+  | { type: 'seen'; jobIds: string[] };
 
 export type StudioJobMessage =
   | { type: 'attached' }
@@ -21,9 +21,7 @@ export type StudioJobMessage =
   | { type: 'machines-changed' }
   | { type: 'state'; state: StudioJobConnection }
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
-  /** Ended, seen jobs the window's read counted but did not hold. */
-  | { type: 'earlier-jobs'; read: StudioEarlierJobs; frame: StudioCursor | null }
-  | { type: 'seen'; jobId: string }
+  | { type: 'seen'; jobIds: string[] }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
   | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed; frame: StudioCursor | null }

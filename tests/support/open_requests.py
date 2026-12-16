@@ -66,7 +66,7 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
         db.executemany(
             "INSERT INTO edges(job, parent, request, publication) SELECT ?1, ?2, request, '' FROM job_requests WHERE job=?2", edges,
         )
-        db.executemany("INSERT INTO job_reads VALUES (?, ?, ?)", [(*read, store_id) for read in reads])
+        db.executemany("INSERT INTO job_reads(job, request, store_id) VALUES (?, ?, ?)", [(*read, store_id) for read in reads])
         db.executemany("INSERT INTO held_outputs VALUES (?, ?, 'out', 'out', ?, ?, 100)", [
             (store_id, f"evaluate:held-{n}", f"held-{n}", sha256(str(n).encode()).hexdigest()) for n in range(held)
         ])
@@ -149,6 +149,11 @@ class CountedHost:
 
     def events(self, after, *, projects: Sequence[str] = (), limit: int = 256, wait: float = 0):
         return self._answer("events", after=after, projects=list(projects), limit=limit)
+
+    def activity(self, *, project, after=None, limit: int):
+        read = self._answer("activity", project=project, after=list(after) if after is not None else None, limit=limit)
+        self._rows += len(read["jobs"])
+        return read
 
     def record_get_many(self, keys: Sequence[str]):
         return self._answer("record_get_many", keys=list(keys))

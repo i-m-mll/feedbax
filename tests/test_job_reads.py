@@ -106,7 +106,7 @@ def test_a_later_attempt_or_a_dismissal_ends_the_reads_of_an_attempt_that_ended(
     with store.db:
         store.finished(store.get("second"), {"outcome": "failed"})
     assert _readers(store) == {"second"}
-    store.record_put("activity/seen/second", {})
+    store.see(["second"])
     assert _readers(store) == set()
     _attempt(store, "third")
     with store.db:

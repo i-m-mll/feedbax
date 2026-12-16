@@ -4746,6 +4746,11 @@ export type StoredWindowRelativePosition = {
   "offset"?: StoredExpression;
 };
 
+export type StudioActivityAfter = {
+  "ended_at_ms": number;
+  "position": number;
+};
+
 export type StudioActivityJob = {
   "job_id": string;
   "project_id": string;
@@ -4777,6 +4782,12 @@ export type StudioActivityJob = {
   "collection_progress"?: StoreTransferProgress | null;
   "result_removed_at_ms"?: number | null;
   "trash"?: ObjectInTrash | null;
+};
+
+export type StudioActivityRuns = {
+  "jobs": Array<StudioActivityJob>;
+  "unreadable": Array<StudioUnreadableJob>;
+  "after"?: StudioActivityAfter | null;
 };
 
 export type StudioAddClassMember = {
@@ -5189,12 +5200,6 @@ export type StudioDrawValue = {
   "weights"?: Array<WeightPart> | null;
 };
 
-export type StudioEarlierJobs = {
-  "jobs": Array<StudioActivityJob>;
-  "unreadable": Array<StudioUnreadableJob>;
-  "earlier": number;
-};
-
 export type StudioErrorReport = {
   "ref": string;
   "kind": "network" | "http" | "request" | "response" | "render" | "error";
@@ -5525,7 +5530,7 @@ export type StudioJobSnapshot = {
   "jobs": Array<StudioActivityJob>;
   "unreadable": Array<StudioUnreadableJob>;
   "cursor": StudioCursor;
-  "earlier"?: number;
+  "after"?: StudioActivityAfter | null;
   "sessions": Array<StudioLocalSession | StudioRemoteSession>;
   "remote_version"?: number | null;
   "machine_catalog_version"?: number | null;
@@ -6550,6 +6555,10 @@ export type StudioRunValues = {
   "units"?: string | null;
 };
 
+export type StudioRunsDismissed = {
+  "job_ids": Array<string>;
+};
+
 export type StudioSavedEvaluationRead = {
   "revision": string;
   "key": StudioSavedTrainKey;
@@ -6929,6 +6938,7 @@ export type StudioSideRun = {
   "job_id"?: string | null;
   "allowed_actions"?: Array<"checkpoint" | "force" | "resume">;
   "progress"?: JobProgress | null;
+  "attempts"?: Array<StudioActivityJob>;
 };
 
 export type StudioSideRunLaunch = {
@@ -17307,6 +17317,13 @@ export const StoredWindowRelativePositionSchema: z.ZodType<StoredWindowRelativeP
   }).strict()
 );
 
+export const StudioActivityAfterSchema: z.ZodType<StudioActivityAfter> = z.lazy(() =>
+  z.object({
+    "ended_at_ms": z.number().int().safe(),
+    "position": z.number().int().safe(),
+  }).strict()
+);
+
 export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
@@ -17339,6 +17356,14 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
     "result_removed_at_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "trash": z.union([ObjectInTrashSchema, z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioActivityRunsSchema: z.ZodType<StudioActivityRuns> = z.lazy(() =>
+  z.object({
+    "jobs": z.array(StudioActivityJobSchema),
+    "unreadable": z.array(StudioUnreadableJobSchema),
+    "after": z.union([StudioActivityAfterSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -17886,14 +17911,6 @@ export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioEarlierJobsSchema: z.ZodType<StudioEarlierJobs> = z.lazy(() =>
-  z.object({
-    "jobs": z.array(StudioActivityJobSchema),
-    "unreadable": z.array(StudioUnreadableJobSchema),
-    "earlier": z.number().int().safe().min(0),
-  }).strict()
-);
-
 export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =>
   z.object({
     "ref": z.string().regex(new RegExp("^[0-9a-f]{8}$")),
@@ -18313,7 +18330,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
     "cursor": StudioCursorSchema,
-    "earlier": z.number().int().safe().min(0).optional(),
+    "after": z.union([StudioActivityAfterSchema, z.null()]).optional(),
     "sessions": z.array(z.union([StudioLocalSessionSchema, StudioRemoteSessionSchema])),
     "remote_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "machine_catalog_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
@@ -19621,6 +19638,12 @@ export const StudioRunValuesSchema: z.ZodType<StudioRunValues> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioRunsDismissedSchema: z.ZodType<StudioRunsDismissed> = z.lazy(() =>
+  z.object({
+    "job_ids": z.array(z.string()),
+  }).strict()
+);
+
 export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRead> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
@@ -20093,6 +20116,7 @@ export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
     "job_id": z.union([z.string(), z.null()]).optional(),
     "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])).optional(),
     "progress": z.union([JobProgressSchema, z.null()]).optional(),
+    "attempts": z.array(StudioActivityJobSchema).optional(),
   }).strict()
 );
 
@@ -22953,7 +22977,9 @@ export interface ContractTypeMap {
   StoredWindowMoment: StoredWindowMoment;
   StoredWindowPosition: StoredWindowPosition;
   StoredWindowRelativePosition: StoredWindowRelativePosition;
+  StudioActivityAfter: StudioActivityAfter;
   StudioActivityJob: StudioActivityJob;
+  StudioActivityRuns: StudioActivityRuns;
   StudioAddClassMember: StudioAddClassMember;
   StudioAnalysisPlace: StudioAnalysisPlace;
   StudioAnalyzeAddFigureLayer: StudioAnalyzeAddFigureLayer;
@@ -23021,7 +23047,6 @@ export interface ContractTypeMap {
   StudioDocumentChoice: StudioDocumentChoice;
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
   StudioDrawValue: StudioDrawValue;
-  StudioEarlierJobs: StudioEarlierJobs;
   StudioErrorReport: StudioErrorReport;
   StudioEvaluateStep: StudioEvaluateStep;
   StudioEvaluateValueSource: StudioEvaluateValueSource;
@@ -23208,6 +23233,7 @@ export interface ContractTypeMap {
   StudioRunSelection: StudioRunSelection;
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequest;
   StudioRunValues: StudioRunValues;
+  StudioRunsDismissed: StudioRunsDismissed;
   StudioSavedEvaluationRead: StudioSavedEvaluationRead;
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequest;
   StudioSavedEvaluationResult: StudioSavedEvaluationResult;
@@ -24302,7 +24328,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StoredWindowMoment: StoredWindowMomentSchema,
   StoredWindowPosition: StoredWindowPositionSchema,
   StoredWindowRelativePosition: StoredWindowRelativePositionSchema,
+  StudioActivityAfter: StudioActivityAfterSchema,
   StudioActivityJob: StudioActivityJobSchema,
+  StudioActivityRuns: StudioActivityRunsSchema,
   StudioAddClassMember: StudioAddClassMemberSchema,
   StudioAnalysisPlace: StudioAnalysisPlaceSchema,
   StudioAnalyzeAddFigureLayer: StudioAnalyzeAddFigureLayerSchema,
@@ -24370,7 +24398,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioDocumentChoice: StudioDocumentChoiceSchema,
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
   StudioDrawValue: StudioDrawValueSchema,
-  StudioEarlierJobs: StudioEarlierJobsSchema,
   StudioErrorReport: StudioErrorReportSchema,
   StudioEvaluateStep: StudioEvaluateStepSchema,
   StudioEvaluateValueSource: StudioEvaluateValueSourceSchema,
@@ -24557,6 +24584,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRunSelection: StudioRunSelectionSchema,
   StudioRunTaskTrialSampleRequest: StudioRunTaskTrialSampleRequestSchema,
   StudioRunValues: StudioRunValuesSchema,
+  StudioRunsDismissed: StudioRunsDismissedSchema,
   StudioSavedEvaluationRead: StudioSavedEvaluationReadSchema,
   StudioSavedEvaluationReplayRequest: StudioSavedEvaluationReplayRequestSchema,
   StudioSavedEvaluationResult: StudioSavedEvaluationResultSchema,

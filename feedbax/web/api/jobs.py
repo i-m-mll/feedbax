@@ -23,7 +23,9 @@ from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.jobs import (
     MAX_TRAIN_METRIC_INTERVALS,
+    StudioActivityAfter,
     StudioActivityJob,
+    StudioActivityRuns,
     StudioEvaluationObjectiveSeries,
     StudioEventWatermark,
     StudioMachinesChanged,
@@ -31,6 +33,7 @@ from feedbax.contracts.jobs import (
     StudioJobResumeRequest,
     StudioJobSnapshot,
     StudioJobStopItem,
+    StudioRunsDismissed,
     StudioJobStopRequest,
     StudioSubmissionActor,
     StudioJobSubmission,
@@ -88,7 +91,7 @@ from feedbax.contracts.refusal import (
 from feedbax.jobs import JobService, stream_events
 from feedbax.web.api.projects import _project_response
 from feedbax.web.reads import StudioRoute, read
-from feedbax.web.services.job_activity import EarlierRows, HostEvent, JobActivity, studio_cursor
+from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
     MACHINES, VenuesMoved, admit_run_selection, saved_step_guards,
@@ -597,12 +600,31 @@ def saved_evaluation_objective(
 @router.get("/jobs")
 @read
 def list_jobs(request: Request, project: str | None = None, machines: bool = False) -> StudioJobSnapshot:
-    """The Activity of this Mac: at first the jobs that have not ended and the ended ones not yet seen, with the count
-    of the rest, which follow as ``earlier_jobs`` events; and with ``machines`` that of the machines, which a window
-    asks for only while it shows them."""
+    """What Activity lists of this Mac, of ``project`` or of every project: the jobs that have not ended and the
+    newest ended ones not yet seen, with where a read of more continues; and with ``machines`` that of the machines,
+    which a window asks for only while it shows them."""
     snapshot = _activity(request).snapshot(project=project)
     remote = request.app.state.remote_runs if machines else None
     return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
+
+
+@router.get("/jobs/more")
+@read
+def more_jobs(
+    request: Request, ended_at_ms: int, position: int, project: str | None = None, machines: bool = False,
+) -> StudioActivityRuns:
+    """More of the ended runs not yet seen of this Mac, older than the run that ended at ``ended_at_ms`` in
+    ``position``, as a window reads them when it shows them."""
+    runs = _activity(request).more(project=project, after=StudioActivityAfter(ended_at_ms=ended_at_ms, position=position))
+    remote = request.app.state.remote_runs if machines else None
+    return runs.model_copy(update={"jobs": remote.listed(runs.jobs)}) if remote is not None and runs.jobs else runs
+
+
+@router.get("/jobs/{job_id}/attempts")
+@read
+def job_attempts(job_id: str, request: Request) -> list[StudioActivityJob]:
+    """The run ``job_id`` and the attempts it continues, oldest first, as its inspector shows them."""
+    return _jobs(request).attempts(job_id)
 
 
 def _on_machine(request: Request, job_id: str) -> bool:
@@ -735,6 +757,25 @@ def acknowledge_job(job_id: str, request: Request) -> StudioActivityJob:
     return dismissed_job(request.app.state, job_id)
 
 
+def dismissed_all(state: State, project: str | None) -> StudioRunsDismissed:
+    """Dismiss All Runs: every ended run of ``project``, or of every project, not yet seen, this Mac's and the
+    machines', marked seen."""
+    job_ids = state.job_service.see_all(project)
+    remote = state.remote_runs
+    if remote is not None:
+        listed = StudioJobSnapshot(jobs=[], unreadable=[], cursor=studio_cursor(state.journal.cursor), sessions=[])
+        for job in remote.snapshot(listed, project=project).jobs:
+            if job.ended_at_ms is not None and not job.seen and remote.acknowledge(state.job_service, job.job_id):
+                job_ids.append(job.job_id)
+    state.job_activity.advance()
+    return StudioRunsDismissed(job_ids=job_ids)
+
+
+@router.post("/jobs/dismiss-all")
+def dismiss_all_jobs(request: Request, project: str | None = None) -> StudioRunsDismissed:
+    return dismissed_all(request.app.state, project)
+
+
 @router.get("/sessions")
 def list_sessions(request: Request) -> list[StudioLocalSession | StudioRemoteSession]:
     remote = request.app.state.remote_runs
@@ -860,7 +901,7 @@ async def job_events(
 ) -> StreamingResponse:
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
-    stream), the earlier jobs a snapshot counts (``earlier_jobs``), and the steps and authored files of the named
+    stream), and the steps and authored files of the named
     folders. With ``machines``, which a window asks for only while it shows what reads the machines, the stream follows
     their state while it lasts: a ``machines_changed`` frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
     one ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
@@ -936,13 +977,6 @@ async def job_events(
                                     continue
                                 for event in stream_events((value.entry,), projects=projects, machine=machine):
                                     yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
-                                    sent = append.cursor
-                            elif isinstance(value, EarlierRows):
-                                if follows_jobs:
-                                    rows = value.sent(projects if projects and not machine else None)
-                                    if remote is not None and rows.jobs:
-                                        rows = await run_in_threadpool(remote.earlier, rows)
-                                    yield f"id: {_frame_id(append.cursor)}\nevent: earlier_jobs\ndata: {rows.model_dump_json()}\n\n"
                                     sent = append.cursor
                             elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
                                 if value.project_id in folders:

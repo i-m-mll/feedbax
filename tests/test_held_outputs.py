@@ -11,6 +11,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.host import light_worker
 from feedbax.host.bindings import forget_superseded
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
 from feedbax.persistence import artifact_custody, dataset as dataset_module
@@ -450,8 +451,8 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
     store, held = _held_store(tmp_path)
 
     def job(job_id: str, request: str, state: str) -> None:
-        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
-            (job_id, "p", "store", request, json.dumps({"payload": {}}), "light", "{}", state),
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state, ended_at_ms) VALUES (?,?,?,?,?,?,?,?,?)",
+            (job_id, "p", "store", request, json.dumps({"payload": {}}), "light", "{}", state, None if state in LIVE_STATES else 1),
         )
         if state != "succeeded" and job_id != "producer":
             _reading(store, job_id, "analyze:p")
@@ -469,7 +470,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
         if later is not None:
             job("again", "analyze:r", later)
     if dismissed:
-        store.record_put("activity/seen/reader", {"seen": True})
+        store.see(["reader"])
 
     released = held.release()
     assert (released == []) == needed

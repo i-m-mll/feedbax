@@ -18,8 +18,7 @@ from threading import Semaphore
 
 import pytest
 
-from feedbax import jobs as jobs_module
-from feedbax.feeds import Cursor, Journal, ReadAgain
+from feedbax.feeds import Cursor, Journal
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
@@ -36,7 +35,7 @@ from feedbax.persistence.method_checkpoint import verify_method_checkpoint_conte
 from feedbax.persistence.receipt_summaries import _studio
 from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
-from feedbax.web.services.job_activity import EarlierRows, JobActivity
+from feedbax.web.services.job_activity import JobActivity
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, request_of, token, wait_until
 from tests.support.inline_host import inline_host_at
@@ -302,7 +301,7 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
             ladder.STEPS[0](database)
 
     def activity(host):
-        rows = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
+        rows = JobService(host, new_application_registry_bundle()).activity(None).rows
         return {row.job_id: (row.earlier_definition, row.actor and row.actor.label) for row in rows}
 
     with inline_host_at(root) as host:
@@ -359,7 +358,7 @@ def test_a_window_following_activity_holds_what_a_fresh_read_gives_after_each_su
                     record=_studio_record(project, store, {item.run_key: run for item, run in submitted}),
                 )
                 activity.advance()
-                fresh = service.activity_snapshot().rows
+                fresh = service.activity(None).rows
                 assert {row.job_id: row for row in activity.snapshot().jobs} == {row.job_id: row for row in fresh}, name
                 assert current() == shown, name
                 if name == "unchanged":
@@ -393,8 +392,10 @@ class _FollowedHost(CountedHost):
 def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int = 10, history: int = 0) -> Cost:
     """What a window's Activity reads after a submission that admits one job and reuses a result at ``named`` addresses,
     each with an ended job of request a and one of request b, where ``changed`` of them get another current request; on a Host with
-    ``others`` open jobs of the same project and ``history`` ended ones, each with a submission of its own."""
+    ``others`` open jobs of the same project and ``history`` ended ones, each with a submission of its own. The jobs
+    at addresses past the first two are dismissed, so that Activity lists the same rows whatever ``named``."""
     opened = open_requests(directory, readers=others // 2, ended=history)
+    listed = min(named, 2)
 
     def submit(name: str, request: Callable[[int], str]) -> int:
         """Reuse ``request`` of each address there and admit a job ``name``, and return how many events that writes."""
@@ -416,10 +417,10 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
 
     store = Store(opened.database)
     with closing(store.db), store.db:
-        job_rows(store.db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
-               VALUES (?, ?, ?, '{}', 'compute', ?, 'failed', 1, 2, '{"outcome": "failed"}')""",
+        job_rows(store.db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, seen_at_ms, outcome)
+               VALUES (?, ?, ?, '{}', 'compute', ?, 'failed', 1, 2, ?, '{"outcome": "failed"}')""",
             [
-                (f"{kind}-{n}", PROJECT, f"train:{kind}-{n}", json.dumps(_row_data(f"at-{n}", opened.store)))
+                (f"{kind}-{n}", PROJECT, f"train:{kind}-{n}", json.dumps(_row_data(f"at-{n}", opened.store)), None if n < listed else 3)
                 for n in range(named) for kind in "ab"
             ],
         )
@@ -434,11 +435,11 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
         }
 
     try:
-        assert current() == {f"b-{n}" for n in range(named)}
+        assert current() == {f"b-{n}" for n in range(listed)}
         host.counted()
         assert submit("later", lambda n: "a" if n < changed else "b") == 2 * changed + 1
         host.wrote.release()
-        wait_until(lambda: current() == {f"{'a' if n < changed else 'b'}-{n}" for n in range(named)})
+        wait_until(lambda: current() == {f"{'a' if n < changed else 'b'}-{n}" for n in range(listed)})
         return host.counted()
     finally:
         host.close()
@@ -474,7 +475,7 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
             )
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
         service = JobService(host, new_application_registry_bundle())
-        assert [row.job_id for row in service.activity_snapshot().rows] == [shown.id]
+        assert [row.job_id for row in service.activity(None).rows] == [shown.id]
         page = service.activity_page(after=Cursor(host.ping()["stream_id"], 0), wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
 
@@ -755,35 +756,39 @@ def test_one_changed_job_costs_a_whole_project_reader_one_request_however_many_a
             assert cost.values <= 1.5 * small[read].values, (name, read, cost.values, small[read].values)
 
 
-def _ended_jobs(directory: Path, *, seen: int, unseen: int = 0, live: int = 0):
-    """A Host's database of succeeded jobs, ``seen`` of them marked seen and ``unseen`` not, and ``live`` queued."""
+_PAGE = 5
+"""How many ended runs one read of what Activity lists gives, in these tests."""
+
+
+def _listed(
+    directory: Path, monkeypatch, *, unseen: int, live: int = 2, seen: int = 0, elsewhere: int = 0, launch: int = 2,
+) -> tuple[Cost, int, list[str]]:
+    """What a read of what Activity lists of one project costs, in SQLite steps, rows and Store files opened, and the
+    ended runs it gives then and by reading on, on a Host whose project holds ``live`` queued jobs and ``unseen`` and
+    ``seen`` succeeded ones besides the running ``producer``, another project ``elsewhere`` of each kind, and each
+    launch about ``launch`` bytes."""
     opened = open_requests(directory, readers=0, ended=0, held=0)
-    ended = {f"{kind}-{n}": kind for kind, count in (("seen", seen), ("unseen", unseen)) for n in range(count)}
+    names = {"unseen": unseen, "seen": seen, "live": live}
+    rows = [
+        (f"{project}-{kind}-{n}", project, kind)
+        for project, counts in ((PROJECT, names), ("elsewhere", dict.fromkeys(names, elsewhere)))
+        for kind, count in counts.items() for n in range(count)
+    ]
     store = Store(opened.database)
     with closing(store.db), store.db:
-        job_rows(store.db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
-               VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
+        job_rows(store.db).executemany(
+            """INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms,
+                                    seen_at_ms, outcome)
+               VALUES (?, ?, ?, ?, 'compute', ?, ?, 1, ?, ?, ?)""",
             [
-                (name, PROJECT, f"train:{name}", json.dumps(_row_data(name, opened.store)), *(
-                    ("succeeded", 2, '{"outcome": "succeeded"}') if name in ended else ("queued", None, None)
-                )) for name in (*ended, *(f"live-{n}" for n in range(live)))
+                (job, project, f"train:{job}", json.dumps({"payload": "x" * launch}), json.dumps(_row_data(job, opened.store)), *(
+                    ("queued", None, None, None) if kind == "live"
+                    else ("succeeded", 2 + n % 3, 9 if kind == "seen" else None, '{"outcome": "succeeded"}')
+                )) for n, (job, project, kind) in enumerate(rows)
             ],
         )
-        store.db.executemany("INSERT INTO records(key, value) VALUES (?, '{\"seen\": true}')", [
-            (f"activity/seen/{name}",) for name, kind in ended.items() if kind == "seen"
-        ])
-    return opened
-
-
-def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: int = 2) -> tuple[int, int, int]:
-    """How many files a backend's first answer of its jobs opens, how many rows it holds, and how many it says are
-    still to come, with ``seen`` ended jobs marked seen, ``unseen`` ended ones not, and ``live`` queued. The rest then
-    arrive as news, and the jobs are those a read of every row gives."""
-    opened = _ended_jobs(directory, seen=seen, unseen=unseen, live=live)
     host = CountedHost(opened.database)
     service = JobService(host, new_application_registry_bundle())  # type: ignore[arg-type]
-    journal = Journal("backend", 4096)
-    activity = JobActivity(service, journal)
     files = [0]
     real = os.open
 
@@ -791,90 +796,74 @@ def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: i
         files[0] += 1
         return real(*args, **kwargs)
 
-    try:
-        with underway(), monkeypatch.context() as patched:
-            patched.setattr(os, "open", counted)
-            first = activity.snapshot()
-            answered = files[0], len(first.jobs), first.earlier
-            assert {job.job_id for job in first.jobs} == {
-                *(f"unseen-{n}" for n in range(unseen)), *(f"live-{n}" for n in range(live)),
-            }
-            # A submission that names a job still to come sends its row itself, which the later read leaves alone.
-            store = Store(opened.database)
-            with closing(store.db):
-                store.admit("again", [AdmissionItem("seen-0", disposition="reused").to_payload()], _studio_record(
-                    PROJECT, opened.store, {"seen-0": {"request_id": "train:another"}},
-                ))
-            wait_until(lambda: activity.snapshot().earlier == seen - 1)
-        wait_until(lambda: activity.snapshot().earlier == 0)
-        whole = service.activity_snapshot()
-        assert {job.job_id: job for job in activity.snapshot().jobs} == {
-            **{row.job_id: row for row in whole.rows if isinstance(row, StudioActivityJob)}, **dict(whole.earlier.read()),
-        }
-        read = journal.appends(Cursor(first.cursor.instance, first.cursor.position), 0)
-        assert not isinstance(read, ReadAgain)
-        sent = [value.sent(None) for append in read.appends for value in append.values.values() if isinstance(value, EarlierRows)]
-        assert sorted(job.job_id for rows in sent for job in rows.jobs) == sorted(f"seen-{n}" for n in range(1, seen))
-        assert sent[-1].earlier == 0
-        return answered
-    finally:
-        activity.close()
+    with underway(), monkeypatch.context() as patched:
+        patched.setattr(os, "open", counted)
+        first = service.activity(PROJECT, limit=_PAGE)
+    cost = host.counted()
+    read, after = [row.job_id for row in first.rows], first.after
+    while after is not None:
+        more = service.activity(PROJECT, after=after, limit=_PAGE)
+        assert all(row.status != "queued" for row in more.rows)
+        read, after = read + [row.job_id for row in more.rows], more.after
+    return cost, files[0], read
 
 
-def test_the_first_answer_of_the_jobs_reads_the_results_of_those_not_seen_and_of_no_earlier_one(tmp_path, monkeypatch):
-    """Caught: a window's job list waits for the Store's word on every job that ever succeeded (124 s on 16 Dec at
-    1,700 jobs); or a job left for later never arrives, stays counted, or takes the place of a later change to it."""
-    few, rows, earlier = _first_read(tmp_path / "few", monkeypatch, seen=10, unseen=2)
-    assert (rows, earlier) == (4, 10)
-    assert _first_read(tmp_path / "many", monkeypatch, seen=1000, unseen=2) == (few, 4, 1000)
-    more, *_ = _first_read(tmp_path / "unseen", monkeypatch, seen=10, unseen=12)
-    most, *_ = _first_read(tmp_path / "more", monkeypatch, seen=10, unseen=22)
-    assert most - more == more - few > 0
+def test_activity_reads_what_it_lists_and_not_the_rest_of_the_project_or_its_history(tmp_path, monkeypatch):
+    """Caught: Activity's first read of a project took 7.0 s on rlrmp3 on 16 Dec, reading every job the Host ever held
+    of every project with its launch and edges, and the result of each ended run nobody had dismissed; or a read on
+    from where the last ended skips a run, gives one twice, or gives one seen."""
+    def unseen(count: int) -> list[str]:
+        return [f"{PROJECT}-unseen-{n}" for n in range(count)]
+
+    few, few_files, few_read = _listed(tmp_path / "few", monkeypatch, unseen=2)
+    assert sorted(few_read) == sorted([*unseen(2), *(f"{PROJECT}-live-{n}" for n in range(2)), "producer"])
+    shown, shown_files, _ = _listed(tmp_path / "shown", monkeypatch, unseen=_PAGE)
+    assert shown.rows > few.rows and shown.steps > few.steps and shown_files > few_files
+    for name, sizes in {
+        "rest of the project": {"seen": 1000},
+        "other projects": {"elsewhere": 1000},
+        "launches": {"launch": 100_000},
+        "history not yet seen": {"unseen": _PAGE + 1000},
+    }.items():
+        cost, files, read = _listed(tmp_path / name, monkeypatch, **{"unseen": _PAGE, **sizes})
+        assert (cost.rows, files) == (shown.rows, shown_files), name
+        assert cost.steps <= 1.5 * shown.steps, (name, cost.steps, shown.steps)
+        assert cost.values <= 1.5 * shown.values, (name, cost.values, shown.values)
+        listed = [job for job in read if "-live-" not in job and job != "producer"]
+        assert sorted(listed) == sorted(unseen(sizes.get("unseen", _PAGE))) and len(set(listed)) == len(listed), name
 
 
-def test_an_earlier_job_that_cannot_be_read_costs_the_others_nothing_and_is_read_again_at_the_next_read(
-    tmp_path, monkeypatch, caplog,
-):
-    """Caught: a defect in reading one earlier job ends the reading of the rest, whose count then never falls; or the
-    windows are not told which job it was; or it is never tried again."""
-    opened = _ended_jobs(tmp_path / "host", seen=100)
+def test_a_window_holds_what_activity_lists_and_dismissing_takes_runs_off_it(tmp_path):
+    """Caught: Dismiss or Dismiss All Runs leaves a run listed in an open window, marks a run still running, or a
+    run that ended after it was asked; or a window's first read of a project lists the runs of another."""
+    opened = open_requests(tmp_path / "host", readers=0, ended=0, held=0)
+    store = Store(opened.database)
+    with closing(store.db), store.db:
+        job_rows(store.db).executemany(
+            """INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+               VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
+            [
+                (job, project, f"train:{job}", json.dumps(_row_data(job, opened.store)), *(
+                    ("queued", None, None) if job.endswith("live") else ("failed", 2, '{"outcome": "failed"}')
+                )) for job, project in (("a-ended", "a"), ("a-other", "a"), ("a-live", "a"), ("b-ended", "b"))
+            ],
+        )
     service = JobService(CountedHost(opened.database), new_application_registry_bundle())  # type: ignore[arg-type]
-    journal = Journal("backend", 4096)
-    activity = JobActivity(service, journal)
-    asked: list[str] = []
-    real = jobs_module.recorded_result
+    activity = JobActivity(service, Journal("backend", 64))
 
-    def failing(view, job, read):
-        asked.append(job["id"])
-        if job["id"] == "seen-90" and asked.count("seen-90") == 1:
-            raise OSError("the disk did not answer")
-        return real(view, job, read)
-
-    monkeypatch.setattr(jobs_module, "recorded_result", failing)
-
-    def sent(after) -> list:
-        read = journal.appends(Cursor(after.instance, after.position), 0)
-        assert not isinstance(read, ReadAgain)
-        return [
-            value.sent(None) for append in read.appends for value in append.values.values()
-            if isinstance(value, EarlierRows)
-        ]
-
-    def finished(after) -> list:
-        return wait_until(lambda: rows if (rows := sent(after)) and not rows[-1].earlier else None)
+    def listed(project: str | None) -> dict[str, bool]:
+        return {job.job_id: job.seen for job in activity.snapshot(project=project).jobs}
 
     try:
-        first = activity.snapshot()
-        assert first.earlier == 100
-        told = finished(first.cursor)
-        assert [(job.job_id, job.label) for rows in told for job in rows.unreadable] == [("seen-90", "seen-90")]
-        assert len({job.job_id for rows in told for job in rows.jobs}) == 99
-        assert "could not be read, the first of them seen-90" in caplog.text
-        again = activity.snapshot()
-        assert (len(again.jobs), again.earlier) == (99, 1)
-        assert "seen-90" not in {job.job_id for job in again.unreadable}
-        (rows,) = finished(again.cursor)
-        assert ([job.job_id for job in rows.jobs], rows.unreadable) == (["seen-90"], [])
-        assert len(asked) == 101
+        assert listed("a") == {"a-ended": False, "a-other": False, "a-live": False}
+        writer = Store(opened.database)
+        with closing(writer.db):
+            assert writer.see(["a-ended", "a-live"]) == ["a-ended"]
+            assert writer.see_all("a") == ["a-other"]
+            assert writer.see_all("a") == []
+        activity.advance()
+        assert listed("a") == {"a-ended": True, "a-other": True, "a-live": False}
+        assert listed("b") == {"b-ended": False}
+        assert {job.job_id for job in service.activity("a").rows} == {"a-live"}
     finally:
         activity.close()

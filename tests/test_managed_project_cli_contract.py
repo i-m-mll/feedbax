@@ -886,6 +886,8 @@ def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path
     code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "job_conflict"
     ended(inline_host, item.job_id)
+    assert call("jobs", "dismiss", "--all", "--project-dir", declaration) == (0, f"{item.job_id}\tdismissed\n", "")
+    assert call("jobs", "dismiss", "--all", "--project-dir", declaration) == (0, "", "")
     code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 0 and StudioActivityJob.model_validate_json(out).seen
     code, _, problems = call("jobs", "dismiss", "no-such-job", "--project-dir", declaration, "--json")

@@ -284,13 +284,13 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
 
     def eligible():
         return {
-            row.job_id for row in service.activity_snapshot().rows
+            row.job_id for row in service.activity(None).rows
             if isinstance(row, StudioActivityJob) and "resume" in row.allowed_actions
         }
 
     stop(job.id)
     assert eligible() == {job.id}
-    cursor = service.activity_snapshot().cursor
+    cursor = service.activity(None).cursor
     successor = service.resume(run, job.id, "resume", guards=())
     assert successor.continues == job.id
     assert service.resume(run, job.id, "resume", guards=()).job_id == successor.job_id

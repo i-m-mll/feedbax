@@ -338,3 +338,25 @@ def test_step_19_states_what_each_job_answers_with_the_receipt_its_outcome_named
         receipts += receipt is not None
     assert receipts
     assert edges and converted == [(*edge, before[edge[1]][0]) for edge in edges]
+
+
+def test_step_19_states_in_each_ended_job_whether_it_was_seen_and_lists_the_rest(tmp_path):
+    """Caught: a run dismissed before the conversion listed again in Activity, one never dismissed left off it, or an
+    ended job with no end that Activity's read of ended runs never reaches."""
+    database = restored_v18(tmp_path)
+    with closing(sqlite3.connect(database)) as db:
+        seen = {key.removeprefix("activity/seen/") for (key,) in db.execute("SELECT key FROM records WHERE key LIKE 'activity/seen/%'")}
+        live = {job for (job,) in db.execute(
+            "SELECT id FROM jobs WHERE state IN ('queued', 'assigned', 'running', 'stopping') AND NOT before_conversion"
+        )}
+        kept = {job for (job,) in db.execute("SELECT id FROM jobs WHERE NOT before_conversion")}
+    host = Store(database)
+    with closing(host.db):
+        marked = {job for (job,) in host.db.execute("SELECT id FROM jobs WHERE seen_at_ms IS NOT NULL")}
+        unended = {job for (job,) in host.db.execute("SELECT id FROM jobs WHERE ended_at_ms IS NULL")}
+        records = host.db.execute("SELECT count(*) FROM records WHERE key LIKE 'activity/seen/%'").fetchone()[0]
+        listed = host.activity(project=None, after=None, limit=len(kept))
+    assert seen & kept and marked == seen & kept
+    assert unended == live
+    assert records == len(seen - kept)
+    assert {job["id"] for job in listed["jobs"]} == kept - marked
