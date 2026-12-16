@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from dataclasses import asdict, replace
 import json
 import os
@@ -20,10 +19,6 @@ if TYPE_CHECKING:
 
 
 _PACKET_REF = "packets/export"
-_REQUEST_KINDS = {
-    "train": "Train", "evaluate": "Evaluate", "analyze": "Analyze", "synthesize": "Synthesize", "render": "figure",
-    "report": "Report",
-}
 
 
 def _export_selection(
@@ -136,19 +131,6 @@ def _show_plan(planned: Planned, output: CommandOutput, keep_removed) -> None:
         f"Moves what it removes to the trash, which frees nothing yet. {_TRASH}" if keep_removed.days
         else "Deletes what it removes now."
     )
-    if (aside := plan.set_aside) is not None:
-        output.write(
-            f"Removes the {len(aside.requests)} results the conversion set aside: {len(plan.objects)} objects "
-            f"({_size(sum(ref.size_bytes for ref in plan.objects))}), {len(aside.files)} files, {len(aside.refs)} refs, "
-            f"{len(aside.manifest_rows)} manifest rows; keeps {len(plan.shared)} shared objects "
-            f"({_size(sum(ref.size_bytes for ref in plan.shared))})"
-        )
-        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in aside.requests)
-        for kind, count in sorted(kinds.items()):
-            output.write(f"{count}\t{kind}")
-        for refusal in planned.refusals:
-            output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
-        return
     if (releases := planned.selection.releases) is not None:
         removed = {ref.sha256 for ref in plan.objects}
         output.write(
@@ -193,18 +175,16 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.persistence.liveness import keep_removed
     from feedbax.persistence.retirement import (
-        plan_release, plan_retirement, plan_set_aside, removal_roots, select_attempts,
+        plan_release, plan_retirement, removal_roots, select_attempts,
     )
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
-    selectors = sum(map(bool, (args.attempt or args.request or args.host_db, args.not_kept is not None, args.set_aside)))
+    selectors = sum(map(bool, (args.attempt or args.request or args.host_db, args.not_kept is not None)))
     if selectors > 1:
-        raise ValueError("Select by --attempt, --request or --host-db, by --not-kept, or by --set-aside, not by several")
+        raise ValueError("Select by --attempt, --request or --host-db, or by --not-kept, not by several")
     if not selectors:
-        raise ValueError(
-            "Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept or --set-aside"
-        )
+        raise ValueError("Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept")
     if args.apply is not None and not args.reason:
         raise ValueError("--apply requires --reason")
     from feedbax import phases
@@ -216,13 +196,6 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     roots = removal_roots(store, text.project, StoredRegionRegistries(registries), host, summaries)
     if roots.finished is not None:
         output.write(f"Finished the interrupted retirement of {len(roots.finished.plan.attempts)} attempts")
-    if args.set_aside:
-        return _decide(
-            plan_set_aside(
-                store, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings, summaries=summaries,
-            ),
-            args, output, keep_removed(text.configuration.settings),
-        )
     if args.not_kept is not None:
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
@@ -526,31 +499,6 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
     return 0
 
 
-def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
-    """What the Store's conversion of request ids restated and what it set aside, from the one record
-    `read_conversion` reads."""
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.request_restatement import read_conversion
-
-    record = read_conversion(ImmutableArtifactBlobProvider(text.store_path))
-    if output.json:
-        print(json.dumps({
-            "converted": [{"old": old, "new": new} for old, new in sorted(record.ids.items())],
-            "set_aside": [{"request": request, "reason": reason} for request, reason in sorted(record.left.items())],
-        }, indent=2), file=output.stdout)
-        return 0
-    if not record.ids and not record.left:
-        output.write("The Store has not been converted")
-        return 0
-    output.write("The Store has been converted")
-    for title, requests in (("restated", record.ids), ("set aside", record.left)):
-        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in requests)
-        output.write(f"{len(requests)} {title}" + "".join(f"\t{count} {kind}" for kind, count in sorted(kinds.items())))
-    for reason, count in sorted(Counter(record.left.values()).items(), key=lambda item: (-item[1], item[0])):
-        output.write(f"{count}\tset aside\t{reason}")
-    return 0
-
-
 def _restore(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     restored = backend.state.store_collection.restore(text, args.record)
     if output.json:
@@ -581,8 +529,6 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return _retire(text, args, output, backend)
         if args.store_command == "retired":
             return _retired(text, args, output)
-        if args.store_command == "converted":
-            return _converted(text, args, output)
         if args.store_command == "restore":
             return _restore(text, args, output, backend)
         return _collect(text, args, output, backend)

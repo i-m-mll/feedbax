@@ -97,10 +97,10 @@ def test_each_attempt_and_each_current_result_is_one_ref(tmp_path):
     assert check_store(store).findings == ()
 
 
-@pytest.mark.parametrize("stated", [STORE_FORMAT + 1, STORE_FORMAT - 2, None])
-def test_a_store_of_a_format_this_release_neither_reads_nor_converts_is_refused(tmp_path, stated):
-    """Caught: a Store of a later release, or one older than the format this release converts (``None``: one that
-    states none, as format 1), opened as if it were its own, or changed before it is refused."""
+@pytest.mark.parametrize("stated", [STORE_FORMAT + 1, STORE_FORMAT - 1, STORE_FORMAT - 2, None])
+def test_a_store_in_another_format_is_refused_and_left_unchanged(tmp_path, stated):
+    """Caught: a Store of a later release, or of any earlier one (``None``: one that states none, as format 1), is
+    opened as if it were its own, converted, or changed before it is refused."""
     store, _ = _results(tmp_path)
     _store_document(store, ({"format": stated} if stated is not None else {}) | {"id": store.read_stored_id()})
     before = _files(store.root)
@@ -165,22 +165,3 @@ def test_a_publish_and_a_lookup_cost_the_same_however_many_results_the_store_hol
 
 def _files(root: Path) -> dict[str, bytes]:
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
-
-
-@pytest.mark.parametrize(("entry", "refused"), [
-    ("refs/mystery/x", "ref mystery/x, of a family its conversion does not know"),
-    ("mystery/x", "mystery, which its conversion does not know"),
-    ("refs/retiring", "A retirement of the Store is unfinished"),
-])
-def test_a_store_converted_to_new_request_ids_with_an_entry_it_does_not_know_is_refused_unchanged(tmp_path, entry, refused):
-    """A format 5 Store holds a ref of a family, or an entry of its folder, that the conversion of request ids does not
-    declare, or a retirement left unfinished. Caught: the conversion restates the Store anyway, converting by accident
-    a ref or file it does not know or a retirement's ids half-way, or writes anything before it refuses."""
-    store, _ = _results(tmp_path)
-    _store_document(store, {"format": STORE_FORMAT - 1, "id": store.read_stored_id()})
-    (store.root / entry).parent.mkdir(parents=True, exist_ok=True)
-    (store.root / entry).write_bytes(json.dumps({"roots": []}).encode())
-    before = _files(store.root)
-    with pytest.raises(ValueError, match=refused):
-        _reopened(store.root)
-    assert _files(store.root) == before

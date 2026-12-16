@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from copy import deepcopy
@@ -10,25 +9,18 @@ import fcntl
 import hashlib
 import shutil
 import json
-import re
-import uuid
 from pathlib import Path
 
 import pytest
 
 import feedbax
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.persistence import artifact_custody
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import (
-    CODE_PACKAGE, FORCE, STEPS, Journey, Reference, Saved, authored, code_installed, dataset_media, install_code, made, project_id,
+    CODE_PACKAGE, FORCE, Journey, Reference, Saved, authored, code_installed, install_code, project_id,
     relocate, run_reference, write_code,
 )
-from feedbax.persistence.request_restatement import SET_ASIDE, _substituted
 from feedbax.validity.source import plugin_packages
-from tests.support.store_format import format_five, release_product
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -332,429 +324,6 @@ def retire(journey: Journey) -> None:
     (request,) = {result["request_id"] for result in listed["results"]}
     _apply(journey, ("store", "retire", ".", "--request", request), "--reason", "journey")
     journey.run()
-
-
-def _train_refs(store: ImmutableArtifactBlobProvider) -> dict[str, dict | None]:
-    """The value of each ref that names a Train attempt's or request's progress."""
-    return {
-        f"{kind}/{path.name}": store.read_ref(f"{kind}/{path.name}")
-        for kind in ("jobs", "held") for path in sorted((store.root / "refs" / kind).glob("*"))
-    }
-
-
-def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvider], None]) -> None:
-    """Rewrite the Store as an earlier format wrote it, as a Store an earlier release made is, and serve it. Its
-    conversion gives back the Train refs it held."""
-    journey.stop()
-    held = _train_refs(journey.store)
-    rewrite(journey.store)
-    artifact_custody._opened.discard(journey.store.root.resolve())
-    journey.serve("host")
-    assert held and _train_refs(journey.store) == held
-
-
-BEFORE = {"blocked-before-conversion": "blocked", "queued-before-conversion": "queued"}
-"""The rows `format 5 Store and Host` adds, by id, with their states."""
-
-
-REACHED = {
-    "unreached-before-conversion": ("blocked", "project"),
-    "copy-queued": ("queued", "copy"),
-    "copy-interrupted": ("interrupted", "copy"),
-    "absent-blocked": ("blocked", "absent"),
-    "later-blocked": ("blocked", "later"),
-}
-"""The rows `format 5 Store and Host` adds of Stores the Host reaches only through them, by id, with their states and
-the Store each names (`_reached_roots`)."""
-
-
-def _reached_roots(journey: Journey) -> dict[str, Path]:
-    """The Stores `REACHED` names: the project's, a copy of it, a path with nothing at it, and one a later release
-    wrote."""
-    return {
-        "project": journey.folder / "results", "copy": journey.root / "copied-results",
-        "absent": journey.root / "absent-results", "later": journey.root / "later-results",
-    }
-
-
-def _reached_columns(columns: list[str], job: str, root: Path) -> tuple[str, list[str]]:
-    """The expressions of ``columns`` that copy a finished row as `REACHED`'s ``job`` of the Store at ``root``, and
-    their parameters. A row of another Store is of another project."""
-    state, store = REACHED[job]
-    bound = {
-        "id": job, "state": state, "launch": str(root),
-        "request": hashlib.sha256(job.encode()).hexdigest() if store == "project" else None,
-        "project": None if store == "project" else f"other-{store}",
-        "outcome": json.dumps({"outcome": "blocked", "error": {
-            "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
-        }}) if state == "blocked" else None,
-    }
-    templates = {
-        "launch": "json_set(launch, '$.payload.manifest_root', ?)", "request": "substr(request, 1, instr(request, ':')) || ?",
-    }
-    fixed = {
-        "checkpoint": "NULL", "worker_pid": "NULL", "worker_token": "NULL", "unsatisfied_edges": "0", "store_id": "NULL",
-        "outcome": "NULL", "ended_at_ms": "ended_at_ms" if state == "blocked" else "NULL",
-    }
-    expressions, parameters = [], []
-    for name in columns:
-        if bound.get(name) is not None:
-            expressions.append(templates.get(name, "?"))
-            parameters.append(bound[name])
-        else:
-            expressions.append(fixed.get(name, name))
-    return ", ".join(expressions), parameters
-
-
-def _store_bytes(root: Path) -> dict[str, bytes]:
-    """The bytes of the Store at ``root``'s ``store.json`` and refs, which a conversion rewrites."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in [root / "store.json", *sorted((root / "refs").rglob("*"))] if path.is_file()
-    }
-
-
-def _format_five_with_host(journey: Journey) -> None:
-    """Rewrite the Store as format 5 wrote it and the Host's rows as the release that wrote it left them: each row
-    states its request's id and object as format 5 does. Two more rows are from before as well: a copy of an Evaluate
-    blocked when a prerequisite ended, and a copy of an Analyze queued with nothing to wait for, whose request the
-    Host's scheduler would decode. The stacked Analyze's summary, which a Train reads, is released as that release
-    could (`release_product`). The Host also holds rows of other Stores (`REACHED`): unfinished rows of a copy of the
-    Store at another path, and a blocked row each of a Store path with nothing at it and of a Store a later release
-    wrote; and a blocked row of the Store whose request no ref reaches. The Host starts and converts no Store: it ends
-    every unfinished row of the two format 5 Stores as admitted by an earlier release and leaves the other two rows.
-    The project's Store converts on the first call from its project. Caught: the Host converts a Store reached through
-    a job row; a row of a Store below the format, whose request no record lists, is left unfinished; a Store it cannot
-    read stops the Host."""
-    import sqlite3
-
-    from feedbax.contracts.refusal import AdmittedByEarlierRelease
-    from feedbax.persistence.artifact_custody import _encode_store_document
-
-    journey.stop()
-    done = format_five(journey.store)
-    release_product(journey.store, "feedbax.summarize", SUMMARY["product"])
-    earlier = {new: old for new, old in (done.strings | done.ids).items() if new != old}
-    pattern = re.compile("|".join(map(re.escape, sorted(earlier, key=len, reverse=True))))
-
-    def sized(text: str) -> str:
-        """``text`` with each object it names by digest and size, as JSON, named by format 5's."""
-        try:
-            value = json.loads(text)
-        except ValueError:
-            return text
-        return json.dumps(_substituted(value, done), separators=(",", ":")) if isinstance(value, dict | list) else text
-    with sqlite3.connect(journey.root / "host" / "host.sqlite") as database:
-        columns = [name for (_, name, *_) in database.execute("PRAGMA table_info(jobs)") if name != "seq"]
-        texts = ("request", "launch", "data", "outcome", "checkpoint", "train_entry")
-        for row in database.execute(f"SELECT id, {', '.join(texts)} FROM jobs").fetchall():
-            database.execute(
-                f"UPDATE jobs SET {', '.join(f'{name}=?' for name in texts)} WHERE id=?",
-                (*(value and pattern.sub(lambda found: earlier[found[0]], sized(value)) for value in row[1:]), row[0]),
-            )
-        olds = {"evaluate": set(done.ids.values()), "analyze": set(earlier.values())}
-        for job, kind in zip(BEFORE, ("evaluate", "analyze")):
-            source = next(
-                found for found, request in database.execute(
-                    "SELECT id, request FROM jobs WHERE state='succeeded' AND request LIKE ? ORDER BY seq", (f"{kind}:%",),
-                ) if request in olds[kind]
-            )
-            ended = BEFORE[job] == "blocked"
-            copied = {
-                "id": "?", "state": "?", "outcome": "?", "checkpoint": "NULL", "worker_pid": "NULL",
-                "worker_token": "NULL", "unsatisfied_edges": "0", "ended_at_ms": "ended_at_ms" if ended else "NULL",
-            }
-            database.execute(
-                f"INSERT INTO jobs ({', '.join(columns)}) SELECT {', '.join(copied.get(name, name) for name in columns)} "
-                "FROM jobs WHERE id=?",
-                (job, BEFORE[job], json.dumps({"outcome": "blocked", "error": {
-                    "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
-                }}) if ended else None, source),
-            )
-        roots = _reached_roots(journey)
-        shutil.copytree(roots["project"], roots["copy"])
-        roots["later"].mkdir()
-        (roots["later"] / "store.json").write_bytes(_encode_store_document({"format": 99, "id": str(uuid.uuid4())}))
-        source = database.execute("SELECT id FROM jobs WHERE state='succeeded' ORDER BY seq").fetchone()[0]
-        for job, (_, store) in REACHED.items():
-            selected, parameters = _reached_columns(columns, job, roots[store])
-            database.execute(
-                f"INSERT INTO jobs ({', '.join(columns)}) SELECT {selected} FROM jobs WHERE id=?", (*parameters, source),
-            )
-    held_bytes = {root: _store_bytes(path) for root, path in roots.items()}
-    artifact_custody._opened.discard(roots["project"].resolve())
-    journey.serve("host")
-    assert {root: _store_bytes(path) for root, path in roots.items()} == held_bytes
-    rows = {job["id"]: job for job in journey.jobs() if job["id"] in REACHED.keys() | BEFORE.keys()}
-    admitted = ("failed", AdmittedByEarlierRelease().code)
-    assert {job: (row["state"], row["outcome"]["error"]["code"]) for job, row in rows.items()} == {
-        job: ("blocked", "dependency_ended") if REACHED.get(job, (None, "project"))[1] in ("absent", "later")
-        else admitted for job in REACHED.keys() | BEFORE.keys()
-    }, rows
-    journey.failed |= BEFORE.keys() | {job for job, (_, store) in REACHED.items() if store == "project"}
-
-
-def _set_aside_reader(definition: dict) -> None:
-    """Add a Train that reads the stacked Analyze's summary, and a figure of the loss of a Train that reads its
-    probe, whose request id the conversion changes."""
-    steps = definition["steps"]
-    train = deepcopy(steps["train"]) | {"label": "Trained on the released summary", "inputs": {"summary": SUMMARY}}
-    train["base"]["inline"]["method"] = "journey_code.summary_read"
-    steps["aside_train"] = train
-    steps["probed"] = deepcopy(train) | {"label": "Trained on the probe", "inputs": {"summary": PROBE}}
-    steps["loss_figure"] = {"label": "Loss", "kind": "analyze", "inputs": {"metrics": {"step": "probed"}}, "base": {"inline": {
-        "inputs": {"metrics": {"kind": "dataset"}},
-        "views": {"loss": {"label": "Loss", "inputs": {"metrics": {"input": "metrics"}}, "figure": {
-            "data": ["metrics"], "layout": {"loss": {"row": 1, "col": 1}},
-            "layers": {"loss": {
-                "role": "metrics", "panel": "loss", "mark": "line", "encode": {"x": "update", "y": "train_loss"},
-            }},
-        }}},
-    }}}
-
-
-def add_set_aside_reader(journey: Journey) -> None:
-    """Run a new Train that reads the stacked Analyze's summary, whose header states its members' step labels, and a
-    figure of a new Train that reads its probe."""
-    journey.edit(_set_aside_reader)
-    journey.run("aside_train", "loss_figure")
-
-
-SIDE_RUNS = ("probed", "aside_train")
-"""The Trains `retire and side run` launches a side run of: one the conversion restates, one it sets aside."""
-
-
-def retire_and_side_run(journey: Journey) -> None:
-    """Retire the Report's result and Run it, which makes it again, then launch a side run of the Train that reads the
-    probe and one of the Train that reads the stacked Analyze's summary."""
-    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "report")["results"]}
-    _apply(journey, ("store", "retire", ".", "--request", request), "--reason", "journey")
-    journey.run("report")
-    for step in SIDE_RUNS:
-        launched = journey.succeeds("run", ".", step, "--set", "training_config.batch_size=3")
-        journey.settle(launched["submission"]["project_id"])
-
-
-def status_converted(journey: Journey) -> None:
-    """Read the status and the jobs of a project whose Store converts on this first call from its project, while the Host
-    holds rows from before: the Store converts, every command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
-    Run Until stopped before the conversion. The conversion set aside a figure and a Train that reads a summary not
-    kept, and a collection of everything older than its grace removes none of their objects, before Resume. Caught: the Host decodes a
-    request from before the conversion, in a read or in its scheduler, or Resume continues the row in place of the
-    attempt the conversion restated; a reader of results reaches a result set aside, by a ref or an attempt file; a
-    figure set aside takes the refs of the restated Train it reads with it; a collection removes an object of a result
-    set aside, or one that the restated Train's Resume reads, which a row from before the conversion bound."""
-    import os
-    import time
-
-    from feedbax.contracts.refusal import AdmittedByEarlierRelease
-    from feedbax.persistence.request_restatement import read_conversion
-
-    from feedbax.persistence.store_format import STORE_FORMAT
-
-    code, out, err = journey.command("status", ".")
-    assert code == 0, (out, err)
-    assert json.loads((journey.folder / "results" / "store.json").read_text())["format"] == STORE_FORMAT
-    _history_and_side_runs_converted(journey)
-    with journey.api() as client:
-        listed = client.get("/api/jobs", params={"project": project_id(journey.folder)})
-    assert listed.status_code == 200 and not listed.json()["unreadable"], listed.text
-    assert BEFORE.keys() <= {job["job_id"] for job in listed.json()["jobs"]}, listed.json()["jobs"]
-    ended = {job["id"]: (job["state"], job["outcome"]["error"]["code"]) for job in journey.jobs() if job["id"] in BEFORE}
-    assert ended == dict.fromkeys(BEFORE, ("failed", AdmittedByEarlierRelease().code)), ended
-    conversion = read_conversion(journey.store)
-    aside = journey.succeeds("store", "converted", ".")["set_aside"]
-    assert {"train", "render"} <= {item["request"].partition(":")[0] for item in aside}, aside
-    figures = {job["request"]: job["data"].get("label") for job in journey.jobs() if job["request"].startswith("render:")}
-    assert any("Loss" in str(label) for request, label in figures.items() if request in conversion.left), figures
-    (train,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "probed")["results"]}
-    assert any(old != train for old, new in conversion.ids.items() if new == train), train
-    run = journey.store.read_ref(f"runs/train/{train}")
-    receipt = json.loads(journey.store.get_object(ContentObjectRef(tuple(run["roots"][0]["receipt"]))))
-    assert receipt["request"]["id"] == train and journey.store.read_ref(f"jobs/{receipt['attempt']}"), receipt["attempt"]
-    held = conversion.held
-    past = time.time() - 2 * 86400
-    for path in (journey.store.root / "artifacts" / "sha256").rglob("*"):
-        os.utime(path, (past, past))
-    plan = journey.succeeds("store", "gc", ".", "--keep", "none")
-    assert held and plan["unreferenced"] and not [gap for gap in plan["gaps"] if gap["blocks"] != "nothing"], plan
-    collect(journey)
-    assert all(journey.store.holds(ref) for ref in held), [ref.sha256 for ref in held if not journey.store.holds(ref)]
-    resume_converted(journey)
-
-
-def retire_set_aside(journey: Journey) -> None:
-    """Retire the results the conversion set aside, once a status has converted the Store and the Host has settled
-    the conversion, as on an owner's machine after the install, and the side run it restated is dismissed and retired
-    as `status converted` does: the plan names each request `feedbax store converted` lists as set aside, and once applied the Store holds none of their
-    refs or attempt files and only those of their objects the plan keeps as shared, and `feedbax store retired` shows
-    the removal with its reason and requests. Caught: a set-aside result stays in the Store, its removal goes
-    unrecorded, or it takes an object a converted result reads (the checks after it)."""
-    from feedbax.persistence.request_restatement import SET_ASIDE_REF, read_conversion
-
-    journey.succeeds("status", ".")
-    journey.jobs()
-    _history_and_side_runs_converted(journey)
-    plan = journey.succeeds("store", "retire", ".", "--set-aside")
-    left = {item["request"] for item in journey.succeeds("store", "converted", ".")["set_aside"]}
-    assert left and not plan["refusals"] and set(plan["set_aside"]["requests"]) == left, (plan, left)
-    held = read_conversion(journey.store).held
-    applied = journey.succeeds(
-        "store", "retire", ".", "--set-aside", "--apply", plan["plan"], "--reason", "set aside by the conversion",
-    )
-    assert not (journey.store.root / SET_ASIDE).exists() and journey.store.read_ref(SET_ASIDE_REF) is None
-    kept = {item["path"].rsplit("/", 1)[1] for item in plan["keeps"]}
-    assert [ref.sha256 for ref in held if journey.store.holds(ref)] == [ref.sha256 for ref in held if ref.sha256 in kept]
-    shown = journey.succeeds("store", "retired", applied["record"])
-    assert shown["reason"] == "set aside by the conversion" and set(shown["set_aside"]["requests"]) == left, shown
-
-
-def _history_and_side_runs_converted(journey: Journey) -> None:
-    """The retirement made before the conversion is unchanged, listed and not restored, and of the side runs made
-    before it, the one whose request it restated is named by its new record id and states its new request, and the
-    other is set aside with its request. Caught: the conversion reads or restates a retirement record, or refuses for its ids of
-    results already gone; a retirement from before it is put back under ids this release does not read; a side run
-    keeps its old request or a ref name that is no longer its id, or stays listed when its request is set aside."""
-    from feedbax.contracts.refusal import RetiredBeforeConversion
-    from feedbax.contracts.side_run import SideRunRecord
-    from feedbax.persistence.request_restatement import read_conversion
-    from tests.support.refusals import written_refusals
-
-    conversion = read_conversion(journey.store)
-    (retired,) = (journey.store.root / "refs" / "retired").iterdir()
-    value = json.loads(retired.read_bytes())
-    assert value["roots"][0][0] == retired.name == hashlib.sha256(
-        journey.store.get_object(ContentObjectRef(tuple(value["roots"][0])))
-    ).hexdigest(), value
-    assert conversion.retired == {retired.name}, conversion.retired
-    assert journey.succeeds("store", "retired", retired.name)["record"] == retired.name
-    code, out, err = journey.command("store", "restore", retired.name, "--json")
-    assert code == 2 and [type(refusal) for refusal in written_refusals(err)] == [RetiredBeforeConversion], (out, err)
-    (side,) = (path for path in (journey.store.root / "refs" / "side-runs").rglob("*") if path.is_file())
-    record = SideRunRecord.model_validate_json(
-        journey.store.get_object(ContentObjectRef(tuple(json.loads(side.read_bytes())["roots"][0])))
-    )
-    assert record.step == SIDE_RUNS[0] and record.request_id in conversion.ids.values(), (record, conversion.ids)
-    assert record.id == side.name, (record.id, side.name)
-    side_request = record.request_id
-    (aside,) = (path for path in (journey.store.root / SET_ASIDE / "refs" / "side-runs").rglob("*") if path.is_file())
-    record = json.loads(journey.store.get_object(ContentObjectRef(tuple(json.loads(aside.read_bytes())["roots"][0]))))
-    assert record["step"] == SIDE_RUNS[1] and record["request_id"] in conversion.left, (record, conversion.left)
-    # Dismissed in the Store, since a copy of the journey is another project, whose side runs are under another scope.
-    journey.store.compare_and_swap_ref(
-        side.relative_to(journey.store.root / "refs").as_posix(), expected=json.loads(side.read_bytes()), replacement=None,
-    )
-    _apply(journey, ("store", "retire", ".", "--request", side_request), "--reason", "journey")
-
-
-SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}
-"""The summary of the stacked Analyze, whose header states its members' step labels."""
-PROBE = {"step": "analyze", "element": "probe", "product": "summary"}
-"""What the project's own code makes of the same stack, whose header states them too."""
-SUMMARY_READERS = ("summary_train", "summary_synthesize", "summary_select", "summary_eval")
-
-
-def _summary_readers(definition: dict) -> None:
-    """Add a Train and a Synthesize that read the stacked Analyze's summary, an Analyze that selects from it, and an
-    Evaluate of the first Train's Model read only if its loss is finite."""
-    documents, steps = definition["documents"], definition["steps"]
-    train = deepcopy(steps["train"]) | {"label": "Trained on the summary", "inputs": {"summary": SUMMARY}}
-    train["base"]["inline"]["method"] = "journey_code.summary_read"
-    synthesize = deepcopy(steps["synthesize"]) | {"label": "Synthesized from the summary", "inputs": {"summary": SUMMARY}}
-    synthesize["base"]["inline"]["method"] = "journey_code.summary_synthesized"
-    documents["summary-select"] = {"label": "Summary select", "schema": documents["resp-analysis"]["schema"], "payload": {
-        "inputs": {"summary": {"kind": "dataset"}},
-        "operations": {"every": {
-            "label": "Every member", "operation": "feedbax.select", "inputs": {"dataset": {"input": "summary"}},
-            "params": {"dimension": "member", "selection": {"kind": "position"}},
-        }},
-    }}
-    steps |= {
-        "summary_train": train, "summary_synthesize": synthesize,
-        "summary_select": {
-            "label": "Summary selected", "kind": "analyze", "base": {"document": "summary-select"},
-            "inputs": {"summary": SUMMARY},
-        },
-        "summary_eval": deepcopy(steps["best"]) | {"label": "Finite", "inputs": {"subject": {
-            "step": "train", "checkpoint": "last", "where": {"rule": "train_loss < 1000000"},
-        }}},
-    }
-
-
-def add_summary_readers(journey: Journey) -> None:
-    """Add readers of the stacked Analyze's summary and an Evaluate of a Model read under a condition, then Run."""
-    journey.edit(_summary_readers)
-    journey.run()
-
-
-def run_converted(journey: Journey) -> None:
-    """Run the project whose Store a release of the old rule for request ids wrote, after its conversion: the record
-    lists each converted request's old and new id, every request the project asks for but a figure or Report is a
-    converted request, and Run makes no Train, Synthesize, Analyze or kept Evaluate again; among them, when the project
-    has them, a Train and a Synthesize that read the stacked Analyze's summary, an Analyze that reads it, and an
-    Evaluate of a Model read under a condition. It makes the figures and Reports the conversion left, and the outputs
-    not kept that they read. `feedbax store converted` lists as left only those figures and Reports, as many as Run
-    makes of each."""
-    from feedbax.persistence.request_restatement import read_conversion
-
-    conversion = read_conversion(journey.store)
-    assert any(old != new for old, new in conversion.ids.items()), conversion.ids
-    readers = SUMMARY_READERS if _summary_readers in journey.edits else ()
-    listed = journey.succeeds("result", "outputs", *STEPS, *readers)
-    asked = {
-        result["request_id"] for result in listed["results"] if not result["request_id"].startswith(("render:", "report:"))
-    }
-    assert asked <= set(conversion.ids.values()), asked - set(conversion.ids.values())
-    submission = journey.run()
-    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
-    requests = {job["id"]: job["request"] for job in journey.host.jobs()}
-    remade = [
-        (json.JSONDecoder().raw_decode(item["run_key"])[0][1], requests[item["job_id"]].partition(":")[0])
-        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
-    ]
-    assert {kind for _, kind in remade} <= {"render", "report", "evaluate"}, remade
-    assert {step for step, kind in remade if kind == "evaluate"} <= {"conditions", "synth_eval"}, remade
-    left = journey.succeeds("store", "converted", ".")["set_aside"]
-    assert {item["request"] for item in left}.isdisjoint(conversion.ids), left
-    assert Counter(item["request"].partition(":")[0] for item in left) == Counter(
-        kind for _, kind in remade if kind != "evaluate"
-    ), (left, remade)
-    code, text, err = journey.command("store", "converted", ".")
-    assert code == 0 and text.splitlines()[0] == "The Store has been converted", (code, text, err)
-
-
-def remake_restated(journey: Journey) -> None:
-    """Make the stacked Analyze again, whose datasets the conversion restated to state its members' new step labels:
-    each dataset it makes is the one the conversion stated, byte for byte. Caught: a restated dataset differs from what
-    a run under the new rule writes, so its readers would find it changed and run again."""
-    from feedbax.persistence.array_container import open_array_container
-    from feedbax.persistence.request_restatement import read_conversion
-
-    restated = set(read_conversion(journey.store).ids.values())
-    requests = {
-        result["request_id"] for result in journey.succeeds("result", "outputs", "analyze")["results"]
-        if result["request_id"].startswith("analyze:")
-    }
-    assert requests and requests <= restated, requests - restated
-
-    def datasets() -> dict[tuple[str, str, str], set[str]]:
-        return {
-            key: {output.product.recorded.sha256 for output in outputs}
-            for key, outputs in made(journey.store).items() if key[0] in requests and all(map(dataset_media, outputs))
-        }
-
-    before = datasets()
-    stating = set()
-    for key, (digest,) in before.items():
-        (output,) = made(journey.store)[key]
-        with open_array_container(
-            journey.store.object_path(output.ref), expected_descriptor_sha256=output.product.descriptor["descriptor_sha256"],
-        ) as reader:
-            if {"source", "model", "element"} & reader.descriptor.metadata["coords"].keys():
-                stating.add(key)
-    assert stating, before
-    journey.run("analyze", again=True)
-    assert datasets() == before
 
 
 def run_until(journey: Journey) -> None:
@@ -1107,21 +676,6 @@ def resume(journey: Journey) -> None:
     journey.settle(journey.jobs()[-1]["project"])
 
 
-def resume_converted(journey: Journey) -> None:
-    """Resume the continued Train stopped at a checkpoint before its Store was converted, from that checkpoint, to the
-    same result."""
-    from feedbax.persistence.request_restatement import read_conversion
-
-    conversion = read_conversion(journey.store)
-    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "train_c")["results"]}
-    assert request in conversion.ids.values(), (request, conversion.ids)
-    resume(journey)
-    (train,) = [
-        job for job in journey.jobs() if job["data"]["label"] == "Continued" and job["state"] == "succeeded"
-    ]
-    assert train["checkpoint"] is None or train["checkpoint"]["completed_updates"] > 1, train
-
-
 OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "run": lambda journey: journey.run(),
     "again row": lambda journey: journey.run(ROW, again=True),
@@ -1147,21 +701,11 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "restart Host": Journey.restart,
     "restart Host without deliveries": restart_host_without_deliveries,
     "new Host home": Journey.new_home,
-    "format 5 Store": lambda journey: _rewritten(journey, format_five),
-    "format 5 Store and Host": _format_five_with_host,
-    "add summary readers": add_summary_readers,
-    "run converted": run_converted,
-    "remake restated": remake_restated,
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
     "status": status,
     "resume": resume,
-    "resume converted": resume_converted,
-    "status converted": status_converted,
-    "retire set aside": retire_set_aside,
-    "add set-aside reader": add_set_aside_reader,
-    "retire and side run": retire_and_side_run,
     "add reader of the held checkpoint": add_held_reader,
     "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,

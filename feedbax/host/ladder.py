@@ -178,7 +178,7 @@ def _dump(value) -> str:
 
 def _store_id(launch: dict) -> str | None:
     """The id the Store a managed launch writes to states, read through the job's record: a Store this reaches is not
-    converted and not given an id, and one that has none or is at another format gives none."""
+    given an id, and one that has none or is at another format gives none."""
     if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS and launch["payload"].get("canonical_request") is None:
         return None
     root = launch["payload"].get("manifest_root")

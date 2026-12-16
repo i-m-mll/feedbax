@@ -921,15 +921,6 @@ class ObjectInTrash(Refusal, code="object_in_trash", text="Removed to the trash 
     record: Key
 
 
-class RetiredBeforeConversion(
-    Refusal, code="retired_before_conversion", text="Retired before the conversion; it cannot be restored.",
-):
-    """A restore of a retirement made before the Store's conversion of request ids, which would put back results under
-    ids and ref names this release does not read. ``record`` is the retirement's."""
-
-    record: Key
-
-
 class StoreRefused(Refusal, code="store_refused", text="{detail}"):
     """What ``feedbax store`` refuses, as the Store's code words it."""
 
