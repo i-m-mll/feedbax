@@ -10,11 +10,13 @@ from copy import deepcopy
 from fcntl import LOCK_EX, flock
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
@@ -28,6 +30,9 @@ NAME = "populated"
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _BUILD_SECONDS = 600
 _FAST_SIZES = (SMALL, 2 * SMALL)
+_UNUSED_SECONDS = 24 * 3600
+"""A kept project unused this long is removed by the next build. Every worktree shares the kept projects, and those
+of other code stay while a worktree of that code uses them."""
 
 
 def parts() -> tuple[dict, dict, dict]:
@@ -148,15 +153,16 @@ def swept_project(steps: int, width: int) -> Project:
 
 def saved_project(steps: int, folder: Path) -> None:
     """Copy the project of `steps` steps and its saved results to `folder`."""
-    _clone(_kept(steps), folder)
+    clone(_kept(steps), folder)
 
 
 def copy_results(steps: int, folder: Path) -> None:
     """Give a project that `save_project` wrote in `folder` its saved results."""
-    _clone(_kept(steps) / "results", folder / "results")
+    clone(_kept(steps) / "results", folder / "results")
 
 
-def _clone(source: Path, target: Path) -> None:
+def clone(source: Path, target: Path) -> None:
+    """Copy the folder ``source`` to ``target``, sharing its files' blocks where the file system can."""
     target.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         subprocess.run(["cp", "-cRp", str(source), str(target)], check=True, timeout=60)
@@ -183,11 +189,12 @@ def _kept(steps: int) -> Path:
     with (root / ".lock").open("w") as lock:
         flock(lock, LOCK_EX)
         if missing := [size for size in sizes if not kept[size].exists()]:
+            unused = time.time() - _UNUSED_SECONDS
+            for other in root.glob("[0-9]*/*"):
+                if other.is_dir() and other.stat().st_mtime < unused:
+                    shutil.rmtree(other)
             for size in missing:
                 kept[size].parent.mkdir(exist_ok=True)
-                for other in kept[size].parent.iterdir():
-                    if other.is_dir():
-                        shutil.rmtree(other)
             with tempfile.TemporaryDirectory(dir=root) as staging:
                 built = subprocess.run(
                     [sys.executable, "-m", __name__, staging, *map(str, missing)],
@@ -197,6 +204,7 @@ def _kept(steps: int) -> Path:
                     raise RuntimeError(built.stderr)
                 for size in missing:
                     (Path(staging) / str(size) / NAME).rename(kept[size])
+        os.utime(kept[steps])
     return kept[steps]
 
 

@@ -10,7 +10,9 @@ skipped, and so is one that differs from its nearest green first-parent ancestor
 as `scripts.affected_tests` answers for `make test`; it stands on that ancestor's result and gets a memo of its own.
 Otherwise every group runs whole in the job's private checkout, so no merge moves the tree under it. Each pytest runs
 under `scripts.pytest_watch`, which ends one that has stopped: a test that was running then did not finish, which is a
-failure like any other, and the tests that had not started still run.
+failure like any other, and the tests that had not started still run. The whole in-process run is profiled, and when it
+finished in one round its tests' costs replace the record of `scripts.test_costs`, by which `make test` chooses its
+quick tier.
 
 The run keeps findings: a finding is one cause, its tests, one issue, and the session that answers for it. A cause is
 
@@ -59,7 +61,7 @@ from typing import Literal, Protocol
 import psutil
 from ruamel.yaml import YAML
 
-from scripts import post_merge, pytest_watch
+from scripts import post_merge, pytest_watch, test_costs
 from scripts.affected_tests import python_gate
 from scripts.full_suite import (
     GROUPS,
@@ -67,6 +69,7 @@ from scripts.full_suite import (
     SuiteFingerprint,
     build_fingerprint,
     configure_native_threads,
+    cost_order_arguments,
     has_green_memo,
     lease_environment,
     lease_root,
@@ -85,7 +88,7 @@ KEPT_RUNS = 30
 """Folders kept, newest first, of runs that tested their commit, and as many of runs that did not: about two days of
 merges. An intermittent finding ends when its test failed in none of as many finished runs."""
 MERGE_SUBJECT = re.compile(r"^Merge (\S+): ")
-STATE = Path.home() / ".cache" / "feedbax-develop-run"
+STATE = test_costs.RECORD.parent
 SERVE = ("/usr/bin/nice", "/bin/zsh", "-c", "exec uv run --offline python -m scripts.develop_run serve")
 """`serve` from the root checkout, niced so a concurrent deploy slows less. zsh reads the host's shell
 environment, which admits each pytest run the develop run starts."""
@@ -356,7 +359,13 @@ class Checkout:
     log: Path
     runs: list[PytestRun]
     """Every pytest this run started, which its record and its issues show."""
+    costs: Path
+    """The cost record the whole in-process run is ordered by, and then replaces."""
     prepared: tuple[str, Path] | None = None
+
+    @property
+    def profile(self) -> Path:
+        return self.log.parent / "profile.json"
 
     def at(self, sha: str) -> Path:
         """Check out `sha` with its own environment, and return that environment's interpreter."""
@@ -367,7 +376,8 @@ class Checkout:
         return self.prepared[1]
 
     def pytest(self, sha: str, group: Group, roots: Sequence[str], wanted: set[str] | None) -> pytest_watch.Result:
-        """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given."""
+        """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given. A whole in-process run is
+        profiled, into `profile.json` beside the log."""
         python = self.at(sha)
         configure_native_threads()
         root = lease_root()
@@ -375,11 +385,15 @@ class Checkout:
         command = [
             str(python), *pytest_command(["--continue-on-collection-errors"], collection_roots=roots, group=group)[1:],
         ]
+        env = lease_environment(root, scratch)
+        if group == "in-process" and wanted is None:
+            command.extend(["-p", "scripts.pytest_suite_profile", *cost_order_arguments(self.costs, root)])
+            env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
         start = Pressure.now()
         with self.log.open("a", encoding="utf-8") as log:
             log.write(f"\n$ {' '.join(command)}\n")
             result = pytest_watch.run(
-                command, cwd=self.path, env=lease_environment(root, scratch), output=log, wanted=wanted
+                command, cwd=self.path, env=env, output=log, wanted=wanted
             )
         self.runs.append(
             PytestRun(
@@ -627,7 +641,9 @@ def develop_run(
     past = past_runs(state_dir / "runs")
     run_dir = new_run_folder(state_dir / "runs", f"{stamp}-{head_sha[:9]}")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
-    checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs)
+    checkout = Checkout(
+        run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs, state_dir / test_costs.RECORD.name
+    )
     findings = Findings.load(state_dir / "findings.json")
     findings.open = [finding for finding in findings.open if ledger.is_open(finding.issue)]
     findings.save()
@@ -657,6 +673,8 @@ def develop_run(
             if result.finished:
                 finished.add(group)
                 collected[group] = set(result.collected)
+                if group == "in-process" and not result.endings:
+                    _record_costs(repo, state_dir / test_costs.RECORD.name, checkout.profile, head_sha)
             elif result.returncode is None or not found:
                 found.add(_ended(group))
             if result.stuck_exit is not None:
@@ -679,6 +697,20 @@ def develop_run(
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
+
+
+def _record_costs(repo: Path, destination: Path, profile: Path, head: str) -> None:
+    """Replace the cost record at `destination` with that of the whole in-process run profiled in `profile`, when
+    the run wrote a complete profile."""
+    data = json.loads(profile.read_text(encoding="utf-8")) if profile.exists() else {}
+    if not data.get("complete"):
+        return
+    previous = test_costs.read(destination)
+    merges = [] if previous is None else [
+        subject for subject in _git(repo, "log", "--first-parent", "--format=%s", f"{previous['head']}..{head}").splitlines()
+        if MERGE_SUBJECT.match(subject)
+    ]
+    test_costs.write(destination, test_costs.from_profile(data, head=head, previous=previous, merges=merges))
 
 
 def _reads_nothing_new(checkout: Path, green: Commit) -> bool:

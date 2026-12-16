@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.affected_tests import Sources, _changes, _python_gate, python_gate
+from scripts.affected_tests import Sources, _changes, _python_gate, interface_gate, python_gate
 from tests.support.git_fixtures import git_repository, run_fixture_git
 
 
@@ -143,3 +143,24 @@ def test_a_studio_file_selects_the_python_test_that_reaches_it_and_no_other_stud
     assert gate("web/src/words/words.json") == ("selected", ["tests/test_studio_browser_seeds.py"], [])
     assert gate("web/src/map/mark.ts") == ("none", [], [])
     assert gate("web/e2e/studio/fixtures/step.json") == ("all", [], [])
+
+
+def test_the_interface_tests_run_for_a_change_to_the_page_its_browser_tests_or_its_server_and_for_no_other(tmp_path: Path) -> None:
+    root, _ = _repo(tmp_path)
+    for name in ("web/src/view.ts", "web/e2e/studio/view.spec.ts", "feedbax/web/app.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("1\n", encoding="utf-8")
+    run_fixture_git(root, "add", "-A")
+    run_fixture_git(root, "commit", "-q", "-m", "Add Studio")
+
+    def runs(change) -> bool:
+        change()
+        answer = interface_gate(_changes(root, "HEAD"))
+        run_fixture_git(root, "reset", "-q", "--hard", "HEAD")
+        return answer
+
+    assert runs(lambda: (root / "web/src/view.ts").unlink())
+    assert runs(lambda: (root / "web/e2e/studio/view.spec.ts").write_text("2\n", encoding="utf-8"))
+    assert runs(lambda: (root / "feedbax/web/app.py").write_text("2\n", encoding="utf-8"))
+    assert not runs(lambda: _edit(root, "tests/test_core.py", "return 1", "return 2"))
+    assert not runs(lambda: _edit(root, "feedbax/core.py", "VALUE = 1", "VALUE = 2"))
