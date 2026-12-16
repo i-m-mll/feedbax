@@ -384,12 +384,15 @@ class RegisteredOperation:
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         """Output ``name``'s port. Where every input states the size of each of its dimensions and lists the values
         of each coordinate a setting names, as the port an operation reads at run does, an output with
-        a resolver states the size of each of its own: from an input, from a setting, or from those values. One that
+        a resolver states the size of each of its own and of its working arrays: from an input, from a setting, or from
+        those values. One that
         does not is a defect of its resolver."""
         resolved = self._drawn(name, inputs, params)
         if (
             not isinstance(resolved, tuple) and name in self.resolvers and self._sized(inputs, params)
-            and (unsized := sorted(resolved.dimensions - resolved.element_sizes.keys()))
+            and (unsized := sorted(
+                {*resolved.dimensions, *(dim for dims in resolved.working for dim in dims)} - resolved.element_sizes.keys()
+            ))
         ):
             raise TypeError(f"The resolver of {self.definition.key}'s {name} states no size for {unsized}.")
         return resolved
@@ -473,6 +476,7 @@ class RegisteredOperation:
         fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": without_coordinate_roles(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
+            "working": resolved.working,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,
             ) | resolved.element_sizes,

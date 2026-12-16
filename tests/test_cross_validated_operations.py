@@ -10,7 +10,10 @@ from feedbax.builtins.cross_validated_operations import (
     PairVarianceParameters, ProductParameters, cross_validated_product, variance_without_pair,
 )
 from feedbax.dataset import Dataset, Variable
-from feedbax.host import light_worker
+from feedbax.host import light_worker, memory
+from feedbax.host.light_worker import JobStep, run_job
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from tests.support.light_job import STATES, analysis_request, made_output, no_scratch, published_member
 
 UNITS, NETWORKS, COORDINATES, TIMES, DRAWS = 6, 2, 4, 3, 12
 
@@ -140,3 +143,41 @@ def test_a_resampled_scale_and_a_taken_twin_are_refused_at_plan():
         cross_validated_product(dataset=taken, scales={}, params=ProductParameters(
             unit="replicate", over="coordinate", between=("network",),
         ))
+
+
+def test_a_product_job_claims_its_gram_term_and_is_cut_along_a_mapped_dimension(tmp_path, monkeypatch):
+    """Caught: a job sized by its inputs and outputs alone, when the products of every pair of units it holds are
+    larger than either, or blocks whose products differ from the job run whole."""
+    units, coordinates, times = 40, 4, 6
+    rng = np.random.default_rng(5)
+    data = Dataset.from_arrays({
+        name: Variable(rng.normal(size=(units, coordinates, times)), ("replicate", "coordinate", "time"), dtype="float")
+        for name in ("d", "v")
+    }, schema_id="tests.vectors")
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    operation = light_worker.operation_application().operations.resolve("feedbax.cross_validated_product")
+    request = analysis_request(f"analyze:{'1' * 64}", "feedbax.cross_validated_product", STATES, {
+        "unit": "replicate", "over": "coordinate",
+    })
+    step = JobStep(request, operation, {"dataset": (published_member(store, data),)}, {"product": True})
+    _, whole = made_output(store, run_job(store, [step], "whole", scratch=no_scratch)[request.id])
+    claims, cut_along = [], []
+    take = light_worker._take
+
+    def taking(dataset, dimension, span):
+        cut_along.append(dimension)
+        return take(dataset, dimension, span)
+
+    def granting(need, least, **_):
+        claims.append((need, least))
+        return memory.Grant(least)
+
+    monkeypatch.setattr(light_worker, "_take", taking)
+    monkeypatch.setattr(memory, "claim", granting)
+    _, cut = made_output(store, run_job(store, [step], "cut", scratch=no_scratch)[request.id])
+    gram = (2 * units) ** 2 * times * 8
+    inputs_and_output = (2 * units * coordinates + 2 * 2) * times * 8
+    ((need, least),) = claims
+    assert gram > inputs_and_output and need >= gram and least >= gram / times
+    assert set(cut_along) == {"time"}
+    np.testing.assert_allclose(cut["product"], whole["product"], rtol=1e-12)
