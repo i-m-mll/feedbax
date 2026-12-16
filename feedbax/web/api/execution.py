@@ -32,8 +32,9 @@ from feedbax.execution.trial_resolution import preview_trial_source, resolve_tri
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime._graph_key_schedule import map_trial_samples, model_initialization_key, sample_training_trials
 from feedbax.tasks.document import PendingTrial, TaskParameters
+from feedbax.web.reads import StudioRoute, read
 
-router = APIRouter()
+router = APIRouter(route_class=StudioRoute)
 
 
 class _TrialSampleOptions(StrictModel):
@@ -91,6 +92,7 @@ _DTYPES = {ValueBase.BOOLEAN: jnp.bool_, ValueBase.INTEGER: jnp.int32, ValueBase
 
 
 @router.post("/task-trials/sample", response_model=TaskTrialSampleResponse)
+@read
 def sample_task_trials(
     payload: TaskTrialSampleRequest | StudioRunTaskTrialSampleRequest,
     request: Request,

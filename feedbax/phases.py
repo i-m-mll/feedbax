@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from functools import wraps
 from threading import Lock, RLock
 
+from feedbax.keeping import ReadGone, permit_given_up
 from feedbax.process_usage import process_usage
 
 _LOG = logging.getLogger("uvicorn.error")
@@ -46,7 +47,7 @@ class _StoreWaits:
     def waiting(self) -> Iterator[None]:
         started = time.perf_counter()
         try:
-            with waiting("the Store"):
+            with waiting("the Store", drops=False):
                 yield
         finally:
             waited = time.perf_counter() - started
@@ -87,11 +88,14 @@ def requested() -> Iterator[Request]:
 
 
 @contextmanager
-def waiting(what: str) -> Iterator[None]:
-    """The block is time the request this context answers, if any, waits for ``what``."""
+def waiting(what: str, *, drops: bool = True) -> Iterator[None]:
+    """The block is time the request this context answers, if any, waits for ``what``. A read holds no permit in it, and
+    ends with it if its client has gone (`feedbax.keeping`), unless ``drops`` is false: for a wait inside work that
+    others share."""
     started = time.perf_counter()
     try:
-        yield
+        with permit_given_up(drops=drops):
+            yield
     finally:
         waited(what, started)
 
@@ -105,8 +109,12 @@ def waited(what: str, since: float) -> None:
 @contextmanager
 def taken(lock: Lock | RLock, what: str) -> Iterator[None]:
     """Hold ``lock``; the time until it is taken is a wait for ``what``."""
-    with waiting(what):
-        lock.acquire()
+    try:
+        with waiting(what):
+            lock.acquire()
+    except ReadGone:
+        lock.release()
+        raise
     try:
         yield
     finally:

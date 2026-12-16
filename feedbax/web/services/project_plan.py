@@ -202,7 +202,7 @@ from feedbax.jobs import (
     stream_events,
 )
 from feedbax.job_status import host_absent
-from feedbax.keeping import underway
+from feedbax.keeping import noted, underway, wait_for_reads
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -1970,6 +1970,7 @@ class ProjectPlanService:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
         does, ends its check without a word."""
         self._closing.set()
+        noted()
 
     def close(self) -> None:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
@@ -2211,11 +2212,12 @@ class ProjectPlanService:
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
         """Read the steps ``check`` has queued, a batch at a time, until none is left; each batch under the number of
-        the check that was latest when it was taken.
+        the check that was latest when it was taken, and taken while no read holds or waits for a permit.
 
         A batch that fails is recorded as failed and sent to the event connections, and the checks go on.
         """
         while True:
+            wait_for_reads(self._closing.is_set)
             with kept.lock:
                 batch = tuple(dict.fromkeys(check.queue))
                 check.queue.clear()

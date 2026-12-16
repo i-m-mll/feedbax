@@ -71,12 +71,13 @@ from feedbax.contracts.studio_scene import (
     StudioSceneGeometryResponse,
 )
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
+from feedbax.web.reads import StudioRoute, read
 from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import revision_changed
 from feedbax.project_location import ProjectFolderInvalid
 
 
-router = APIRouter(prefix="/api/projects", tags=["projects"])
+router = APIRouter(prefix="/api/projects", tags=["projects"], route_class=StudioRoute)
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -90,6 +91,7 @@ def _project_response[Result](response: Response, operation: Callable[[], Result
 
 
 @router.get("/authoring/catalog")
+@read
 def read_authoring_catalog(request: Request, response: Response) -> StudioAuthoringCatalog:
     from feedbax.studio.authoring import studio_authoring_catalog
 
@@ -99,6 +101,7 @@ def read_authoring_catalog(request: Request, response: Response) -> StudioAuthor
 
 
 @router.post("/{project_id}/authoring/train/{step_id}")
+@read
 def read_train_authoring(
     project_id: ProjectName,
     step_id: ProjectName,
@@ -150,6 +153,7 @@ def read_train_authoring(
 
 
 @router.post("/{project_id}/authoring/train/{step_id}/start")
+@read
 def start_train_step(
     project_id: ProjectName, step_id: ProjectName, body: StudioTrainStartRequest, request: Request, response: Response,
 ) -> StudioTrainStartEdit:
@@ -161,6 +165,7 @@ def start_train_step(
 
 
 @router.post("/{project_id}/authoring/steps/{step_id}/input")
+@read
 def bind_step_input(
     project_id: ProjectName, step_id: ProjectName, body: StudioInputBindingRequest, request: Request, response: Response,
 ) -> StudioInputBindingEdit:
@@ -172,6 +177,7 @@ def bind_step_input(
 
 
 @router.post("/{project_id}/authoring/train/{step_id}/fields")
+@read
 def project_train_numeric_fields(
     project_id: ProjectName, step_id: ProjectName, body: TrainFieldRequest, request: Request, response: Response,
 ) -> TrainFieldResponse:
@@ -212,6 +218,7 @@ def project_train_numeric_fields(
 
 
 @router.post("/{project_id}/authoring/checkpoint-rule", response_model_exclude_unset=True)
+@read
 def edit_checkpoint_rule(
     project_id: ProjectName, body: StudioCheckpointRuleRequest, request: Request, response: Response,
 ) -> StudioCheckpointRuleEdit:
@@ -223,6 +230,7 @@ def edit_checkpoint_rule(
 
 
 @router.post("/{project_id}/authoring/run-rule")
+@read
 def check_run_rule(
     project_id: ProjectName, body: StudioRunRuleRequest, request: Request, response: Response,
 ) -> StudioRunRuleCheck:
@@ -230,6 +238,7 @@ def check_run_rule(
 
 
 @router.post("/{project_id}/authoring/subset-to-rows", response_model_exclude_unset=True)
+@read
 def prepare_subset_to_rows(
     project_id: ProjectName, body: StudioSubsetToRowsRequest, request: Request, response: Response,
 ) -> StudioSubsetToRowsEdit:
@@ -237,6 +246,7 @@ def prepare_subset_to_rows(
 
 
 @router.post("/{project_id}/authoring/sets", response_model_exclude_unset=True)
+@read
 def prepare_set_edit(
     project_id: ProjectName, body: StudioSetEditRequest, request: Request, response: Response,
 ) -> StudioSetEdit:
@@ -246,6 +256,7 @@ def prepare_set_edit(
 
 
 @router.post("/{project_id}/authoring/set-view", response_model_exclude_unset=True)
+@read
 def read_set_view(
     project_id: ProjectName, body: StudioSetViewRequest, request: Request, response: Response,
 ) -> StudioSetView:
@@ -258,6 +269,7 @@ def read_set_view(
 
 
 @router.post("/{project_id}/authoring/set-members")
+@read
 def read_set_members(
     project_id: ProjectName, body: StudioSetMembersRequest, request: Request, response: Response,
 ) -> StudioSetMembers:
@@ -267,6 +279,7 @@ def read_set_members(
 
 
 @router.post("/{project_id}/authoring/sets-offered")
+@read
 def read_sets_offered(
     project_id: ProjectName, body: StudioSetsOfferedRequest, request: Request, response: Response,
 ) -> StudioSetsOffered:
@@ -276,6 +289,7 @@ def read_sets_offered(
 
 
 @router.post("/{project_id}/authoring/removed-runs")
+@read
 def review_removed_runs(
     project_id: ProjectName, body: StudioRemovedRunsRequest, request: Request, response: Response,
 ) -> StudioRemovedRuns:
@@ -285,6 +299,7 @@ def review_removed_runs(
 
 
 @router.post("/{project_id}/authoring/trials")
+@read
 def read_trial_authoring(
     project_id: ProjectName, body: StudioTrialAuthoringRequest, request: Request, response: Response,
 ) -> StudioTrialAuthoring:
@@ -297,6 +312,7 @@ def read_trial_authoring(
 
 
 @router.post("/{project_id}/authoring/documents/choose")
+@read
 def choose_document(
     project_id: ProjectName, body: StudioDocumentChoiceRequest, request: Request, response: Response,
 ) -> StudioDocumentChoice:
@@ -309,6 +325,7 @@ def choose_document(
 
 
 @router.post("/{project_id}/authoring/trials/expression-menu")
+@read
 def read_trial_expression_menu(
     project_id: ProjectName, body: StudioTrialExpressionMenuRequest, request: Request, response: Response,
 ) -> ExpressionPartSite:
@@ -325,6 +342,7 @@ def read_trial_expression_menu(
 
 
 @router.post("/{project_id}/authoring/analyze")
+@read
 def read_analyze_authoring(
     project_id: ProjectName, body: StudioAnalyzeRequest, request: Request, response: Response,
 ) -> StudioAnalyzeAuthoring:
@@ -336,6 +354,7 @@ def read_analyze_authoring(
 
 
 @router.post("/{project_id}/scene/geometry")
+@read
 def read_scene_geometry(
     project_id: ProjectName, body: StudioSceneGeometryRequest, request: Request, response: Response,
 ) -> StudioSceneGeometryResponse:
@@ -379,6 +398,7 @@ def read_scene_geometry(
 
 
 @router.get("/examples")
+@read
 def list_project_examples(request: Request, response: Response) -> StudioProjectExamples:
     return _project_response(response, lambda: StudioProjectExamples(examples=[
         StudioProjectExample(id=key, name=example.label)
@@ -387,6 +407,7 @@ def list_project_examples(request: Request, response: Response) -> StudioProject
 
 
 @router.get("/{project_id}", response_model_exclude_unset=True)
+@read
 def read_project(
     project_id: ProjectName, request: Request, response: Response
 ) -> StudioProjectSnapshot:
@@ -408,6 +429,7 @@ def patch_project(
 
 
 @router.post("/{project_id}/members", response_model_exclude_unset=True)
+@read
 def read_project_members(
     project_id: ProjectName, body: StudioProjectMembersRead, request: Request, response: Response,
 ) -> StudioProjectMembers:
@@ -433,6 +455,7 @@ def replay_project(
 
 
 @router.post("/{project_id}/model/connections")
+@read
 def review_model_connections(
     project_id: ProjectName, body: ModelConnectionReviewRequest, request: Request, response: Response,
 ) -> ModelConnectionReview:
@@ -442,6 +465,7 @@ def review_model_connections(
 
 
 @router.post("/{project_id}/model/projection", response_model_exclude_unset=True)
+@read
 def read_model_projection(
     project_id: ProjectName, body: ModelProjectionRequest, request: Request, response: Response,
 ) -> ModelProjection:
@@ -463,6 +487,7 @@ def edit_model(
 
 
 @router.post("/{project_id}/model/attachment-defaults")
+@read
 def read_model_attachment_defaults(
     project_id: ProjectName, body: ModelAttachmentDefaultsRequest, request: Request, response: Response,
 ) -> ModelAttachmentDefaults:
@@ -475,6 +500,7 @@ def read_model_attachment_defaults(
 
 
 @router.post("/{project_id}/model/fields")
+@read
 def project_model_fields(
     project_id: ProjectName, body: ModelFieldRequest, request: Request, response: Response,
 ) -> ModelFieldResponse:
@@ -498,6 +524,7 @@ def undo_model(
 
 
 @router.post("/{project_id}/model/evaluate-model", response_model_exclude_unset=True)
+@read
 def read_evaluate_model(
     project_id: ProjectName, body: EvaluateModelRequest, request: Request, response: Response,
 ) -> EvaluateModelState:
@@ -526,6 +553,7 @@ def put_project_presentation(
 
 
 @router.get("")
+@read
 def list_projects(request: Request, response: Response) -> StudioProjectList:
     return _project_response(response, request.app.state.project_folders.list_projects)
 
@@ -573,6 +601,7 @@ def delete_project(project_id: ProjectName, request: Request, response: Response
 
 
 @router.get("/{project_id}/open", response_model_exclude_unset=True)
+@read
 def open_project(project_id: ProjectName, request: Request, response: Response) -> StudioProjectOpened:
     cursor = studio_cursor(request.app.state.journal.cursor)
 
@@ -602,6 +631,7 @@ def create_project_file(
 
 
 @router.post("/{project_id}/files/read")
+@read
 def read_project_files(
     project_id: ProjectName, body: StudioAuthoredFilesRead, request: Request, response: Response,
 ) -> StudioAuthoredFiles:
@@ -609,6 +639,7 @@ def read_project_files(
 
 
 @router.post("/{project_id}/members/name")
+@read
 def name_project_member(
     project_id: ProjectName, body: StudioMemberNameRequest, request: Request, response: Response,
 ) -> StudioMemberName:

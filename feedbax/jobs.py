@@ -719,7 +719,10 @@ class PlanJobReader:
                 ) else None,
             )
 
+        from feedbax.planner.compile_session import give_way
+
         for job, known in shown:
+            give_way()
             attempt = project(job, job["id"] in read, job["request"] in asked)
             attempts.setdefault(job["request"], []).append(attempt)
             for address in known:

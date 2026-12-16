@@ -21,6 +21,8 @@ from feedbax.contracts.refusal import Refusal, RefusalKind, Refused, defect_ref
 _log = logging.getLogger(__name__)
 
 STATUS: dict[RefusalKind, int] = {"refused": 422, "conflict": 409, "unavailable": 503}
+CLIENT_GONE = 499
+"""The status of a read dropped because its client has gone, which nobody receives."""
 _NO_STORE = {"Cache-Control": "no-store"}
 _PRECEDENCE: tuple[RefusalKind, ...] = ("unavailable", "conflict", "refused")
 

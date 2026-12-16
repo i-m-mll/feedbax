@@ -10074,6 +10074,42 @@ export const gpuComputeSlots = 1;
 export const defaultLongRunThreshold = 30;
 export const defaultPlanAfterUpdate = 7;
 
+/** The paths of the POST requests that only read, as each route declares itself. */
+export const readPaths: readonly string[] = [
+  "/api/projects/{project_id}/run-details",
+  "/api/projects/{project_id}/result-keeping/edit",
+  "/api/projects/{project_id}/result-keeping/planned-outputs",
+  "/api/projects/{project_id}/result-keeping/outputs",
+  "/api/projects/{project_id}/evaluate-replay",
+  "/api/projects/{project_id}/evaluate-objective",
+  "/api/projects/{project_id}/authoring/train/{step_id}",
+  "/api/projects/{project_id}/authoring/train/{step_id}/start",
+  "/api/projects/{project_id}/authoring/steps/{step_id}/input",
+  "/api/projects/{project_id}/authoring/train/{step_id}/fields",
+  "/api/projects/{project_id}/authoring/checkpoint-rule",
+  "/api/projects/{project_id}/authoring/run-rule",
+  "/api/projects/{project_id}/authoring/subset-to-rows",
+  "/api/projects/{project_id}/authoring/sets",
+  "/api/projects/{project_id}/authoring/set-view",
+  "/api/projects/{project_id}/authoring/set-members",
+  "/api/projects/{project_id}/authoring/sets-offered",
+  "/api/projects/{project_id}/authoring/removed-runs",
+  "/api/projects/{project_id}/authoring/trials",
+  "/api/projects/{project_id}/authoring/documents/choose",
+  "/api/projects/{project_id}/authoring/trials/expression-menu",
+  "/api/projects/{project_id}/authoring/analyze",
+  "/api/projects/{project_id}/scene/geometry",
+  "/api/projects/{project_id}/members",
+  "/api/projects/{project_id}/model/connections",
+  "/api/projects/{project_id}/model/projection",
+  "/api/projects/{project_id}/model/attachment-defaults",
+  "/api/projects/{project_id}/model/fields",
+  "/api/projects/{project_id}/model/evaluate-model",
+  "/api/projects/{project_id}/files/read",
+  "/api/projects/{project_id}/members/name",
+  "/api/execution/task-trials/sample"
+];
+
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
 export const firstTrainTask: Document = {

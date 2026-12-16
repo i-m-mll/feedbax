@@ -6,7 +6,8 @@ revision changed, as the same part, and compiles only the others. An earlier sta
 the plans of earlier revisions stay readable while something holds their state.
 
 One thread compiles a session's steps, one top-level step at a time under the session's lock. A request names the steps
-it needs in one state and waits for them and the steps they read, and for no other; with nothing waiting, the thread
+it needs in one state and waits for them and the steps they read, and for no other; a read whose client goes
+withdraws what it asked for, and the step in progress is finished. With nothing waiting, the thread
 compiles the remaining steps of the latest state in the compiler's order until the session is cancelled, starting each
 only while the process answers no request (`answering`): a step nothing waits for would otherwise slow every request
 for its whole length. A session that only an `unasked` read has asked compiles no more than that read asks for, so that
@@ -28,7 +29,7 @@ import logging
 from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
-from feedbax.keeping import noted, underway, wait_until_quiet
+from feedbax.keeping import noted, read_gone, underway, wait_until_quiet, woken_when_gone
 from feedbax.phases import taken, waiting
 from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.project_plan import (
@@ -106,13 +107,14 @@ class _Requests:
 
 
 _requests = _Requests()
-_unasked: ContextVar[bool] = ContextVar("unasked", default=False)
+_unasked: ContextVar[Callable[[], bool] | None] = ContextVar("unasked", default=None)
+"""In a read nobody has asked for, whether it has ended."""
 
 
 @contextmanager
-def unasked() -> Iterator[None]:
-    """What this thread reads in the block, nobody has asked for."""
-    token = _unasked.set(True)
+def unasked(ended: Callable[[], bool]) -> Iterator[None]:
+    """What this thread reads in the block, nobody has asked for, and it is to stop once ``ended``."""
+    token = _unasked.set(ended)
     try:
         yield
     finally:
@@ -120,7 +122,13 @@ def unasked() -> Iterator[None]:
 
 
 def is_unasked() -> bool:
-    return _unasked.get()
+    return _unasked.get() is not None
+
+
+def give_way() -> None:
+    """Between two parts of a read: an `unasked` one waits here as it does between steps (`wait_for_quiet`)."""
+    if (ended := _unasked.get()) is not None:
+        wait_for_quiet(ended)
 
 
 def wait_for_quiet(ended: Callable[[], bool]) -> None:
@@ -357,13 +365,27 @@ class CompileSession:
                 self._waiting.append(state)
             self._run()
             self._changed.notify_all()
-            with waiting("a compile"):
-                while demand.plan is None and state.failure is None:
-                    self._changed.wait()
+            try:
+                with waiting("a compile"), woken_when_gone(self._wake):
+                    while demand.plan is None and state.failure is None and not read_gone():
+                        self._changed.wait()
+            finally:
+                if demand.plan is None:
+                    self._withdraw(state, demand)
             if demand.plan is None:
                 assert state.failure is not None
                 raise state.failure
             return demand.plan
+
+    def _wake(self) -> None:
+        with self._changed:
+            self._changed.notify_all()
+
+    def _withdraw(self, state: CompileState, demand: _Demand) -> None:
+        """Wait no more for ``demand``. Called holding ``_changed``."""
+        state.demands = [other for other in state.demands if other is not demand]
+        if not state.demands and state.prepared is not None:
+            self._waiting = [waiting for waiting in self._waiting if waiting is not state]
 
     def _progress(self, state: CompileState) -> tuple[ProjectPlan, tuple[StepAt, ...]]:
         with self._changed:
