@@ -381,13 +381,13 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     source, source_object = request(source_id)
     role, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
     with jax.enable_x64():
-        products = light_worker._compute_products(store, source, {}, "synthesized", role, provider)
+        products = light_worker._compute_products(store, source, {}, role, provider)()
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,
             declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
-        ).model_dump(mode="json"),
-        "synthesized", source_id, delivered({"kind": "light", "model": None, "origins": {}}), products,
+        ),
+        "synthesized", delivered({"kind": "light", "model": None, "origins": {}}), products,
         provider=asdict(provider.source),
     )
     assert set(products) == {"model", "diagnostic"}

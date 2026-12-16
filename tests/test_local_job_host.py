@@ -356,12 +356,12 @@ def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_
     finished = Store.finished
     died = []
 
-    def die_once(self, row, outcome):
+    def die_once(self, row, outcome, **settled):
         if row["id"] == job.id and not died:
             died.append(row["id"])
             # The Host ends here, before the terminal is committed, as a Host process killed here would.
             raise asyncio.CancelledError
-        return finished(self, row, outcome)
+        return finished(self, row, outcome, **settled)
 
     monkeypatch.setattr(Store, "finished", die_once)
     admit(local_host, "attempt", job)

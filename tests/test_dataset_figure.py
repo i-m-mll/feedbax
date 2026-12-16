@@ -174,7 +174,7 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
         key=ALONE_KEY, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
-    saved = _compute(store, request, bindings, "render-attempt", *validate_light_request(request, registry=operation_application()))
+    saved = _compute(store, request, bindings, *validate_light_request(request, registry=operation_application()))()
     product = store.get_object(success_content_ref(saved.content))
     assert product == figure.to_json().encode()
     parsed = FigureProduct.model_validate_json(product)
@@ -267,7 +267,7 @@ def test_velocity_report_references_the_saved_band_with_condition_order_and_phys
         content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
-    saved = _compute(store, request, bindings, "render-attempt", *validate_light_request(request, registry=operation_application()))
+    saved = _compute(store, request, bindings, *validate_light_request(request, registry=operation_application()))()
     content = saved.content
     report = ReportDocument.model_validate({
         "title": "Saved figure",

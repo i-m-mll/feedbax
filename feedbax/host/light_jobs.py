@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -51,7 +51,6 @@ from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
 if TYPE_CHECKING:
@@ -124,7 +123,6 @@ def checkpoint_input(inputs: JobInputs) -> tuple[tuple[BoundMember, ...], Evalua
             raise ValueError("A light job's model input is its exact checkpoint input.")
 
 
-_PRODUCTS = TypeAdapter(Products)
 _PROVIDER = TypeAdapter(DistributionSource)
 
 
@@ -363,19 +361,6 @@ def report_artifacts(
     return documents, assets
 
 
-def staged_product(product: ReceiptProduct) -> ContentObjectRef | ContentTreeRef:
-    """What a worker stages in the Store for `product` until its receipt names it: its content, or the descriptor
-    object of a product the Store does not keep."""
-    if isinstance(product, NotKeptProduct):
-        return product.descriptor_object
-    return success_content_ref(product.content)
-
-
-def draft_products(products: object) -> Products:
-    """The products of a light worker's result, as its event carries them."""
-    return _PRODUCTS.validate_python(products)
-
-
 def _verify_dataset_output(
     store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
     restriction_of: Dataset | None = None,
@@ -403,7 +388,7 @@ def _verify_dataset_output(
         verify_dataset(dataset, port, check_dtypes=True)
 
 
-def _verify_staged_product(
+def _verify_product(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
     bindings: Bindings,
@@ -490,11 +475,10 @@ def _verify_operation_output(
 
 
 def publish_light_success(
-    payload: Mapping[str, object],
+    delivery: LightDelivery,
     job_id: str,
-    request_id: str,
     inputs: JobInputs,
-    products: object,
+    products: Products,
     *,
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
@@ -502,16 +486,14 @@ def publish_light_success(
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> PublishedSuccess:
-    """Bind the delivered ``inputs`` independently and commit the Host-accepted attempt.
+    """Check ``products``, which the light job ``job_id`` made, against its request and the delivered ``inputs``, and
+    commit its receipt; the caller holds the Store's lock.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 
-    delivery = LightDelivery.model_validate(payload)
-    if delivery.request.id != request_id:
-        raise ValueError("Light delivery differs from the Host request ID")
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
-    result = _PRODUCTS.validate_python(products)
+    result = products
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(delivery.request)
@@ -538,11 +520,8 @@ def publish_light_success(
             items=delivery.items,
         )
         if view.attempt_ref(job_id) is None:
-            staged = staged_outputs(store, job_id)
-            if any(staged_product(product) not in staged for product in ordered):
-                raise ValueError("Managed product differs from the exact staged attempt output")
             for product in ordered:
-                _verify_staged_product(
+                _verify_product(
                     store, request, bindings, product, definition,
                     scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                 )

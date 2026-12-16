@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
-from feedbax.contracts.artifact_custody import ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     HeldTrainSubject, Product, RequestObject, last_checkpoint, read_success_request,
@@ -43,7 +43,8 @@ from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.contracts.refusal import CannotRunRequest, Place, Refused
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
-from feedbax.persistence.evidence import stage_outputs
+from feedbax.host.evaluate_success import publish_evaluate
+from feedbax.host.publication import publish_result, published
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
 from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
@@ -86,6 +87,7 @@ if TYPE_CHECKING:
     from feedbax.dataset import Dataset
     from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.runtime.graph import Graph
+    from feedbax.persistence.effective_success import PublishedSuccess
     from feedbax.contracts.retained_state import RetainedStateField
     from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.execution.trial_execution import TrialEvaluation
@@ -844,12 +846,14 @@ def main(argv: Sequence[str]) -> int:
             events.phase("finalizing")
             scratch = ImmutableArtifactBlobProvider(delivery.scratch)
             held = {
-                name: hold_dataset(store, scratch, output, job_id) for name, output in outputs.items()
+                name: hold_dataset(scratch, output) for name, output in outputs.items()
                 if custody(request.produces, name) is Custody.NOT_KEPT
             }
             encoded = {name: encode_dataset(output) for name, output in outputs.items() if name not in held}
-            with store._exclusive_lock():
+
+            def write(evidence: ContentObjectRef | None) -> tuple[JobReceipt, PublishedSuccess]:
                 refs = {name: publish_encoded(store, items) for name, items in encoded.items()}
+                descriptors = {name: store.store_object(raw) for name, (_, raw) in held.items()}
                 resolved = (
                     store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
                     if effective is not None else None
@@ -864,7 +868,8 @@ def main(argv: Sequence[str]) -> int:
                     model_origin=model_origin,
                     provenance=provenance,
                     artifacts=[
-                        states_artifact(name, refs[name]) if name in refs else states_artifact(name, *held[name])
+                        states_artifact(name, refs[name]) if name in refs
+                        else states_artifact(name, held[name][0], descriptors[name])
                         for name in outputs
                     ],
                     summary_metrics=summary,
@@ -873,12 +878,21 @@ def main(argv: Sequence[str]) -> int:
                 manifest_ref = store.bind_manifest(
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
-                stage_outputs(
-                    store, job_id, manifest_ref.object, *(ref.object_ref for ref in refs.values()),
-                    *((resolved,) if resolved is not None else ()),
+                receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
+                return receipt, publish_evaluate(
+                    store, request, receipt, attempt=job_id, binding=binding, target=delivery.target,
+                    execution_evidence=evidence, predecessor=delivery.predecessor,
                 )
-        receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
-        return events.result(_Result("succeeded", receipt=receipt.model_dump(mode="json")))
+
+            receipt, success = publish_result(store, write)
+        # The outputs the job made: its receipt also restates those of the result it adds to.
+        made = {
+            role: tuple(product for product in items if custody(request.produces, product.name) is not Custody.NOT_MADE)
+            for role, items in success.receipt.products.items()
+        }
+        return events.result(_Result(
+            "succeeded", receipt=receipt.model_dump(mode="json"), published=published(success, made),
+        ))
     except CannotRun as error:
         return events.result(_Result("failed", error=CannotRunRequest(
             detail=error.reason, at=Place(path=error.path),

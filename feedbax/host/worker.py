@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .delivery import Delivery
-from .io import EVIDENCE_FILE, GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
+from .io import GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, receive, write_json
 from .jax_cache import install_when_imported
 from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT
 from .source_roster import SourceRoster
@@ -316,23 +316,11 @@ def _execute(
 
 
 def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.validity.environment import EnvironmentMismatch
-    from feedbax.persistence.evidence import release_staged, stage_evidence
 
-    root = Path(message["store_root"])
     try:
-        with recorder.delivery(message["job_id"], root, log.parent):
-            status = int(entrypoint(argv) or 0)
-            if status == 0 and (read_worker_result(log) or {}).get("outcome") == "succeeded":
-                store = ImmutableArtifactBlobProvider(root)
-                ref = stage_evidence(store, lambda: recorder.snapshot(store))
-                try:
-                    write_json(log.with_name(EVIDENCE_FILE), ref.model_dump(mode="json"))
-                except OSError:
-                    release_staged(store, message["job_id"])
-                    raise
-            return status
+        with recorder.delivery(message["job_id"], Path(message["store_root"]), log.parent):
+            return int(entrypoint(argv) or 0)
     except EnvironmentMismatch as error:
         print(error, file=sys.stderr)
         append(log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch"}}, sync=True)

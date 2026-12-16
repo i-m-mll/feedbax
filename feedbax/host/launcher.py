@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .io import EVIDENCE_FILE, TOKEN_ENV, append, read_worker_result
+from .io import TOKEN_ENV, append, read_worker_result
 from .python import python_argv
 
 BOOTSTRAP = """\
@@ -68,10 +68,7 @@ def record_terminal(log: Path, status: int, *, require_result: bool, token: str)
         accepted.get("kind") == "accepted"
         and accepted["data"].get("token") == token
     ):
-        outcome = _outcome(log, status, require_result)
-        if outcome["outcome"] == "succeeded" and (evidence := log.with_name(EVIDENCE_FILE)).is_file():
-            outcome["execution_evidence"] = json.loads(evidence.read_bytes())
-        append(log, "terminal", outcome, sync=True)
+        append(log, "terminal", _outcome(log, status, require_result), sync=True)
 
 
 def main(control_fd: str, profile_path: str) -> int:

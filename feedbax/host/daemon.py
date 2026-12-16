@@ -50,7 +50,7 @@ from feedbax.host.protocol import (
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
-from feedbax.host.store import TERMINAL, Store, StorePublicationPending
+from feedbax.host.store import TERMINAL, Store
 from feedbax.process_state import IDLE_SECONDS, Use
 
 _log = logging.getLogger("feedbax.host")
@@ -322,7 +322,6 @@ class Host:
         self.owner_exited = False
         self.force_started: dict[str, float] = {}
         self.identity_errors: set[str] = set()
-        self.publication_errors: dict[str, str] = {}
         self.last_clock_delta = time.time() - time.monotonic()
         self.use = Use(idle_exit_seconds)
 
@@ -822,6 +821,7 @@ class Host:
         paths["scratch"].mkdir(parents=True, exist_ok=True)
         paths["held"] = self.store.held.root
         write_json(paths["input"], launch["payload"])
+        data = json.loads(row["data"])
         bound_inputs_sha256 = None
         if delivered is not None:
             paths["bound_inputs"] = paths["directory"] / "bound-inputs.json"
@@ -860,8 +860,8 @@ class Host:
                 })
             self.store.db.execute(
                 """UPDATE jobs SET state='assigned', delivery=?, worker_pid=?, worker_token=?,
-                   event_offset=0 WHERE id=?""",
-                (delivery, worker.pid, worker.token, row["id"]),
+                   event_offset=0, bound_inputs_sha256=? WHERE id=?""",
+                (delivery, worker.pid, worker.token, bound_inputs_sha256, row["id"]),
             )
             if not worker.ready:
                 data = {"phase": "importing" if launch["warm_entrypoint"] else "starting"}
@@ -881,6 +881,7 @@ class Host:
                 "entrypoint": launch["warm_entrypoint"],
                 "bound_inputs_sha256": bound_inputs_sha256,
                 "live_evaluate_sha256": live_evaluate_sha256,
+                "attempt": {name: data[name] for name in ("target", "predecessor") if data.get(name) is not None},
                 "startup_log": str(worker.profile_dir / "startup.log"),
                 "expires_at": self.session.state.expires_at if self.session is not None else None,
             }
@@ -892,7 +893,7 @@ class Host:
             self._close_control(worker)
 
     def _read_job_events(self, row: sqlite3.Row, paths: dict[str, Path]) -> bool:
-        """Read complete worker events. Return true while more remain or a publication is pending."""
+        """Read complete worker events. Return true while more remain."""
         try:
             stream = paths["event_log"].open("rb")
         except FileNotFoundError:
@@ -937,13 +938,6 @@ class Host:
                             row = self.store.get(row["id"])
                         self.store.ingest(row, kind, data)
                         terminal = kind == "terminal"
-                        if terminal:
-                            self.publication_errors.pop(row["id"], None)
-                    except StorePublicationPending as error:
-                        if self.publication_errors.get(row["id"]) != str(error):
-                            self.publication_errors[row["id"]] = str(error)
-                            self._host_line(row, f"Store publication pending: {error}")
-                        return True
                     except (KeyError, TypeError, ValueError) as error:
                         self._event_error(row, error)
                 self.store.db.execute(

@@ -57,8 +57,9 @@ class _Result:
     receipt: Mapping[str, str] | None = None
     error: Mapping[str, str] | None = None
     completion: Mapping[str, Any] | None = None
-    model_product: Mapping[str, Any] | None = None
     store_publication_error: Mapping[str, str] | None = None
+    published: Mapping[str, Any] | None = None
+    """What the result states of the receipt the worker wrote (`feedbax.host.publication.published`)."""
 
 
 @dataclass
@@ -116,6 +117,8 @@ class _Events:
         self.current_phase = "importing"
         self.completed_updates = 0
         self.checkpoint: PublishedTrainingCheckpoint | None = None
+        self.store: ImmutableArtifactBlobProvider | None = None
+        """The Store of the delivery's Train, once it is known."""
 
     def elapsed(self) -> float:
         return time.perf_counter() - self.started
@@ -146,10 +149,10 @@ class _Events:
             data["error"] = result.error
         if result.completion is not None:
             data["completion"] = result.completion
-        if result.model_product is not None:
-            data["model_product"] = result.model_product
         if result.store_publication_error is not None:
             data["store_publication_error"] = result.store_publication_error
+        if result.published is not None:
+            data |= result.published
         self.append("result", data, sync=True)
         return int(result.outcome == "failed")
 
@@ -226,12 +229,25 @@ def _claim_memory(
 
 
 def _states_its_sentence(exc: Exception) -> bool:
-    """Whether ``exc`` is a ``ValueError`` raised with a sentence of Feedbax's own, not a validator's or a library's."""
+    """Whether ``exc`` is a ``ValueError`` raised with a sentence of Feedbax's own, not a validator's or a library's:
+    its type is Feedbax's, or a ``raise`` statement of Feedbax's code raised it. A library raises plain ``ValueError``
+    too, from its own frame or, in compiled code, from the frame of the Feedbax line that called it."""
+    import linecache
+
     from pydantic import ValidationError
 
-    return isinstance(exc, ValueError) and not isinstance(exc, ValidationError) and (
-        type(exc) is ValueError or type(exc).__module__.startswith("feedbax.")
-    )
+    if not isinstance(exc, ValueError) or isinstance(exc, ValidationError):
+        return False
+    if type(exc).__module__.startswith("feedbax."):
+        return True
+    frame = exc.__traceback__
+    if frame is None:
+        return False
+    while frame.tb_next is not None:
+        frame = frame.tb_next
+    return str(frame.tb_frame.f_globals.get("__name__", "")).startswith("feedbax.") and linecache.getline(
+        frame.tb_frame.f_code.co_filename, frame.tb_lineno,
+    ).lstrip().startswith("raise ")
 
 
 def _error(exc: Exception, phase: str) -> dict:
@@ -284,7 +300,23 @@ def main(argv: Sequence[str]) -> int:
             )
     except Exception as exc:
         result = _Result("failed", error=_error(exc, events.current_phase))
+    if events.store is not None:
+        try:
+            _settle(events.store, delivery.job_id, succeeded=result.outcome == "succeeded")
+        except Exception as exc:
+            result = _Result("failed", error=_error(exc, "finalizing"))
     return events.result(result)
+
+
+def _settle(store: ImmutableArtifactBlobProvider, job_id: str, *, succeeded: bool) -> None:
+    """Leave the Store as the attempt's end does: what it staged released, and unless it succeeded its newest
+    publication held as its request's progress, which a Resume on another Host reads."""
+    from feedbax.persistence.evidence import release_job_staging
+    from feedbax.persistence.train_job import hold_train_job, read_named_train_job
+
+    release_job_staging(store, job_id)
+    if not succeeded and (job := read_named_train_job(store, job_id)) is not None:
+        hold_train_job(store, job)
 
 
 @dataclass(frozen=True)
@@ -600,7 +632,12 @@ def _run(
         training_run_manifest_id,
     )
     from feedbax.persistence.manifest_index import write_manifest
-    from feedbax.persistence.train_job import TrainJobCheckpoint, read_named_train_job
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.train_job import (
+        TrainAttempt, TrainJobCheckpoint, advance_train_job, published_at, read_named_train_job,
+    )
+    from feedbax.host.publication import publish_result, published
+    from feedbax.host.train_success import bind_train_inputs, publish_train_success, train_origins, train_start
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -635,13 +672,13 @@ def _run(
     )
 
     events.current_phase = "binding"
-    launch = _bound(
-        BoundStudioTrainingJobInput.model_validate(strict_json_loads(input_path.read_bytes())), read_bound_inputs(),
-    )
+    payload = strict_json_loads(input_path.read_bytes())
+    bound = read_bound_inputs()
+    launch = _bound(BoundStudioTrainingJobInput.model_validate(payload), bound)
     manifest_root = launch.manifest_root
     if not manifest_root.is_absolute() or manifest_root != manifest_root.resolve():
         raise ValueError("Canonical Train store must be absolute and canonical")
-    store = ImmutableArtifactBlobProvider(manifest_root)
+    store = events.store = ImmutableArtifactBlobProvider(manifest_root)
     if _warm_registries is None:
         prewarm()
     assert _warm_registries is not None
@@ -717,6 +754,36 @@ def _run(
         "binding_path": str(binding_path), "binding_sha256": binding_sha256,
         "resume": resume.model_dump(mode="json") if resume is not None else None,
     }, sync=True)
+
+    def first_entry() -> TrainAttempt:
+        """The attempt as its first publication names it, with the publication it resumed from: the newest of a
+        collected attempt it continues, or the one of the checkpoint it resumed from here."""
+        binding = payload["canonical_request"]
+        request = RequestObject.model_validate({
+            "id": launch.request_id, "object": binding["request"], "documents": binding["documents"],
+        })
+        resumed = None
+        if collected is not None:
+            inputs, resumed = collected.inputs, collected.ref
+        else:
+            inputs = bind_train_inputs(SuccessView(store), request, train_start(bound), binding, origins=train_origins(bound))
+            if (resume_from := payload.get("resume")) is not None:
+                pointer = resume_from["pointer"]
+                resumed = published_at(
+                    store, pointer["run_id"], pointer["transaction_id"], pointer["manifest_sha256"],
+                ).ref
+        stored_binding = store._store_file(binding_path, sha256=binding_sha256, size_bytes=binding_path.stat().st_size)
+        return TrainAttempt(attempt=job_id, request=request, inputs=inputs, binding=stored_binding, resumed=resumed)
+
+    def advance_entry(checkpoint: TrainJobCheckpoint) -> ContentObjectRef:
+        """Add ``checkpoint`` to the attempt's entry in the Store, which a Resume reads; the entry."""
+        with store._exclusive_lock():
+            held = read_named_train_job(store, job_id)
+            if held is None:
+                return advance_train_job(store, first_entry(), (checkpoint,))
+            if held.recovery.pointer.completed_updates >= checkpoint.pointer.completed_updates:
+                return held.ref
+            return advance_train_job(store, held, (checkpoint,))
 
     manifest_id = training_run_manifest_id(job_id)
     manifest_path = canonical_manifest_path("TrainingRunManifest", manifest_id, root=manifest_root)
@@ -890,6 +957,10 @@ def _run(
                 model_store=store, evidence=evidence,
             )
             inherited_refs = ()
+            custody = TrainJobCheckpoint(
+                pointer=write.latest_pointer, validity=validity, metrics_prefix=metric_prefix,
+                content=bind_method_checkpoint_content(write.root, write.latest_pointer, store, model_store=store),
+            )
             checkpoint = PublishedTrainingCheckpoint(
                 checkpoint_root=write.root, completed_updates=completed, pointer=write.latest_pointer,
             )
@@ -899,10 +970,8 @@ def _run(
                 "checkpoint_product": attest_checkpoint_publication(
                     launch=launch, binding_sha256=binding_sha256, checkpoint=checkpoint,
                 ),
-                "checkpoint_custody": TrainJobCheckpoint(
-                    pointer=write.latest_pointer, validity=validity, metrics_prefix=metric_prefix,
-                    content=bind_method_checkpoint_content(write.root, write.latest_pointer, store, model_store=store),
-                ).model_dump(mode="json"),
+                "checkpoint_custody": custody.model_dump(mode="json"),
+                "train_entry": advance_entry(custody).model_dump(mode="json"),
             }
             events.append("publication", publication, sync=True)
             events.checkpoint = checkpoint
@@ -982,7 +1051,15 @@ def _run(
             receipt=receipt, checkpoint=events.checkpoint,
         )
         product, _ = verify_training_model_product(manifest_root, completion)
-        return _Result("succeeded", receipt=receipt, completion=completion, model_product=product.model_dump(mode="json"))
+        delivered = current_delivery()
+        success = publish_result(store, lambda evidence: publish_train_success(
+            manifest_root, job_id, launch.request_id, payload,
+            {"completion": completion, "model_product": product.model_dump(mode="json")},
+            train_start(bound) if collected is None else None, collected=collected,
+            target=delivered.target, predecessor=delivered.predecessor, execution_evidence=evidence,
+            origins=train_origins(bound) if collected is None else None,
+        ))
+        return _Result("succeeded", receipt=receipt, completion=completion, published=published(success, {}))
     except Exception as exc:
         error = _error(exc, events.current_phase)
         try:

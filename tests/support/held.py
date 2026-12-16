@@ -17,7 +17,7 @@ def interrupted(attempt: str) -> dict:
         "stop_mode": None, "delivery": 1, "worker_pid": None, "submitted_at_ms": 1, "ended_at_ms": 2,
         "data": {"run_key": "train", "stage_id": "train", "scenario_id": "default", "label": "Train", "coordinates": {}}, "progress": {"fraction": 0.5, "completed": 1150, "total": 2300},
         "outcome": None, "checkpoint": {"completed_updates": 1150}, "phase": None, "train_entry": None,
-        "train_entry_error": None, "continues": None, "continued": False, "edges": [],
+        "continues": None, "continued": False, "edges": [],
     }
 
 

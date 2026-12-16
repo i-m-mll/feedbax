@@ -82,3 +82,20 @@ def test_no_new_code_states_its_problem_in_server_text() -> None:
     server = {code for code, record in declared_refusals().items() if "server" in record.slots.values()}
     assert server <= SERVER_TEXT_CODES, sorted(server - SERVER_TEXT_CODES)
     assert SERVER_TEXT_CODES <= declared_refusals().keys(), sorted(SERVER_TEXT_CODES - declared_refusals().keys())
+
+
+def test_a_train_states_its_own_sentence_and_not_a_librarys() -> None:
+    """Caught: a library's plain `ValueError` (NumPy's, JAX's, Equinox's) recorded as a Train's refusal, its sentence
+    shown in Activity; and Feedbax's own check in the building phase recorded as a defect."""
+    import numpy as np
+
+    from feedbax.contracts.analysis_document import _analysis_role
+    from feedbax.host.training_worker import _error
+
+    with pytest.raises(ValueError) as library:
+        np.linspace(0, 1, -1)
+    assert _error(library.value, "building").keys() == {"defect"}
+
+    with pytest.raises(ValueError) as own:
+        _analysis_role("objective")
+    assert _error(own.value, "building")["code"] == "preparation_failed"

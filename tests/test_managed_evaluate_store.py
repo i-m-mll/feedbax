@@ -1,9 +1,6 @@
-"""Accepted saved Evaluate terminal evidence commits once through Host replay."""
+"""A committed Evaluate result checked, found damaged and recomputed."""
 
 import json
-import os
-from pathlib import Path
-from textwrap import dedent
 
 import numpy as np
 import pytest
@@ -15,7 +12,6 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.store_check import CheckResult
-from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -28,7 +24,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.commands import command
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, run_rows
+from tests.support.host import job_row, token, wait_until, run_rows
 from tests.support.saved_update_series import definition
 from tests.support.store_damage import writable_store_object
 
@@ -53,114 +49,6 @@ def _trained(inline_host, tmp_path, monkeypatch):
     runs = {run.kind: run for run in plan.plan.runs}
     (train,) = run_rows(jobs, folders, plan, (runs["train"].key,))
     return jobs, folders, plan, runs, train
-
-
-@pytest.mark.real_process(
-    "The Host dies inside the terminal Store commit of a real Evaluate, and the next Host "
-    "republishes it over the committed receipt, or fails it when the committed evidence is "
-    "damaged."
-)
-@pytest.mark.parametrize("damage", [False, True], ids=["replay", "damaged"])
-def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, tmp_path, monkeypatch, damage):
-    inline_host = private_host
-    jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
-    project = PROJECT
-    inline_host.policy(compute=1)
-    release = tmp_path / "release"
-    gate = run_job(
-        "gate",
-        held_until_released(release),
-        project=project,
-    )
-    admit(inline_host, token("gate"), gate)
-    wait_until(lambda: job_row(inline_host, gate.id, "running"))
-
-    def submit(name):
-        return jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token(name), again=(runs["evaluate"].key,))
-
-    first = submit("prior")
-    release.touch()
-    prior = wait_until(lambda: job_row(inline_host, first.items[0].job_id, "succeeded"))
-    release.unlink()
-    gate = run_job("retry-gate", gate.launch.argv[2], project=project)
-    admit(inline_host, token("retry-gate"), gate)
-    wait_until(lambda: job_row(inline_host, gate.id, "running"))
-    store = ImmutableArtifactBlobProvider(plan.store_path)
-    previous = SuccessView(store).attempt_refs()
-    (stopped,) = submit("stop-before-publication").items
-    assert jobs.stop((stopped.job_id,), "checkpoint")[0].job.status == "stopped"
-    assert SuccessView(store).attempt_refs() == previous
-    submission = submit("evaluate")
-    (evaluate,) = submission.items
-    assert evaluate.disposition == "admitted"
-    attempt = evaluate.job_id
-    probe = tmp_path / "probe"
-    probe.mkdir()
-    marker = probe / "committed"
-    (probe / "sitecustomize.py").write_text(dedent(f"""\
-        import errno
-        import os
-        from pathlib import Path
-
-        from feedbax.host.store import Store
-        import feedbax.host.evaluate_success as publisher
-
-        finished = Store.finished
-        publish = publisher.publish_evaluate_success
-        marker = Path({str(marker)!r})
-        pending = marker.with_suffix(".pending")
-
-        def publish_once(**kwargs):
-            if kwargs["attempt"] == {attempt!r} and not pending.exists():
-                pending.touch()
-                raise OSError(errno.EIO, "injected transient Store failure")
-            return publish(**kwargs)
-
-        def interrupt(self, row, outcome):
-            if row["id"] == {attempt!r} and "store_success" in outcome and not marker.exists():
-                marker.write_text(outcome["store_success"][0])
-                os._exit(81)
-            return finished(self, row, outcome)
-
-        publisher.publish_evaluate_success = publish_once
-        Store.finished = interrupt
-    """))
-    with monkeypatch.context() as env:
-        env.setenv("PYTHONPATH", os.pathsep.join((str(probe), str(Path.cwd()), os.environ.get("PYTHONPATH", ""))))
-        restart(inline_host)
-        release.touch()
-        wait_until(marker.exists)
-        view = SuccessView(store)
-        committed = view.read_attempt(attempt)
-        assert committed.ref.sha256 == marker.read_text()
-        assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
-        if damage:
-            # Equal Evaluate results share dataset bytes. Damage unique attempt evidence instead.
-            target = store.object_path(committed.receipt.evaluation_manifest)
-            target.unlink()
-
-        def recovered():
-            try:
-                return job_row(inline_host, attempt, "failed" if damage else "succeeded")
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    raise
-                return None
-
-        result = wait_until(recovered)
-    assert result["delivery"] == 1
-    assert submit("evaluate") == submission
-    assert marker.with_suffix(".pending").exists()
-    assert SuccessView(store).attempt_ref(attempt) == committed.ref
-    if not damage:
-        assert ContentObjectRef.model_validate(result["outcome"]["store_success"]) == committed.ref
-        assert SuccessView(store).authored(runs["evaluate"].request_id) == committed
-        return
-    assert result["outcome"]["error"]["code"] == "publication_failed"
-    assert "store_success" not in result["outcome"]
-    prior_result = jobs.read_evaluation_result(store=plan.store_path, job_id=prior["id"])
-    with prior_result.open() as dataset:
-        assert dataset.data("checkpoint").tolist() == [4]
 
 
 def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, backend_at):

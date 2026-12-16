@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from functools import cache
@@ -23,11 +23,12 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
 from feedbax.contracts.jobs import OmittedDatasetField as OmittedFieldRefusal
+from feedbax.contracts.jobs import PublicationFailed
 from feedbax.contracts.jobs import OperationParametersInvalid as ParametersRefusal
 from feedbax.contracts.refusal import CannotRunRequest, Place, Refusal, Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
-    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
+    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection,
 )
 from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
@@ -63,14 +64,15 @@ from feedbax.host.light_jobs import (
     LightDeclaration,
     checkpoint_input,
     LightDelivery,
+    publish_light_success,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evidence import stage_outputs
+from feedbax.host.publication import publish_result, published
 from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.outputs import ItemState, read_result
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
@@ -315,16 +317,16 @@ def _compute(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
     bindings: Bindings,
-    attempt: str,
     role: str,
     operation: ResolvedDeclaration[RegisteredOperation] | None,
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
     *,
     held: ImmutableArtifactBlobProvider | None = None,
     output: ImmutableArtifactBlobProvider | None = None,
-) -> ReceiptProduct:
-    """Compute the request's product. An input not kept is read from `held`; with `output`, the product is not kept
-    and its bytes are written there, with only its descriptor object in the Store."""
+) -> Callable[[], ReceiptProduct]:
+    """Compute the request's product, and return what writes it to the Store and states it, which the caller runs
+    under the Store's lock. An input not kept is read from `held`; with `output`, the product is not kept and its
+    bytes are written there now, with only its descriptor object written to the Store."""
     spec = request.spec
     if operation is not None:
         assert isinstance(spec, AnalysisRequestSpec)
@@ -362,15 +364,17 @@ def _compute(
                 ])
             dataset = numbered_output(dataset, datasets.values())
             if output is not None:
-                return _publish_not_kept(store, output, dataset, attempt, role)
+                return _hold_not_kept(store, output, dataset, role)
             encoded = encode_dataset(dataset)
-            with store._exclusive_lock():
-                ref = publish_encoded(store, encoded)
-                content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
-                stage_outputs(store, attempt, ref.object_ref)
-        return Product(
-            name=role, content=content, descriptor={"descriptor_sha256": ref.descriptor_sha256}
-        )
+
+        def write_dataset() -> ReceiptProduct:
+            ref = publish_encoded(store, encoded)
+            return Product(
+                name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+                descriptor={"descriptor_sha256": ref.descriptor_sha256},
+            )
+
+        return write_dataset
     if isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
             with ExitStack() as stack:
@@ -383,52 +387,55 @@ def _compute(
         else:
             raw = render_saved_figure(store, request, bindings, input_names=input_names, held=held)
             media_type = PLOTLY_MEDIA_TYPE
-        with store._exclusive_lock():
+
+        def write_document() -> ReceiptProduct:
             ref = store.store_object(raw)
-            content = ContentRef(
-                sha256=ref.sha256, size=ref.size_bytes, media_type=media_type
-            )
-            stage_outputs(store, attempt, ref)
-        return Product(name=role, content=content)
+            return Product(name=role, content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type=media_type))
+
+        return write_document
     if isinstance(spec, ReportRequestSpec):
         documents, members = report_artifacts(store, spec, bindings)
-        with store._exclusive_lock():
-            members.update({path: store.store_object(raw) for path, raw in documents.items()})
-            tree = store.store_tree_members(members)
-            stage_outputs(store, attempt, tree)
-        return Product(
-            name=role,
-            content=ContentRef(
-                sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes, tree=True
-            ),
-        )
+
+        def write_report() -> ReceiptProduct:
+            tree = store.store_tree_members(members | {path: store.store_object(raw) for path, raw in documents.items()})
+            return Product(
+                name=role,
+                content=ContentRef(sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes, tree=True),
+            )
+
+        return write_report
     raise ValueError("Expected a managed light request")
 
 
-def _publish_not_kept(
-    store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, dataset: Dataset, attempt: str,
-    role: str,
-) -> NotKeptProduct:
-    """Write the dataset to `output` and only its descriptor object to the Store."""
-    ref, descriptor = hold_dataset(store, output, dataset, attempt)
-    return NotKeptProduct(
-        name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
-        descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=descriptor, kept=False,
-    )
+def _hold_not_kept(
+    store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, dataset: Dataset, role: str,
+) -> Callable[[], NotKeptProduct]:
+    """Write the dataset to `output`; what writes only its descriptor object to the Store."""
+    ref, raw = hold_dataset(output, dataset)
+
+    def write_descriptor() -> NotKeptProduct:
+        return NotKeptProduct(
+            name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=store.store_object(raw),
+            kept=False,
+        )
+
+    return write_descriptor
 
 
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
-    attempt: str, role: str, operation: LightDeclaration | None,
+    role: str, operation: LightDeclaration | None,
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
     *,
     held: ImmutableArtifactBlobProvider | None = None,
     output: ImmutableArtifactBlobProvider | None = None,
-) -> Products:
+) -> Callable[[], Products]:
+    """Compute the request's products, and return what writes them to the Store and states them, which the caller
+    runs under the Store's lock."""
     if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(
-            store, request, bindings, attempt, role, operation, input_names, held=held, output=output,
-        ),)}
+        write = _compute(store, request, bindings, role, operation, input_names, held=held, output=output)
+        return lambda: {role: (write(),)}
     if output is not None:
         raise ValueError("Only an Analyze output can be not kept.")
 
@@ -445,8 +452,9 @@ def _compute_products(
             name: encode_dataset(numbered_output(dataset, datasets.values()))
             for name, dataset in sorted(prepared.datasets.items())
         }
-    products = {}
-    with store._exclusive_lock():
+
+    def write_synthesis() -> Products:
+        products = {}
         for name, dataset in encoded.items():
             ref = publish_encoded(store, dataset)
             products[name] = (Product(
@@ -456,16 +464,15 @@ def _compute_products(
         model = prepared.writer.publish_to(
             store, (prepared.model,), templates=(prepared.template,), replica_ids=("0",),
         )
-        stage_outputs(
-            store, attempt, model.tree, *(success_content_ref(items[0].content) for items in products.values()),
-        )
         products[role] = (Product(
             name=role, content=ContentRef(
                 sha256=model.tree.descriptor.sha256, size=model.tree.descriptor.size_bytes,
                 tree=True, media_type=MODEL_TREE_MEDIA_TYPE,
             ), descriptor=model.encoding.model_dump(mode="json"),
         ),)
-    return products
+        return products
+
+    return write_synthesis
 
 
 @directory_operation()
@@ -500,8 +507,8 @@ def main(_argv: list[str]) -> int:
             items=delivery.items,
         )
         progress.phase("running")
-        products = _compute_products(
-            store, request, bindings, attempt, role, operation, delivery.input_names,
+        write = _compute_products(
+            store, request, bindings, role, operation, delivery.input_names,
             held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
             output=None if custody(delivery.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
         )
@@ -522,11 +529,22 @@ def main(_argv: list[str]) -> int:
         return _failed(log, CannotRunRequest(detail=error.reason, at=Place(path=error.path)))
     except OperationParametersInvalid as error:
         return _failed(log, ParametersRefusal(detail=str(error)))
-    result = {"outcome": "succeeded", "products": {
-        name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
-    }}
-    if operation is not None:
-        result["provider"] = asdict(operation.source)
-    append(log, "result", result, sync=True)
+    provider = asdict(operation.source) if operation is not None else None
+
+    def publish(evidence: ContentObjectRef | None) -> tuple[Products, PublishedSuccess]:
+        products = write()
+        return products, publish_light_success(
+            delivery, attempt, inputs, products, provider=provider, target=current.target,
+            execution_evidence=evidence, scratch=current.scratch,
+            held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
+        )
+
+    try:
+        products, success = publish_result(store, publish)
+    except OSError:
+        return _failed(log, PublicationFailed())
+    append(log, "result", {
+        "outcome": "succeeded", "receipt": {"manifest_id": attempt, "manifest_sha256": success.ref.sha256},
+    } | published(success, products), sync=True)
     return 0
 

@@ -8,7 +8,8 @@ holds it in its context (`delivering`), so deliveries run in threads of one proc
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 
@@ -38,6 +39,21 @@ class Delivery:
     live_evaluate: Pinned | None = None
     held: Path | None = None
     """The Host's held outputs, which a light job reads where its input is not kept."""
+    attempt: dict = field(default_factory=dict, hash=False)
+    """What the job's receipt states of the attempt beyond its inputs: its `target` and the `predecessor` it
+    supersedes, as the job's data names them."""
+
+    @property
+    def target(self):
+        from feedbax.contracts.execution_target import attempt_target
+
+        return attempt_target(self.attempt.get("target"))
+
+    @property
+    def predecessor(self):
+        from feedbax.contracts.effective_success import attempt_predecessor
+
+        return attempt_predecessor(self.attempt)
 
     @classmethod
     def of(cls, message: dict) -> "Delivery":
@@ -52,6 +68,7 @@ class Delivery:
             stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), log=Path(paths["log"]),
             frame=Path(paths["frame"]), bound_inputs=pinned("bound_inputs"),
             live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
+            attempt=message.get("attempt") or {},
         )
 
     @classmethod
@@ -70,6 +87,7 @@ class Delivery:
             bound_inputs=pinned("BOUND_INPUTS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
             held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
+            attempt=json.loads(environ.get("FEEDBAX_HOST_ATTEMPT", "{}")),
         )
 
     def environment(self) -> dict[str, str]:
@@ -85,6 +103,8 @@ class Delivery:
         }
         if self.held is not None:
             environment["FEEDBAX_HOST_HELD"] = str(self.held)
+        if self.attempt:
+            environment["FEEDBAX_HOST_ATTEMPT"] = json.dumps(self.attempt)
         for name, pinned in (("BOUND_INPUTS", self.bound_inputs), ("LIVE_EVALUATE", self.live_evaluate)):
             if pinned is not None:
                 environment[f"FEEDBAX_HOST_{name}"] = str(pinned.path)

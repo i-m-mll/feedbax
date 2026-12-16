@@ -15,6 +15,7 @@ from feedbax.contracts.effective_success import (
     Bindings, Product, RequestObject, last_checkpoint, read_success_object, states_made,
     success_content_ref,
 )
+from feedbax.contracts.job_inputs import JobInputs, Pinned, Start, Synthesized
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.request_refs import ContentRef, ProductRef
 from feedbax.contracts.strict_json import strict_model_validate_json
@@ -26,6 +27,25 @@ from feedbax.persistence.train_job import TrainJob
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.persistence.train_metrics import read_metric_prefix, train_metric_product
+
+
+def train_start(inputs: JobInputs) -> ContentObjectRef | None:
+    """The receipt of the producer a Train attempt started from, as its delivered ``inputs`` name it: the predecessor
+    Train whose last checkpoint it read, or the Synthesize whose Model it read; None for one that started from
+    neither."""
+    match inputs.model:
+        case Pinned(_, Start(start)):
+            return start.receipt
+        case Pinned(_, Synthesized(receipt)):
+            return receipt
+    return None
+
+
+def train_origins(inputs: JobInputs) -> dict[str, ContentObjectRef] | None:
+    """The receipt each dataset input of a Train reads, by producer request, as its delivered ``inputs`` name it."""
+    origins = inputs.origins
+    assert all(isinstance(origin, ContentObjectRef) for origin in origins.values())
+    return dict(origins) or None  # type: ignore[arg-type]
 
 
 def publish_train_success(
