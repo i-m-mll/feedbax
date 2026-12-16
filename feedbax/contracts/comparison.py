@@ -10,13 +10,14 @@ DEFAULT_TOLERANCE = 1e-9
 """The relative difference at or below which two outputs agree: both sides computed in float64 from the same float32
 values."""
 
-BOUNDS_K = 6.0
+BOUNDS_K = 36.0
 """How many times `1 / sqrt(draws)` a bound of a resampled interval may differ between two outputs, in widths of the
-interval. For a percentile interval from ``B`` independent draws of a roughly normal spread, the standard deviation of
-one bound is the standard error of a quantile, ``sqrt(p (1 - p) / B) / f(q)``, which is between 1.0 and 1.4 widths over
-``sqrt(B)`` for confidences from 0.68 to 0.99. The difference of two independent runs has root-two times that, at most
-2.0 widths over ``sqrt(B)``; 6 is three of those standard deviations. At 20,000 draws it is 4.2% of the width.
-Provisional: set from the largest difference seen in the composed equalities."""
+interval: twice the largest difference measured between rlrmp3's bootstraps and their compositions in
+`tests/test_resampled_analyses.py`, drawn with independent seeds. Over 10 pairs of seeds at 2,000 draws and 6 at
+20,000, that was 17.6 (``training_along_share`` of ``axis_split``, at 20,000), 8.7 for the other share, 4.0 for every
+other statistic and 3.2 for ``relative_change``. For a roughly normal spread the difference of two runs is at most 2.0
+widths over ``sqrt(draws)``; a share near zero is far from normal, and its difference shrank more slowly than
+``1 / sqrt(draws)`` (12.1 at 2,000 draws). At 20,000 draws the limit is 25% of the width."""
 
 
 class DimensionMatch(StrictModel):

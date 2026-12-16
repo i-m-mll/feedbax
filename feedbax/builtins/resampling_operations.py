@@ -41,8 +41,10 @@ def _input(label: str, **extra) -> DatasetInputPort:
 _DATASET = _input("Dataset")
 _SPLIT_DATASET = _input("Dataset", strata="coordinate")
 _DRAW = DatasetInputPort(
-    label="Draw", schema_ids="any", family=True, selectors=_DRAWN, reads_across=ReadsAcross(settings=("over",)),
+    label="Draw", schema_ids="any", family=True, selectors=_DRAWN,
+    reads_across=ReadsAcross(settings=("over",), accepts_counts=True),
 )
+"""Read for its counts alone, which it passes on whole."""
 
 
 def _counts_field(draws: str, over: str, label: str) -> FieldDescriptor:
@@ -400,11 +402,9 @@ def interval(
     over = params.over
     if dataset.descriptor.dimensions[over] < 3:
         raise OperationParametersInvalid(_problem("over", "An interval needs at least two draws after the observed value."))
-    several = VARIABLE_DIM in port.coordinates
-    names = port.coordinates[VARIABLE_DIM].inline_values if several else _chosen(
-        _whole_port(dataset), params, lambda field: over in field.dims,
-    )
-    remaining = tuple(dim for dim in port.variables["value"].dims if dim != VARIABLE_DIM)
+    names = _chosen(_whole_port(dataset), params, lambda field: over in field.dims)
+    several = params.variable is None and len(names) > 1
+    remaining = port.variables["value"].dims[1 if several else 0:]
     shape = tuple(dataset.descriptor.dimensions[dim] for dim in remaining)
     parts = []
     for name in names:
@@ -414,7 +414,7 @@ def interval(
         parts.append({stat: np.broadcast_to(_along(array, kept, remaining), shape) for stat, array in bounds.items()})
     arrays = {stat: np.stack([part[stat] for part in parts]) if several else parts[0][stat] for stat in port.variables}
     coordinates = {
-        name: Variable.from_field(np.asarray(names) if name == VARIABLE_DIM else dataset.data(name), field, field.dims)
+        name: Variable.from_field(np.asarray(names) if several and name == VARIABLE_DIM else dataset.data(name), field, field.dims)
         for name, field in port.coordinates.items()
     }
     return Dataset.from_arrays(

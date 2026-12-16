@@ -553,7 +553,7 @@ def summarize(
         data = values.reshape((*(shape[dim] for dim in remaining[-1]), prod(reduced)))
         made = _statistics(data, params, tuple(inverse), group_shape)
         results.append({stat: made[stat] for stat in statistics})
-    if VARIABLE_DIM not in port.coordinates:
+    if params.variable is not None or len(names) == 1:
         return _result(dataset, port, results[0], groups)
     union = tuple(dict.fromkeys(dim for dims in remaining for dim in dims))
     return _result(dataset, port, {
