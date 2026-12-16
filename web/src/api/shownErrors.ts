@@ -44,7 +44,7 @@ function noteError(error: unknown, text: (ref: string) => string, extra: Partial
   const report = errorReport(ref, error, extra);
   console.error(`Studio error ${ref}`, report, error);
   void requestDone('/api/studio/errors', {
-    method: 'POST', body: JSON.stringify(parseContract('StudioErrorReport', report)), keepalive: true,
+    method: 'POST', writes: true, body: JSON.stringify(parseContract('StudioErrorReport', report)), keepalive: true,
   }).catch((failure: unknown) => console.error(`Studio error ${ref} could not reach the service log`, failure));
   return shown;
 }

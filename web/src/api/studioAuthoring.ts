@@ -66,7 +66,7 @@ export async function prepareTrainStart(
 
 /** The step file that binds an input for the selected runs: on their sweep value, or the sweep's exception for them. */
 export async function prepareInputBinding(
-  projectId: string, stepId: string, body: StudioInputBindingRequest, signal?: AbortSignal,
+  projectId: string, stepId: string, body: StudioInputBindingRequest, signal: AbortSignal,
 ) {
   const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/steps/${encodeURIComponent(stepId)}/input`;
   try {

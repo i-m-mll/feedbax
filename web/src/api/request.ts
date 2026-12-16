@@ -115,10 +115,30 @@ export async function failedResponse(path: string, response: Response, method: s
   });
 }
 
+/**
+ * A request that changes nothing, whatever its method. `signal` aborts it when nothing on the page shows what it reads
+ * any more, which closes its connection: that is how the service learns to drop it.
+ */
+export interface ReadOptions extends RequestInit {
+  readonly signal: AbortSignal;
+}
+
+/** A request that changes something, which runs to its end whatever the page then shows. */
+export interface WriteOptions extends RequestInit {
+  readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  readonly writes: true;
+  readonly signal?: never;
+}
+
+export type RequestOptions = ReadOptions | WriteOptions;
+
+/** What makes a POST a read or a write. */
+export type Posted = Pick<ReadOptions, 'signal'> | Pick<WriteOptions, 'writes'>;
+
 /** The service's response to a request. */
-export async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
+export async function requestResponse(path: string, options: RequestOptions): Promise<Response> {
   let response: Response;
-  const headers = new Headers(options?.headers);
+  const headers = new Headers(options.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   try {
     response = await fetch(path, {
@@ -126,24 +146,24 @@ export async function requestResponse(path: string, options?: RequestInit): Prom
       headers,
     });
   } catch (error) {
-    if (options?.signal?.aborted) throw error;
+    if (options.signal?.aborted) throw error;
     serviceDidNotRespond();
-    throw new ApiRequestError('network', path, 'Service unreachable', { cause: error, method: options?.method });
+    throw new ApiRequestError('network', path, 'Service unreachable', { cause: error, method: options.method });
   }
   serviceResponded();
 
-  if (!response.ok) throw await failedResponse(path, response, options?.method);
+  if (!response.ok) throw await failedResponse(path, response, options.method);
 
   return response;
 }
 
 /** Sends a request whose answer the caller does not read; its body is read anyway, since a response served `no-store`
  * whose body is never read never finishes loading. */
-export async function requestDone(path: string, options?: RequestInit): Promise<void> {
+export async function requestDone(path: string, options: RequestOptions): Promise<void> {
   await (await requestResponse(path, options)).arrayBuffer();
 }
 
-export async function requestJson(path: string, options?: RequestInit): Promise<unknown> {
+export async function requestJson(path: string, options: RequestOptions): Promise<unknown> {
   const response = await requestResponse(path, options);
   return response.json() as Promise<unknown>;
 }

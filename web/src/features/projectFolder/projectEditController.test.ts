@@ -913,7 +913,7 @@ it('undoes a narrowed edit, the document it creates and the patch that follows, 
   expect(settled).toEqual({ status: 'saved' });
   expect(write).toHaveBeenCalledExactlyOnceWith(before.project_id, {
     ...edit, revision: before.revision, presentation_revision: before.presentation_revision,
-  }, expect.any(AbortSignal));
+  });
   expect(replay).not.toHaveBeenCalled();
   const edited = current().project.documents;
   const revisions = current().file_revisions;

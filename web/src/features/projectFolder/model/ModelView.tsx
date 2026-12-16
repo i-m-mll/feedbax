@@ -1551,7 +1551,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!projectionBody || !operation || address.element.kind !== 'attachment') return undefined;
     const { operands } = await readAttachmentDefaults(saved.project_id, {
       ...projectionBody, owner: at(address, address.element.parent), operation,
-    });
+    }, editor.signal);
     return operands[name] && readSource(graph, operands[name]);
   }
   function attachmentCommands(address: ModelAddress) {

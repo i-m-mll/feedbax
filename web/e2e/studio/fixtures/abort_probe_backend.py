@@ -1,6 +1,8 @@
 """Run the real Studio with a probe route that tells whether a page's aborted read reaches the backend as a disconnect.
 
-The home page is the probe's own: it holds the reads ``aborted`` and ``kept``, aborts the first and leaves the second.
+The home page is the probe's own. It asks for ``cue``, ``aborted`` and ``kept``, then for more reads than a browser
+connects to one host at once, ``queued-*``, and for ``last``, so that the later ones wait in the browser. Once ``cue`` is
+released it aborts ``aborted`` and the ``queued-*``, and leaves ``kept`` and ``last``.
 
 ``GET /api/_probe/hold/<key>`` waits, answering nothing, until the client has gone or ``POST /api/_probe/release/<key>``
 arrives. ``GET /api/_probe/state`` gives each key's state: ``waiting``, ``disconnected`` (the ASGI server delivered
@@ -67,17 +69,15 @@ def register_probe(app) -> None:
 PAGE = """<!doctype html><title>probe</title><script>
 const hold = (key, signal) => fetch(`/api/_probe/hold/${key}`, { signal }).then(() => 'answered', (error) => error.name);
 const abort = new AbortController();
+const cue = hold('cue');
 const aborted = hold('aborted', abort.signal);
 hold('kept');
-(async () => {
-  for (;;) {
-    const states = await (await fetch('/api/_probe/state')).json();
-    if (states.aborted === 'waiting' && states.kept === 'waiting') break;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+for (let index = 0; index < 20; index += 1) hold(`queued-${index}`, abort.signal);
+hold('last');
+cue.then(async () => {
   abort.abort();
   document.title = await aborted;
-})();
+});
 </script>"""
 
 

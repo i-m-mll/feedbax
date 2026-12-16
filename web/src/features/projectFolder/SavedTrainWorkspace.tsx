@@ -435,7 +435,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runRemoval = useRunRemovalDialog(plans.read);
   const keptResults = useKeptResultsDialog();
   const storeCollection = useStoreCollection({
-    project: saved.project_id, perform: (work) => void perform(work), changed: () => void refetchPlan(),
+    project: saved.project_id, signal: editor.signal, perform: (work) => void perform(work), changed: () => void refetchPlan(),
   });
   const choiceMenu = useChoiceMenu();
   const sets = setAuthoring({

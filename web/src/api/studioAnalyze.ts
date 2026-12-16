@@ -1,7 +1,7 @@
 import { asApiRequestError, requestJson, sentBody } from '@/api/request';
 import { parseContract, type StudioAnalyzeRequest } from '@/generated/studioContracts';
 
-export async function readStudioAnalyze(projectId: string, body: StudioAnalyzeRequest, signal?: AbortSignal) {
+export async function readStudioAnalyze(projectId: string, body: StudioAnalyzeRequest, signal: AbortSignal) {
   const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/analyze';
   try {
     const response = await requestJson(path, {

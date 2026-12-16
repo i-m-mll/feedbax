@@ -337,8 +337,8 @@ export function useSideRuns(inputs: SideRunInputs) {
   function promote(line: SideRunLine) {
     const { id, step: stepId } = line.sideRun;
     void perform(async () => {
-      const promoted = await editor.publishingCommand(studioAccessibleName('promoteSideRun', line.text), async (before, signal) => {
-        const outcome = await promoteSideRun(project, id, before.revision, signal);
+      const promoted = await editor.publishingCommand(studioAccessibleName('promoteSideRun', line.text), async (before) => {
+        const outcome = await promoteSideRun(project, id, before.revision);
         return { outcome, members: outcome.members };
       });
       void refreshListing();

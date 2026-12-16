@@ -1,6 +1,6 @@
 /** Where a window keeps one thing about its project: with the native shell's service, or in this browser's storage. */
 export interface WindowStore {
-  read(signal?: AbortSignal): Promise<unknown>;
+  read(signal: AbortSignal): Promise<unknown>;
   write(body: string): Promise<void>;
 }
 

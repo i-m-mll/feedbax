@@ -1,4 +1,4 @@
-import { ApiRequestError, asApiRequestError, requestDone, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestDone, requestJson, requestResponse, sentBody, type Posted, type RequestOptions } from '@/api/request';
 import {
   parseContract,
   type ContractTypeMap,
@@ -34,7 +34,7 @@ function projectPath(id: string) {
 }
 
 async function readFolder<K extends 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
-  contract: K, id: string | undefined, path: string, options: RequestInit,
+  contract: K, id: string | undefined, path: string, options: RequestOptions,
 ): Promise<ContractTypeMap[K]> {
   try {
     const response = await requestJson(path, { ...options, cache: 'no-store' });
@@ -49,7 +49,7 @@ async function readFolder<K extends 'StudioProjectMembers' | 'StudioProjectDocum
   }
 }
 
-export async function listProjectFolders(signal?: AbortSignal) {
+export async function listProjectFolders(signal: AbortSignal) {
   try {
     return parseContract('StudioProjectList', await requestJson(projectsPath, { signal, cache: 'no-store' }));
   } catch (error) {
@@ -57,7 +57,7 @@ export async function listProjectFolders(signal?: AbortSignal) {
   }
 }
 
-export async function listProjectExamples(signal?: AbortSignal) {
+export async function listProjectExamples(signal: AbortSignal) {
   const path = `${projectsPath}/examples`;
   try {
     return parseContract('StudioProjectExamples', await requestJson(path, { signal, cache: 'no-store' })).examples;
@@ -67,48 +67,48 @@ export async function listProjectExamples(signal?: AbortSignal) {
 }
 
 /** Deletes the project folder of the listed `id`. */
-export async function deleteProjectFolder(id: string, signal?: AbortSignal) {
+export async function deleteProjectFolder(id: string) {
   const path = projectPath(id);
   try {
-    await requestDone(path, { method: 'DELETE', signal });
+    await requestDone(path, { method: 'DELETE', writes: true });
   } catch (error) {
     throw asApiRequestError(error, path);
   }
 }
 
-export function createProjectFolder(body: StudioProjectNew, signal?: AbortSignal) {
+export function createProjectFolder(body: StudioProjectNew) {
   return readFolder('StudioProjectDocument', undefined, projectsPath, {
-    method: 'POST', body: sentBody('StudioProjectNew', body, projectsPath), signal,
+    method: 'POST', body: sentBody('StudioProjectNew', body, projectsPath), writes: true,
   });
 }
 
-export function openProjectFolder(id: string, signal?: AbortSignal) {
+export function openProjectFolder(id: string, signal: AbortSignal) {
   return readFolder('StudioProjectOpened', undefined, `${projectPath(id)}/open`, { signal });
 }
 
-export function readProjectFolder(id: string, signal?: AbortSignal) {
+export function readProjectFolder(id: string, signal: AbortSignal) {
   return readFolder('StudioProjectOpened', id, `${projectPath(id)}/open`, { signal });
 }
 
-export function renameProjectFolder(id: string, body: StudioProjectRename, signal?: AbortSignal) {
+export function renameProjectFolder(id: string, body: StudioProjectRename) {
   const path = `${projectPath(id)}/rename`;
   return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectRename', body, path), signal,
+    method: 'POST', body: sentBody('StudioProjectRename', body, path), writes: true,
   });
 }
 
-export function createProjectFiles(id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) {
+export function createProjectFiles(id: string, body: StudioProjectCreateFiles) {
   const path = `${projectPath(id)}/files`;
   return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), signal,
+    method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), writes: true,
   });
 }
 
-export async function commandProjectMember(id: string, body: StudioMemberCommand, signal?: AbortSignal) {
+export async function commandProjectMember(id: string, body: StudioMemberCommand) {
   const path = `${projectPath(id)}/members/command`;
   try {
     const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioMemberCommand', body, path), signal, cache: 'no-store',
+      method: 'POST', body: sentBody('StudioMemberCommand', body, path), writes: true, cache: 'no-store',
     });
     const result = parseContract('StudioMemberCommandResult', response);
     if (result.members.project_id !== id) throw new Error('Response project ID does not match the folder');
@@ -120,7 +120,7 @@ export async function commandProjectMember(id: string, body: StudioMemberCommand
 }
 
 /** The key and label the Service gives a member Studio is about to create, unique in the project at `body.revision`. */
-export async function nameProjectMember(id: string, body: StudioMemberNameRequest, signal?: AbortSignal) {
+export async function nameProjectMember(id: string, body: StudioMemberNameRequest, signal: AbortSignal) {
   const path = `${projectPath(id)}/members/name`;
   try {
     return parseContract('StudioMemberName', await requestJson(path, {
@@ -131,14 +131,14 @@ export async function nameProjectMember(id: string, body: StudioMemberNameReques
   }
 }
 
-export async function patchProjectFolder(id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) {
+export async function patchProjectFolder(id: string, body: StudioProjectPatch | StudioProjectPatchBatch) {
   const path = projectPath(id);
   const payload = 'files' in body ? sentBody('StudioProjectPatchBatch', body, path, 'PATCH') : sentBody('StudioProjectPatch', body, path, 'PATCH');
-  return readFolder('StudioProjectMembers', id, path, { method: 'PATCH', body: payload, signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PATCH', body: payload, writes: true });
 }
 
 /** The members of `body.files` at `body.revision`, to merge into the snapshot of the revision before it. */
-export function readProjectMembers(id: string, body: StudioProjectMembersRead, signal?: AbortSignal) {
+export function readProjectMembers(id: string, body: StudioProjectMembersRead, signal: AbortSignal) {
   const path = `${projectPath(id)}/members`;
   return readFolder('StudioProjectMembers', id, path, {
     method: 'POST', body: sentBody('StudioProjectMembersRead', body, path), signal,
@@ -150,7 +150,7 @@ export function readProjectMembers(id: string, body: StudioProjectMembersRead, s
  * longer holds. Either every file is read or none is.
  */
 export async function readProjectFiles(
-  id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
+  id: string, body: StudioAuthoredFilesRead, signal: AbortSignal,
 ): Promise<StudioAuthoredFiles | FileRevisionUnavailable> {
   const path = `${projectPath(id)}/files/read`;
   try {
@@ -165,16 +165,16 @@ export async function readProjectFiles(
   }
 }
 
-export function replayProjectHistory(id: string, body: StudioProjectReplay, signal?: AbortSignal) {
+export function replayProjectHistory(id: string, body: StudioProjectReplay) {
   const path = `${projectPath(id)}/history/replay`;
   return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectReplay', body, path), signal,
+    method: 'POST', body: sentBody('StudioProjectReplay', body, path), writes: true,
   });
 }
 
-export async function writeProjectPresentation(id: string, body: StudioPresentationWrite, signal?: AbortSignal) {
+export async function writeProjectPresentation(id: string, body: StudioPresentationWrite) {
   const path = `${projectPath(id)}/presentation`;
-  return readFolder('StudioProjectMembers', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), signal });
+  return readFolder('StudioProjectMembers', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), writes: true });
 }
 
 type ModelRequest = 'ModelEditRequest' | 'ModelUndoRequest' | 'ModelConnectionReviewRequest' | 'ModelProjectionRequest' | 'ModelFieldRequest' | 'EvaluateModelRequest'
@@ -183,12 +183,12 @@ type ModelResponse = 'ModelEditResponse' | 'ModelConnectionReview' | 'ModelProje
   | 'ModelAttachmentDefaults';
 
 async function modelRequest<K extends ModelRequest, R extends ModelResponse>(
-  id: string, action: string, request: K, response: R, body: ContractTypeMap[K], signal?: AbortSignal,
+  id: string, action: string, request: K, response: R, body: ContractTypeMap[K], posted: Posted,
 ): Promise<ContractTypeMap[R]> {
   const path = `${projectPath(id)}/model/${action}`;
   try {
     const raw = await requestJson(path, {
-      method: 'POST', body: sentBody(request, body, path), signal, cache: 'no-store',
+      method: 'POST', body: sentBody(request, body, path), ...posted, cache: 'no-store',
     });
     parseContract(response, raw);
     return raw as ContractTypeMap[R];
@@ -203,33 +203,33 @@ export function modelEditRefusal(error: unknown): ModelEditRefusal | undefined {
     ? error.refusals.find((refusal): refusal is ModelEditRefusal => refusal.code === 'model_edit_refused') : undefined;
 }
 
-export function editModel(id: string, body: ModelEditRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'edit', 'ModelEditRequest', 'ModelEditResponse', body, signal);
+export function editModel(id: string, body: ModelEditRequest) {
+  return modelRequest(id, 'edit', 'ModelEditRequest', 'ModelEditResponse', body, { writes: true });
 }
 
-export function undoModel(id: string, body: ModelUndoRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'undo', 'ModelUndoRequest', 'ModelEditResponse', body, signal);
+export function undoModel(id: string, body: ModelUndoRequest) {
+  return modelRequest(id, 'undo', 'ModelUndoRequest', 'ModelEditResponse', body, { writes: true });
 }
 
-export function reviewModelConnections(id: string, body: ModelConnectionReviewRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'connections', 'ModelConnectionReviewRequest', 'ModelConnectionReview', body, signal);
+export function reviewModelConnections(id: string, body: ModelConnectionReviewRequest, signal: AbortSignal) {
+  return modelRequest(id, 'connections', 'ModelConnectionReviewRequest', 'ModelConnectionReview', body, { signal });
 }
 
-export function readModelProjection(id: string, body: ModelProjectionRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'projection', 'ModelProjectionRequest', 'ModelProjection', body, signal);
+export function readModelProjection(id: string, body: ModelProjectionRequest, signal: AbortSignal) {
+  return modelRequest(id, 'projection', 'ModelProjectionRequest', 'ModelProjection', body, { signal });
 }
 
-export function projectModelFields(id: string, body: ModelFieldRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'fields', 'ModelFieldRequest', 'ModelFieldResponse', body, signal);
+export function projectModelFields(id: string, body: ModelFieldRequest, signal: AbortSignal) {
+  return modelRequest(id, 'fields', 'ModelFieldRequest', 'ModelFieldResponse', body, { signal });
 }
 
-export function readEvaluateModel(id: string, body: EvaluateModelRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'evaluate-model', 'EvaluateModelRequest', 'EvaluateModelState', body, signal);
+export function readEvaluateModel(id: string, body: EvaluateModelRequest, signal: AbortSignal) {
+  return modelRequest(id, 'evaluate-model', 'EvaluateModelRequest', 'EvaluateModelState', body, { signal });
 }
 
 /** The operands the Service gives a new `operation` intervention on `owner`. */
-export function readAttachmentDefaults(id: string, body: ModelAttachmentDefaultsRequest, signal?: AbortSignal) {
-  return modelRequest(id, 'attachment-defaults', 'ModelAttachmentDefaultsRequest', 'ModelAttachmentDefaults', body, signal);
+export function readAttachmentDefaults(id: string, body: ModelAttachmentDefaultsRequest, signal: AbortSignal) {
+  return modelRequest(id, 'attachment-defaults', 'ModelAttachmentDefaultsRequest', 'ModelAttachmentDefaults', body, { signal });
 }
 
 
@@ -237,12 +237,12 @@ export function readAttachmentDefaults(id: string, body: ModelAttachmentDefaults
  * Imports a model archive as a Loaded Model document named `query.name`, fitted to the Model `query.model`. A refusal
  * the route reports in its result (the weights do not fit, the archive is unreadable) is an outcome, not an error.
  */
-export async function importLoadedModel(id: string, query: StudioLoadedModelImportQuery, archive: Blob, signal?: AbortSignal) {
+export async function importLoadedModel(id: string, query: StudioLoadedModelImportQuery, archive: Blob) {
   const fields = Object.entries(parseContract('StudioLoadedModelImportQuery', query)).flatMap(([field, value]) => value == null ? [] : [[field, value]]);
   const path = `${projectPath(id)}/loaded-models/import?${new URLSearchParams(fields)}`;
   try {
     const response = await requestResponse(path, {
-      method: 'POST', body: archive, signal, cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream' },
+      method: 'POST', body: archive, writes: true, cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream' },
     });
     return parseContract('StudioLoadedModelImportResult', await response.json());
   } catch (error) {
@@ -251,7 +251,7 @@ export async function importLoadedModel(id: string, query: StudioLoadedModelImpo
 }
 
 /** The model a Train run's checkpoint holds, as an archive file and the name the service gives it. */
-export async function exportLoadedModel(id: string, body: StudioLoadedModelExportRequest, signal?: AbortSignal) {
+export async function exportLoadedModel(id: string, body: StudioLoadedModelExportRequest, signal: AbortSignal) {
   const path = `${projectPath(id)}/loaded-models/export`;
   try {
     const response = await requestResponse(path, {

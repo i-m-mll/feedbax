@@ -18,7 +18,7 @@ function ProjectEntry({ requestedId }: { requestedId: string }) {
   usePrefetchQuery(lastSeenQuery(requestedId));
   const project = useQuery({
     queryKey: ['studio-entry-project', requestedId],
-    queryFn: () => openProjectFolder(requestedId),
+    queryFn: ({ signal }) => openProjectFolder(requestedId, signal),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     staleTime: Infinity,

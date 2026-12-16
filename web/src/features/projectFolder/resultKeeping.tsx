@@ -166,7 +166,7 @@ export function useResultHold(project: string, requests: readonly string[]) {
   const held = [...requests].sort();
   useQuery({
     queryKey: ['result-hold', project, held],
-    queryFn: async () => { await holdResults(project, held); return held; },
+    queryFn: async ({ signal }) => { await holdResults(project, held, signal); return held; },
     enabled: held.length > 0, refetchInterval: holdRenewal, refetchIntervalInBackground: true, gcTime: 0,
   });
 }
