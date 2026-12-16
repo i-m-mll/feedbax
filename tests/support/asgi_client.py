@@ -18,11 +18,14 @@ class Asked:
 
     def __post_init__(self) -> None:
         self._messages.put_nowait({"type": "http.request", "body": b"", "more_body": False})
-        self._task = asyncio.create_task(self.app({
+        self._task = asyncio.create_task(self._ask())
+
+    async def _ask(self) -> None:
+        await self.app({
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": self.method, "scheme": "http",
             "path": self.path, "raw_path": self.path.encode(), "root_path": "", "query_string": b"", "headers": [],
             "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 2),
-        }, self._messages.get, self._send))
+        }, self._messages.get, self._send)
 
     async def _send(self, message) -> None:
         if message["type"] == "http.response.start":

@@ -52,7 +52,11 @@ class StudioRoute(APIRoute):
 async def _in_turn(request: Request, answer: Callable[[Request], Awaitable[Response]]) -> Response:
     """The answer to a read once it has a permit; or, when its client goes first, one nobody receives."""
     loop, turn = asyncio.get_running_loop(), asyncio.Event()
-    read = Read(lambda: loop.call_soon_threadsafe(turn.set))
+
+    def given() -> None:
+        loop.call_soon_threadsafe(turn.set)
+
+    read = Read(given)
     with suppress(ClientDisconnect, ReadGone):
         await request.body()  # What follows it on ``receive`` is the disconnect.
         listening = asyncio.create_task(_left(request, read))

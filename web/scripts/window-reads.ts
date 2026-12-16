@@ -79,7 +79,9 @@ const browser = await chromium.launch({ headless: true, args: ['--use-mock-keych
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   process.stdout.write('ready\n');
-  const line = await new Promise<string>((resolve) => createInterface({ input: process.stdin }).once('line', resolve));
+  const line = await new Promise<string>((resolve, reject) => {
+    createInterface({ input: process.stdin }).once('line', resolve).once('close', () => reject(new Error('No window was given.')));
+  });
   const { origin, ticket, pace } = JSON.parse(line) as { origin: string; ticket: string; pace: number };
   await page.addInitScript(followRequests, readPaths);
   await page.addInitScript(() => { window.openedSteps.step = 'first open'; });
