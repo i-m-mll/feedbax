@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
@@ -787,22 +788,38 @@ def _hand_out(
     return products
 
 
-def _port_size(port: DatasetPort, dimension: str | None) -> tuple[int, int] | None:
-    """The bytes of a port's arrays in double precision, from the sizes it states: those without ``dimension``, and
-    those of one of its members. None when the port does not state a size its arrays have."""
-    sizes = port.element_sizes
+def _arrays_size(
+    arrays: Iterable[tuple[str, ...]], sizes: Mapping[str, int], dimension: str | None,
+) -> tuple[int, int] | None:
+    """The bytes in double precision of arrays with the dimensions ``arrays``, from ``sizes``: those without
+    ``dimension``, and those of one of its members. None when a size is not stated."""
     fixed = per = 0
-    for described in (*port.variables.values(), *port.coordinates.values()):
-        if described.inline_values is not None:
-            continue
-        if any(dim not in sizes for dim in described.dims):
+    for dims in arrays:
+        if any(dim not in sizes for dim in dims):
             return None
-        size = math.prod(sizes[dim] for dim in described.dims) * _FLOAT_BYTES
-        if dimension is not None and dimension in described.dims and sizes[dimension]:
+        size = math.prod(sizes[dim] for dim in dims) * _FLOAT_BYTES
+        if dimension is not None and dimension in dims and sizes[dimension]:
             per += size // sizes[dimension]
         else:
             fixed += size
     return fixed, per
+
+
+def _port_size(port: DatasetPort, dimension: str | None) -> tuple[int, int] | None:
+    """The bytes of a port's arrays in double precision, from the sizes it states: those without ``dimension``, and
+    those of one of its members. None when the port does not state a size its arrays have."""
+    return _arrays_size((
+        described.dims for described in (*port.variables.values(), *port.coordinates.values())
+        if described.inline_values is None
+    ), port.element_sizes, dimension)
+
+
+def _working_size(port: DatasetPort, dimension: str | None) -> tuple[int, int]:
+    """The bytes of the arrays an operation holds while it makes the output of ``port``, as `_port_size` counts them.
+    An array whose sizes the port does not state is not counted, as for a port with some sizes unstated."""
+    sizes = (_arrays_size((dims,), port.element_sizes, dimension) for dims in port.working)
+    stated = [size for size in sizes if size is not None]
+    return sum(fixed for fixed, _ in stated), sum(per for _, per in stated)
 
 
 @dataclass(frozen=True)
@@ -919,8 +936,8 @@ def _blocks(
     otherwise predicted to be no larger than the inputs it is made from, times the draws per member of each counted
     dimension its operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
     peak is the largest sum, over the order, of the values alive at a step: those made earlier and read later, the
-    step's edge inputs and its outputs. Run in blocks, every output the job hands out is also held whole until the
-    last block."""
+    step's edge inputs, its outputs and the working arrays their ports state. Run in blocks, every output the job
+    hands out is also held whole until the last block."""
     running = [step for step in order if step.request.id not in failed]
     if any(
         isinstance(step.request.spec, AnalysisRequestSpec) and _operation(step).value.returns_call for step in running
@@ -952,6 +969,7 @@ def _blocks(
         edges.setdefault(request, []).append(size)
     last = {value: index for index, step in enumerate(running) for value in made[step.request.id].values()}
     predicted: dict[_Value, tuple[int, int]] = {}
+    working: dict[RequestId, list[tuple[int, int]]] = defaultdict(list)
     for step in running:
         request = step.request.id
         if not isinstance(step.request.spec, AnalysisRequestSpec):
@@ -968,6 +986,8 @@ def _blocks(
         for name in step.produces:
             stated = _port_size(outputs[request, name], dimension)
             predicted[request, name] = stated if stated is not None else bound
+            if outputs[request, name].working:
+                working[request].append(_working_size(outputs[request, name], dimension))
 
     produces = {step.request.id: step.produces for step in running}
     whole = {
@@ -984,7 +1004,8 @@ def _blocks(
         top = 0
         for index, step in enumerate(running):
             made_here = {value: size for value, size in predicted.items() if value[0] == step.request.id}
-            top = max(top, sum(map(at, alive.values())) + sum(map(at, edges.get(step.request.id, ()))) + sum(map(at, made_here.values())))
+            top = max(top, sum(map(at, alive.values())) + sum(map(at, edges.get(step.request.id, ()))) + sum(
+                map(at, made_here.values())) + sum(map(at, working.get(step.request.id, ()))))
             alive |= {value: size for value, size in made_here.items() if value in last}
             for value in [value for value in alive if last[value] == index]:
                 del alive[value]

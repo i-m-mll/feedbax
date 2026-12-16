@@ -444,6 +444,7 @@ class RegisteredOperation:
         fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": without_coordinate_roles(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
+            "working": resolved.working,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,
             ),

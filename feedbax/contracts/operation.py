@@ -48,8 +48,11 @@ class DatasetPort(SharedModel):
     """Axes Plan knows contain exactly one member."""
     element_sizes: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The size of a dimension where it is known: a planned port knows those that index a field's elements, such as
-    ``xy`` and ``{key}:axis{i}``, and an operation's output keeps those of its inputs that it does not read across;
-    the port of a bound dataset knows every dimension's."""
+    ``xy`` and ``{key}:axis{i}``, and an operation's output keeps those of its inputs that it does not read across,
+    and those its ``working`` arrays name; the port of a bound dataset knows every dimension's."""
+    working: tuple[tuple[str, ...], ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The dimensions of each array an operation holds while it makes this output, beside its inputs and outputs. A
+    dimension named twice is its size squared. Only an output's port states them."""
 
     @field_validator("coordinates")
     @classmethod
