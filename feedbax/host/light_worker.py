@@ -598,7 +598,7 @@ def _compute(
     _drawn_alike(datasets)
     gathered = {
         role: fields for role, dataset in datasets.items()
-        if (fields := operation.value.gathered(role, parameters, dataset.descriptor.coords))
+        if (fields := operation.value.gathered(role, parameters, dataset_port(dataset)))
     }
     outputs = _per_draw(gathered, datasets, lambda drawn: _operate(store, step, parameters, drawn, admission, wanted)) if gathered else (
         _operate(store, step, parameters, datasets, admission, wanted)
@@ -961,7 +961,8 @@ def _blocks(
         key=lambda dim: (dim != REPLICATE_DIM, -next(iter(sizes[dim]))),
     )
     dimension = next((
-        dim for dim in candidates if all(_maps_along(step, *read[step.request.id], dim) for step in running)
+        dim for dim in candidates
+        if all(_maps_along(step, read[step.request.id][0], inputs.get(step.request.id, {}), dim) for step in running)
     ), None)
     members = next(iter(sizes[dimension])) if dimension is not None else 1
     edges: dict[RequestId, list[tuple[int, int]]] = {}
@@ -981,7 +982,7 @@ def _blocks(
         growth = math.prod(
             port.element_sizes[each.draws] / port.element_sizes[each.counted]
             for role, port in inputs.get(request, {}).items() for each in counted(port.coordinates).values()
-            if not _operation(step).value.maps_along(role, read[request][0], each.counted)
+            if each.counted in _operation(step).value.reads_across(role, read[request][0], port)
         )
         estimate = (
             math.ceil(growth * sum(fixed for fixed, _ in sources)), math.ceil(growth * sum(per for _, per in sources)),
@@ -1043,15 +1044,15 @@ def _too_large(size: int, budget: int, estimated: bool) -> dict[str, Any]:
 
 
 def _maps_along(
-    step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader | None], dimension: str,
+    step: JobStep, parameters: BaseModel | None, ports: Mapping[str, DatasetPort], dimension: str,
 ) -> bool:
-    """Whether a step is a map along ``dimension`` of every input: an operation whose every input is a dataset, and
-    which reads across that dimension of none."""
+    """Whether a step is a map along ``dimension`` of every input: an operation whose every input is a dataset with
+    a port (`_ports`), and which reads across that dimension of none."""
     if not isinstance(step.request.spec, AnalysisRequestSpec) or parameters is None:
         return False
     operation = _operation(step)
-    return step.request.inputs.keys() == readers.keys() and all(
-        operation.value.maps_along(role, parameters, dimension) for role in readers
+    return step.request.inputs.keys() == ports.keys() and all(
+        dimension not in operation.value.reads_across(role, parameters, port) for role, port in ports.items()
     )
 
 

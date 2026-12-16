@@ -176,6 +176,42 @@ def test_a_job_of_resample_summarize_and_interval_is_cut_along_the_cells_and_equ
         np.testing.assert_allclose(array, expected[name], rtol=0, atol=1e-12)
 
 
+def test_a_split_whose_strata_lie_along_the_members_is_cut_along_another_dimension(tmp_path, monkeypatch):
+    """Caught: a setting that names a coordinate taken to read across every dimension, so that a job whose Split
+    deals its folds within strata along the replicates is never cut along the cells."""
+    values = _values()
+    data = _data(values)
+    strata = Variable(np.arange(UNITS) % 2, ("replicate",), dtype="int")
+    data = Dataset.from_arrays(
+        {"speed": Variable(values, ("replicate", "trial", "cell"), dtype="float", units="m/s")},
+        coords={**{name: Variable(np.asarray(data.data(name)), field.dims, dtype=field.dtype)
+                   for name, field in data.descriptor.coords.items()}, "side": strata},
+        schema_id="tests.replicates",
+    )
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    folds, summary = (f"analyze:{digit * 64}" for digit in "12")
+    steps = [
+        _step(summary, "feedbax.summarize", _SUMMARY, {"dataset": ProductRef(request_id=folds, role="held_out")},
+              produces={"summary": True}),
+        _step(folds, "feedbax.split", {"over": "replicate", "folds": 2, "strata": "side"}, {"dataset": _EDGE},
+              {"dataset": (_publish(store, data),)}),
+    ]
+    whole = _read(store, run_job(store, steps, "whole", scratch=_no_scratch)[summary])
+    cut_along = []
+    take = light_worker._take
+
+    def taking(dataset, dimension, span):
+        cut_along.append(dimension)
+        return take(dataset, dimension, span)
+
+    monkeypatch.setattr(light_worker, "_take", taking)
+    monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Grant(least))
+    cut = _read(store, run_job(store, steps, "cut", scratch=_no_scratch)[summary])
+    assert set(cut_along) == {"cell"} and len(cut_along) == CELLS
+    for name, array in cut.items():
+        np.testing.assert_array_equal(array, whole[name])
+
+
 def test_inputs_drawn_differently_over_one_dimension_are_refused_at_run(tmp_path):
     """Caught: two datasets resampled by unrelated draws combined member by member as if drawn together."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")

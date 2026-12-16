@@ -233,21 +233,6 @@ class RegisteredOperation:
                 read.update(field.dims)
         return frozenset(read) & present
 
-    def maps_along(self, role: str, params: BaseModel, dimension: str) -> bool:
-        """Whether the operation is a map along ``dimension`` of the input bound to ``role`` under ``params``, whatever
-        fields that input holds: its declaration does not read across it, and no setting it reads across chooses it
-        or chooses a field, whose dimensions only the input would tell."""
-        expected = self.port(role, params)
-        if (across := expected.reads_across) is None:
-            return dimension == REPLICATE_DIM and not expected.uses_replicate_axis
-        if dimension in across.dimensions:
-            return False
-        data = params.model_dump(mode="json", by_alias=True)
-        return not any(
-            setting in across.settings and (chosen == dimension or not _names_dimensions(expected, setting))
-            for setting, chosen in selector_field_reads(expected, data, self.setting_paths)
-        )
-
     def fields_read(
         self, params: BaseModel, inputs: Mapping[str, DatasetPort], wanted: Mapping[str, Collection[str] | None],
     ) -> dict[str, frozenset[str] | None]:
@@ -365,18 +350,16 @@ class RegisteredOperation:
             return failures
         return self._resolved(name, inputs, params)
 
-    def gathered(
-        self, role: str, params: BaseModel, coordinates: Mapping[str, FieldDescriptor],
-    ) -> dict[str, Counts]:
-        """The counts coordinates among ``coordinates``, of the dataset input bound to ``role``, that the operation
-        reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
+    def gathered(self, role: str, params: BaseModel, port: DatasetPort) -> dict[str, Counts]:
+        """The counts coordinates of ``port``, the dataset input bound to ``role``, whose counted dimension the
+        operation reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
         and its outputs gain their draws in front."""
         across = self.port(role, params).reads_across
         if across is not None and across.accepts_counts:
             return {}
         return {
-            name: counts for name, counts in counted(coordinates).items()
-            if not self.maps_along(role, params, counts.counted)
+            name: counts for name, counts in counted(port.coordinates).items()
+            if counts.counted in self.reads_across(role, params, port)
         }
 
     def _resolved(
@@ -415,7 +398,7 @@ class RegisteredOperation:
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         resolved = self._fitted(name, inputs, params)
         gathered = {
-            role: tuple(self.gathered(role, params, port.coordinates).values()) for role, port in inputs.items()
+            role: tuple(self.gathered(role, params, port).values()) for role, port in inputs.items()
             if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
         }
         if isinstance(resolved, tuple) or not any(gathered.values()):
