@@ -1303,6 +1303,7 @@ class StudioEarlierJobs(StrictModel):
 
     jobs: list[StudioActivityJob]
     unreadable: list[StudioUnreadableJob]
+    """Those whose read failed, which are read again after the next snapshot."""
     earlier: int = Field(ge=0)
     """How many are still to come."""
 

@@ -18,6 +18,7 @@ from threading import Semaphore
 
 import pytest
 
+from feedbax import jobs as jobs_module
 from feedbax.feeds import Cursor, Journal, ReadAgain
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
@@ -751,10 +752,8 @@ def test_one_changed_job_costs_a_whole_project_reader_one_request_however_many_a
             assert cost.values <= 1.5 * small[read].values, (name, read, cost.values, small[read].values)
 
 
-def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: int = 2) -> tuple[int, int, int]:
-    """How many files a backend's first answer of its jobs opens, how many rows it holds, and how many it says are
-    still to come, with ``seen`` ended jobs marked seen, ``unseen`` ended ones not, and ``live`` queued. The rest then
-    arrive as news, and the jobs are those a read of every row gives."""
+def _ended_jobs(directory: Path, *, seen: int, unseen: int = 0, live: int = 0):
+    """A Host's database of succeeded jobs, ``seen`` of them marked seen and ``unseen`` not, and ``live`` queued."""
     opened = open_requests(directory, readers=0, ended=0, held=0)
     ended = {f"{kind}-{n}": kind for kind, count in (("seen", seen), ("unseen", unseen)) for n in range(count)}
     store = Store(opened.database)
@@ -771,6 +770,14 @@ def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: i
         store.db.executemany("INSERT INTO records(key, value) VALUES (?, '{\"seen\": true}')", [
             (f"activity/seen/{name}",) for name, kind in ended.items() if kind == "seen"
         ])
+    return opened
+
+
+def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: int = 2) -> tuple[int, int, int]:
+    """How many files a backend's first answer of its jobs opens, how many rows it holds, and how many it says are
+    still to come, with ``seen`` ended jobs marked seen, ``unseen`` ended ones not, and ``live`` queued. The rest then
+    arrive as news, and the jobs are those a read of every row gives."""
+    opened = _ended_jobs(directory, seen=seen, unseen=unseen, live=live)
     host = CountedHost(opened.database)
     service = JobService(host, new_application_registry_bundle())  # type: ignore[arg-type]
     journal = Journal("backend", 4096)
@@ -821,3 +828,51 @@ def test_the_first_answer_of_the_jobs_reads_the_results_of_those_not_seen_and_of
     more, *_ = _first_read(tmp_path / "unseen", monkeypatch, seen=10, unseen=12)
     most, *_ = _first_read(tmp_path / "more", monkeypatch, seen=10, unseen=22)
     assert most - more == more - few > 0
+
+
+def test_an_earlier_job_that_cannot_be_read_costs_the_others_nothing_and_is_read_again_at_the_next_read(
+    tmp_path, monkeypatch, caplog,
+):
+    """Caught: a defect in reading one earlier job ends the reading of the rest, whose count then never falls; or the
+    windows are not told which job it was; or it is never tried again."""
+    opened = _ended_jobs(tmp_path / "host", seen=100)
+    service = JobService(CountedHost(opened.database), new_application_registry_bundle())  # type: ignore[arg-type]
+    journal = Journal("backend", 4096)
+    activity = JobActivity(service, journal)
+    asked: list[str] = []
+    real = jobs_module.recorded_result
+
+    def failing(view, job, read):
+        asked.append(job["id"])
+        if job["id"] == "seen-90" and asked.count("seen-90") == 1:
+            raise OSError("the disk did not answer")
+        return real(view, job, read)
+
+    monkeypatch.setattr(jobs_module, "recorded_result", failing)
+
+    def sent(after) -> list:
+        read = journal.appends(Cursor(after.instance, after.position), 0)
+        assert not isinstance(read, ReadAgain)
+        return [
+            value.sent(None) for append in read.appends for value in append.values.values()
+            if isinstance(value, EarlierRows)
+        ]
+
+    def finished(after) -> list:
+        return wait_until(lambda: rows if (rows := sent(after)) and not rows[-1].earlier else None)
+
+    try:
+        first = activity.snapshot()
+        assert first.earlier == 100
+        told = finished(first.cursor)
+        assert [(job.job_id, job.label) for rows in told for job in rows.unreadable] == [("seen-90", "seen-90")]
+        assert len({job.job_id for rows in told for job in rows.jobs}) == 99
+        assert "could not be read, the first of them seen-90" in caplog.text
+        again = activity.snapshot()
+        assert (len(again.jobs), again.earlier) == (99, 1)
+        assert "seen-90" not in {job.job_id for job in again.unreadable}
+        (rows,) = finished(again.cursor)
+        assert ([job.job_id for job in rows.jobs], rows.unreadable) == (["seen-90"], [])
+        assert len(asked) == 101
+    finally:
+        activity.close()

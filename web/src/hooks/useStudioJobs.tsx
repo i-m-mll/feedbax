@@ -124,9 +124,11 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         if (!snapshot) return snapshot;
         // A job already held is a machine's, whose row says more than this Mac's.
         const held = new Set(snapshot.jobs.map(({ job_id }) => job_id));
+        // Another window's read may have tried again a job this window holds as unreadable.
+        const arrived = new Set([...read, ...unreadable].map(({ job_id }) => job_id));
         return {
           ...snapshot, earlier, jobs: [...read.filter(({ job_id }) => !held.has(job_id)), ...snapshot.jobs],
-          unreadable: [...unreadable, ...snapshot.unreadable],
+          unreadable: [...unreadable, ...snapshot.unreadable.filter(({ job_id }) => !arrived.has(job_id))],
         };
       });
       announce(read.filter(({ job_id }) => !statuses.has(job_id)));

@@ -78,10 +78,20 @@ class _Earlier:
         self.rows: dict[str, StudioActivityJob | InvalidJobRecord] = {}
         self.told = len(self.pending)
         """How many the journal, or the snapshot before any append, last said are to come."""
+        self.failed: set[str] = set()
+        """The jobs whose last read failed; their rows are unreadable records."""
 
     def drop(self, job_id: str) -> None:
         self.pending.pop(job_id, None)
         self.rows.pop(job_id, None)
+        self.failed.discard(job_id)
+
+    def retry(self) -> None:
+        """Await again the jobs whose read failed."""
+        for job_id in self.failed:
+            self.pending[job_id] = _project_of(self.rows.pop(job_id))
+        self.failed.clear()
+        self.told = len(self.pending)
 
     def take(self, read: Mapping[str, StudioActivityJob | InvalidJobRecord]) -> EarlierRows:
         """Hold the rows ``read`` that are still awaited."""
@@ -109,7 +119,7 @@ class JobActivity:
 
     A read of every row reads the results of the jobs that have not ended and of the ended ones not yet seen, and a
     snapshot waits for those alone. A thread then reads the rest, a row at a time while nothing is being answered, and
-    appends them to the journal some at a time.
+    appends them to the journal some at a time. Those whose read failed are read again after the next snapshot.
     """
 
     def __init__(self, service: JobService, journal: Journal) -> None:
@@ -132,6 +142,9 @@ class JobActivity:
         with self._changed:
             self._await_loaded()
             cursor = self._journal.cursor
+            if self._earlier is not None and self._earlier.failed:
+                self._earlier.retry()
+                self._read_awaited()
             held, awaited = (self._earlier.rows, self._earlier.pending) if self._earlier is not None else ({}, {})
             rows = [
                 row for row in (*reversed(held.values()), *self._rows.values())
@@ -263,41 +276,55 @@ class JobActivity:
             self._loaded = True
             self._error = None
             self._changed.notify_all()
-            if self._earlier.pending and self._reader is None and not self._stopped:
-                self._reader = Thread(target=self._read_earlier, name="studio-earlier-jobs", daemon=True)
-                self._reader.start()
+            self._read_awaited()
         return snapshot.cursor
+
+    def _read_awaited(self) -> None:
+        """Start reading the awaited rows, unless they are being read; under the lock."""
+        if self._earlier is not None and self._earlier.pending and self._reader is None and not self._stopped:
+            self._reader = Thread(target=self._read_earlier, name="studio-earlier-jobs", daemon=True)
+            self._reader.start()
 
     def _read_earlier(self) -> None:
         """Read the awaited rows, newest first, each once nothing is being answered, and append them as they come. A
-        read of every row meanwhile replaces what is awaited. A defect ends it: the rest stay awaited, and counted,
-        until every row is next read."""
-        try:
-            while True:
-                with self._changed:
-                    earlier = self._earlier
-                    assert earlier is not None
-                    if self._stopped or not earlier.pending:
-                        if earlier.told and not self._stopped:
-                            # News of the last awaited jobs left none to read; the windows still count them.
-                            self._append_earlier(earlier, {})
-                        self._reader = None
-                        return
-                    batch = tuple(islice(earlier.pending, _EARLIER_AT_ONCE))
-                read = {}
-                rows = earlier.held.read(batch)
-                while True:
-                    wait_until_quiet(lambda: True)
-                    if self._stopped or (found := next(rows, None)) is None:
-                        break
-                    read[found[0]] = found[1]
-                with self._changed:
-                    if self._earlier is earlier:
-                        self._append_earlier(earlier, read)
-        except Exception:
-            _log.exception("The earlier jobs could not be read")
+        read of every row meanwhile replaces what is awaited. A job whose read fails is appended as unreadable, and
+        is read again at the next snapshot."""
+        while True:
             with self._changed:
-                self._reader = None
+                earlier = self._earlier
+                assert earlier is not None
+                if self._stopped or not earlier.pending:
+                    if earlier.told and not self._stopped:
+                        # News of the last awaited jobs left none to read; the windows still count them.
+                        self._append_earlier(earlier, {})
+                    self._reader = None
+                    return
+                batch = list(islice(earlier.pending, _EARLIER_AT_ONCE))
+            read: dict[str, StudioActivityJob | InvalidJobRecord] = {}
+            failed: dict[str, Exception] = {}
+            rows = None
+            for position, job_id in enumerate(batch):
+                try:
+                    wait_until_quiet(lambda: True)
+                    if self._stopped:
+                        break
+                    if rows is None:
+                        rows = earlier.held.read(batch[position:])
+                    _, read[job_id] = next(rows)
+                except Exception as error:
+                    # A generator that raised is spent; the jobs after this one are read by another.
+                    rows = None
+                    failed[job_id] = error
+                    read[job_id] = earlier.held.invalid(job_id, error)
+            if failed:
+                _log.error(
+                    "%d of the earlier jobs could not be read, the first of them %s", len(failed), next(iter(failed)),
+                    exc_info=next(iter(failed.values())),
+                )
+            with self._changed:
+                if self._earlier is earlier:
+                    earlier.failed.update(failed.keys() & earlier.pending.keys())
+                    self._append_earlier(earlier, read)
 
     def _append_earlier(self, earlier: _Earlier, read: Mapping[str, StudioActivityJob | InvalidJobRecord]) -> None:
         """Hold and append the rows ``read``, under the lock, so that a snapshot's cursor says which it holds."""

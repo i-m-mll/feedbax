@@ -1146,7 +1146,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const confirmLong = (refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void) =>
     setLongConfirmation({ runs: longRuns(refusal), start: (runs) => start([...confirmed, ...runs]) });
   const sideRuns = useSideRuns({
-    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], earlier: jobs.data?.earlier ?? 0, applies, busy, refusal, perform,
+    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], earlier: jobs.data?.earlier ?? 0,
+    unreadable: jobs.data?.unreadable ?? [], applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,

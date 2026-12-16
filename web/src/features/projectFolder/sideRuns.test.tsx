@@ -98,6 +98,10 @@ it('reads a side run by its listed attempt while that is still to come, and by t
   expect(line([older, { ...older, job_id: 'job-2', status: 'stopped', submitted_at_ms: 2, allowed_actions: ['resume'] }], 1))
     .toMatchObject({ awaited: false, latest: { job_id: 'job-2' } });
   expect(line([], 0)).toMatchObject({ awaited: false, latest: { job_id: 'job-2' } });
+  // Its read failed: it waits for nothing, though others are still to come.
+  const unread = { project_id: 'project', job_id: 'job-2', label: 'Train', reason: 'OSError()' };
+  expect(sideRunLines({ sideRuns: [listed], step, jobs: [older], unreadable: [unread], earlier: 3, describe })[0])
+    .toMatchObject({ awaited: false, unreadable: true, status: 'stopped', latest: { job_id: 'job-2' } });
   // A rerun the window follows is later than the attempt last listed.
   expect(line([{ ...running(noted), job_id: 'job-3' }], 3)).toMatchObject({ awaited: false, status: 'running', latest: { job_id: 'job-3' } });
 });

@@ -174,7 +174,7 @@ class InvalidJobRecord:
     project: str
     job_id: str
     label: str | None
-    error: KeyError | ValueError
+    error: Exception
 
     def unreadable(self) -> StudioUnreadableJob:
         return StudioUnreadableJob(
@@ -261,8 +261,13 @@ class HostRows:
                 actor=_submission_actor(row["data"]),
             )
         except (KeyError, ValueError) as error:
-            label = row["data"].get("label")
-            return InvalidJobRecord(row["project"], row["id"], label if isinstance(label, str) else None, error)
+            return self.invalid(row["id"], error)
+
+    def invalid(self, job_id: str, error: Exception) -> InvalidJobRecord:
+        """The row of a job whose read failed with ``error``."""
+        row = self._rows[job_id]
+        label = row["data"].get("label")
+        return InvalidJobRecord(row["project"], job_id, label if isinstance(label, str) else None, error)
 
 
 @dataclass(frozen=True, slots=True)

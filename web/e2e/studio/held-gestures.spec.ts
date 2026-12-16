@@ -5,7 +5,7 @@ import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtu
 import { palette, readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 import type { Page } from '@playwright/test';
 import { stepKeys, trainPlan } from './fixtures/stored';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioReason, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** Gestures made while an edit is saving run once it saves, in the order made, each on the state it finds. */
 test('gestures made while an edit saves run in order once it saves', { tag: '@slow' }, async ({ page, request, studio }) => {
@@ -281,8 +281,9 @@ test('Stop pressed before its step is checked stops the run once, when the check
 
 // Catches: Open Run dropped or disabled on a side run whose attempt the window has yet to receive, and a Resume that
 // waits for it, though the attempt's id is known. The backend starts again, so that the attempt, stopped and dismissed,
-// is one of the earlier jobs; the page holds their frames back.
-test('Open Run on a side run whose attempt is still to come opens it once it comes, and Resume does not wait', { tag: '@jobs' }, async ({ page, request, studio }) => {
+// is one of the earlier jobs; the page holds their frames back. Catches too: an Open Run that waits for good, or does
+// nothing unsaid, once the attempt's read has failed, which the page makes of the frame it held.
+test('Open Run on a side run whose attempt is still to come opens it once it comes or says it cannot be read, and Resume does not wait', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '100000'));
   const plan = await trainPlan(request, projectPath, snapshot.revision);
   const launched = await request.post(`${projectPath}/side-runs`, { data: {
@@ -294,38 +295,60 @@ test('Open Run on a side run whose attempt is still to come opens it once it com
   const listed = async () => (await (await request.get(`${projectPath}/side-runs`)).json() as StudioSideRuns).side_runs[0];
   await expect.poll(async () => (await listed()).status, { timeout: jobTimeout }).toBe('stopped');
   expect((await request.post(`/api/jobs/${job}/seen`)).status()).toBe(200);
-  await studio.stopBackend();
-  await studio.startBackend();
 
   await page.addInitScript(() => {
     const listen = EventSource.prototype.addEventListener;
-    const held: (() => void)[] = [];
+    const held: ((fails: boolean) => void)[] = [];
     let holding = true;
     EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListener, ...rest: unknown[]) {
       const heard = type !== 'earlier_jobs' ? listener : (event: Event) => {
-        if (holding) held.push(() => listener.call(this, event));
-        else listener.call(this, event);
+        if (!holding || !(event instanceof MessageEvent)) { listener.call(this, event); return; }
+        held.push((fails) => {
+          const read = JSON.parse(event.data);
+          const unreadable = read.jobs.map(({ project_id, job_id, label }: Record<string, string>) => ({ project_id, job_id, label, reason: 'OSError()' }));
+          const data = fails ? JSON.stringify({ ...read, jobs: [], unreadable }) : event.data;
+          listener.call(this, new MessageEvent(event.type, { data, lastEventId: event.lastEventId }));
+        });
       };
       (listen as (...args: unknown[]) => void).call(this, type, heard, ...rest);
     } as typeof listen;
-    window.addEventListener('release-earlier-jobs', () => { holding = false; for (const tell of held.splice(0)) tell(); });
+    const release = (fails: boolean) => () => { holding = false; for (const tell of held.splice(0)) tell(fails); };
+    window.addEventListener('release-earlier-jobs', release(false));
+    window.addEventListener('fail-earlier-jobs', release(true));
   });
   const resumed: string[] = [];
   await page.route((url) => url.pathname.endsWith('/resume'), async (route) => {
     resumed.push(new URL(route.request().url()).pathname);
     await route.abort();
   });
-  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await mapStep(page, 'train').click();
-  await page.getByRole('list', { name: studioName('sideRuns'), exact: true }).getByRole('button').first().click();
   const results = tab(page, 'results');
-  await expect(results).toHaveAttribute('aria-selected', 'false');
+  const line = page.getByRole('list', { name: studioName('sideRuns'), exact: true }).getByRole('button').first();
+  /** Opens the window on a backend that has read no job, and selects the side run. */
+  const awaiting = async () => {
+    await page.goto('about:blank');
+    await studio.stopBackend();
+    await studio.startBackend();
+    await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+    await mapStep(page, 'train').click();
+    await tab(page, 'runs').click();
+    await line.click();
+    await expect(results).toHaveAttribute('aria-selected', 'false');
+  };
+  const openRun = async (then: 'release-earlier-jobs' | 'fail-earlier-jobs') => {
+    await palette(page, 'openRun');
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await expect(results).toHaveAttribute('aria-selected', 'false');
+    await page.evaluate((event) => window.dispatchEvent(new Event(event)), then);
+  };
+  await awaiting();
   await palette(page, 'resume');
   await expect.poll(() => resumed).toEqual([`${projectPath}/jobs/${job}/resume`]);
 
-  await palette(page, 'openRun');
-  await page.evaluate(() => new Promise(requestAnimationFrame));
-  await expect(results).toHaveAttribute('aria-selected', 'false');
-  await page.evaluate(() => window.dispatchEvent(new Event('release-earlier-jobs')));
+  await openRun('release-earlier-jobs');
   await expect(results).toHaveAttribute('aria-selected', 'true');
+
+  await awaiting();
+  await openRun('fail-earlier-jobs');
+  await expect(line).toHaveAccessibleDescription(studioReason('unreadable', 'earlier'));
+  await expect(results).toHaveAttribute('aria-selected', 'false');
 });

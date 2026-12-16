@@ -61,7 +61,10 @@ it('adds the earlier jobs its read counted, keeps what it holds, and announces n
   snapshot.earlier = 2;
   function Shown() {
     const { data } = useStudioJobs();
-    return <p data-testid="shown">{data && `${data.jobs.map(({ job_id, status }) => `${job_id} ${status}`).join()} +${data.earlier ?? 0}`}</p>;
+    return <>
+      <p data-testid="shown">{data && `${data.jobs.map(({ job_id, status }) => `${job_id} ${status}`).join()} +${data.earlier ?? 0}`}</p>
+      <p data-testid="unreadable">{data?.unreadable.map(({ job_id }) => job_id).join()}</p>
+    </>;
   }
   render(<QueryClientProvider client={new QueryClient()}>
     <StudioJobsProvider projectId="training"><Shown /></StudioJobsProvider>
@@ -77,4 +80,11 @@ it('adds the earlier jobs its read counted, keeps what it holds, and announces n
   deliver({ type: 'earlier-jobs', read: read(0, 'old-1', 'train-1'), frame: at(7) });
   await waitFor(() => expect(screen.getByTestId('shown').textContent).toBe('old-1 succeeded,old-2 succeeded,train-1 running +0'));
   expect(screen.getByRole('log').textContent).toBe('');
+
+  const unread = { project_id: 'training', job_id: 'old-0', label: 'Train', reason: 'OSError()' };
+  deliver({ type: 'earlier-jobs', read: { ...read(0), unreadable: [unread] }, frame: at(8) });
+  await waitFor(() => expect(screen.getByTestId('unreadable').textContent).toBe('old-0'));
+  // Another window's read had it read again.
+  deliver({ type: 'earlier-jobs', read: read(0, 'old-0'), frame: at(9) });
+  await waitFor(() => expect(screen.getByTestId('unreadable').textContent).toBe(''));
 });

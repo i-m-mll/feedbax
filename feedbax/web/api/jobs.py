@@ -829,8 +829,8 @@ async def job_events(
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
     stream), the earlier jobs a snapshot counts (``earlier_jobs``), and the steps and authored files of the named
-    folders. With ``machines``, which a window asks for only while it shows what reads the machines, the stream follows their state while it lasts: a ``machines_changed``
-    frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
+    folders. With ``machines``, which a window asks for only while it shows what reads the machines, the stream follows
+    their state while it lasts: a ``machines_changed`` frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
     one ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
 
     A connection that names only folders sends no job events.
@@ -908,6 +908,8 @@ async def job_events(
                             elif isinstance(value, EarlierRows):
                                 if follows_jobs:
                                     rows = value.sent(projects if projects and not machine else None)
+                                    if remote is not None and rows.jobs:
+                                        rows = await run_in_threadpool(remote.earlier, rows)
                                     yield f"id: {_frame_id(append.cursor)}\nevent: earlier_jobs\ndata: {rows.model_dump_json()}\n\n"
                                     sent = append.cursor
                             elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):

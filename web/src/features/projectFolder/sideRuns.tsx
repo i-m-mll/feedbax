@@ -15,7 +15,7 @@ import { selectStep, selectRun, type PipelineSelectionState } from '@/features/p
 import { bindStudioCommand, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   stepKinds, type JobProgress, type LongReason, type RunsUnconfirmed, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
-  type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun,
+  type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun, type StudioUnreadableJob,
 } from '@/generated/studioContracts';
 import { StudioName } from '@/help/StudioName';
 import type { focusedResult } from './SavedResults';
@@ -54,19 +54,23 @@ export interface SideRunLine {
   readonly latest?: Pick<StudioActivityJob, 'job_id' | 'allowed_actions'>;
   /** Whether the latest attempt is an earlier job the window has yet to receive. */
   readonly awaited: boolean;
+  /** Whether the read of the latest attempt failed, so the window has no row of it. */
+  readonly unreadable: boolean;
   /** Why the last gesture on it was refused. */
   readonly reason?: string;
 }
 
 /**
  * Each side run of `step` as shown: status and progress from its latest attempt the window follows, else as listed.
- * While `earlier` jobs are still to come, a listed attempt the window does not hold is one of them.
+ * While `earlier` jobs are still to come, a listed attempt the window does not hold is one of them, unless its read
+ * failed and it is one of `unreadable`.
  * `describe` writes a side run's changes as the exceptions list writes them.
  */
-export function sideRunLines({ sideRuns, step, jobs, earlier = 0, describe, refusal }: {
+export function sideRunLines({ sideRuns, step, jobs, unreadable = [], earlier = 0, describe, refusal }: {
   sideRuns: readonly StudioSideRun[];
   step: PlanStepView;
   jobs: readonly StudioActivityJob[];
+  unreadable?: readonly StudioUnreadableJob[];
   earlier?: number;
   describe: (patches: Readonly<Record<string, PatchValue>>) => readonly string[];
   refusal?: Refusal;
@@ -75,14 +79,16 @@ export function sideRunLines({ sideRuns, step, jobs, earlier = 0, describe, refu
     const attempts = jobs.filter(({ run_key }) => run_key === sideRun.run_key)
       .sort((first, second) => first.submitted_at_ms - second.submitted_at_ms);
     const followed = attempts.at(-1);
-    const awaited = earlier > 0 && sideRun.job_id != null && !attempts.some(({ job_id }) => job_id === sideRun.job_id)
+    const missing = sideRun.job_id != null && !attempts.some(({ job_id }) => job_id === sideRun.job_id)
       && !(followed && live.has(followed.status));
-    const latest = awaited ? undefined : followed;
+    const unread = missing && unreadable.some(({ job_id }) => job_id === sideRun.job_id);
+    const awaited = missing && !unread && earlier > 0;
+    const latest = awaited || unread ? undefined : followed;
     const listed = sideRun.job_id != null ? { job_id: sideRun.job_id, allowed_actions: sideRun.allowed_actions ?? [] } : undefined;
     const changes = describe(sideRun.patches);
     const from = step.runs.find(({ id }) => savedRunKey(id).row === sideRun.row)?.label;
     return {
-      sideRun, changes, attempts, awaited, ...(latest ?? listed) && { latest: latest ?? listed }, ...from !== undefined && { from },
+      sideRun, changes, attempts, awaited, unreadable: unread, ...(latest ?? listed) && { latest: latest ?? listed }, ...from !== undefined && { from },
       text: sideRun.note ?? changes.join(' · '),
       status: latest?.status ?? sideRun.status,
       ...(latest?.progress ?? sideRun.progress) && { progress: (latest?.progress ?? sideRun.progress)! },
@@ -220,6 +226,8 @@ export interface SideRunInputs {
   readonly jobs: readonly StudioActivityJob[];
   /** How many of the window's jobs are still to come. */
   readonly earlier: number;
+  /** The jobs whose read failed. */
+  readonly unreadable: readonly StudioUnreadableJob[];
   readonly applies: boolean;
   /** How Run with Changes waits for the step's compile. */
   readonly hold?: 'wait' | 'never';
@@ -258,7 +266,7 @@ export function useSideRuns(inputs: SideRunInputs) {
   });
   const refreshListing = () => queries.invalidateQueries({ queryKey: ['side-runs', project] });
   const lines = step && listing.data ? sideRunLines({
-    sideRuns: listing.data.side_runs.filter(({ step: id }) => id === step.id), step, jobs, earlier: inputs.earlier, describe: inputs.describe, refusal: inputs.refusal,
+    sideRuns: listing.data.side_runs.filter(({ step: id }) => id === step.id), step, jobs, unreadable: inputs.unreadable, earlier: inputs.earlier, describe: inputs.describe, refusal: inputs.refusal,
   }) : [];
   /** The selected side run, while the selection is the one choosing it made. */
   const [chosenId, setChosenId] = useState<string>();
@@ -383,8 +391,10 @@ export function useSideRuns(inputs: SideRunInputs) {
       ...job && jobAllowsCommand(job, 'resume') ? [bindStudioCommand('resume', () => {
         void perform(async () => { await inputs.resume(job.job_id, line.sideRun); }, refuse(line.sideRun.id));
       }, { instance })] : [],
-      bindStudioCommand('openRun', inputs.openResults, {
-        enabled: line.attempts.length > 0 || line.awaited, hold: line.awaited ? 'wait' : undefined, instance,
+      bindStudioCommand('openRun', line.unreadable ? () => {
+        void perform(async () => { throw new Error(studioReason('unreadable', line.text)); }, refuse(line.sideRun.id));
+      } : inputs.openResults, {
+        enabled: line.attempts.length > 0 || line.awaited || line.unreadable, hold: line.awaited ? 'wait' : undefined, instance,
       }),
     ];
   }
