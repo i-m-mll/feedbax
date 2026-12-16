@@ -85,13 +85,17 @@ def test_sample_task_trials_returns_the_authored_trial(client, expression_functi
 _SAMPLE_WITH_MONITORING = """
 from collections import Counter
 import json
+import os
 import sys
 
 import jax.monitoring
 from fastapi.testclient import TestClient
 
+from feedbax.tasks.document import DocumentTask
 from feedbax.web.app import create_studio_app
 
+if os.environ.get("DRAW_LITERALS_AS_CONSTANTS"):
+    DocumentTask.field_literals = {}
 events = Counter()
 cache = "/jax/compilation_cache/"
 jax.monitoring.register_event_listener(lambda name, **_: events.update([name]))
@@ -153,6 +157,51 @@ def test_a_draw_is_compiled_once_for_every_seed_and_process(tmp_path, expression
     assert all(draw["programs"] == 0 for draws in (first, again) for draw in draws[1::2])
     assert [draw["trials"] for draw in again] == [draw["trials"] for draw in first]
     assert first[0]["trials"] != first[1]["trials"]
+
+
+def _edited_tasks(base):
+    """The Task with one number of a variable's draw edited, with one number of a signal edited, and with a variable
+    added to a signal's expression."""
+    number, signal, structure = (deepcopy(base) for _ in range(3))
+    number["task"]["variables"][0]["value"]["args"][0]["args"][0]["value"] += 0.1
+    next(item for item in signal["task"]["signals"] if item["id"] == "fixation")["cells"][0]["value"]["value"] = 0.5
+    cell = next(item for item in structure["task"]["signals"] if item["id"] == "target_pos")["cells"][0]
+    cell["value"] = {
+        "kind": "call", "function": "add", "kwargs": {},
+        "args": [{"kind": "name", "reference": "target"}, {"kind": "name", "reference": "start"}],
+    }
+    return number, signal, structure
+
+
+@pytest.mark.real_process("A new process must find the programs an earlier one compiled in JAX's cache on disk.")
+def test_an_edit_to_a_number_of_a_task_draws_with_the_program_it_had(tmp_path, expression_functions):
+    """Caught: a number of a Task that returns to the draw's program as a constant, so that an edit to it compiles a
+    program no cache holds; a field given the literals of another; a structural edit that finds a program of the
+    Task before it."""
+    base = authored_preview("delayed", expression_functions)
+    payloads = [base, *_edited_tasks(base)]
+
+    def drawn(name: str, **env):
+        result = subprocess.run(
+            [sys.executable, "-c", _SAMPLE_WITH_MONITORING], input=json.dumps(payloads),
+            env=os.environ | {
+                "FEEDBAX_WEB_DATA": str(tmp_path / f"web-{name}"), "FEEDBAX_HOST_ROOT": str(tmp_path / f"host-{name}"),
+                JAX_CACHE_ENV: str(tmp_path / f"cache-{name}"), **env,
+            },
+            capture_output=True, text=True, timeout=HANG_SECONDS,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout.splitlines()[-1])[::2]
+
+    given, constants = drawn("given"), drawn("constants", DRAW_LITERALS_AS_CONSTANTS="1")
+    first, *numbers, structure = given
+    assert first["misses"] and first["programs"] == first["hits"] + first["misses"], first
+    for edit in numbers:
+        assert (edit["misses"], edit["hits"]) == (0, edit["programs"]) and edit["programs"], edit
+    one_draw = numbers[0]["programs"]
+    assert (structure["misses"], structure["hits"], structure["programs"]) == (one_draw, 0, one_draw), structure
+    assert [draw["trials"] for draw in given] == [draw["trials"] for draw in constants]
+    assert len({json.dumps(draw["trials"]) for draw in given}) == len(given)
 
 
 # Catches an aggregate that counts every trial as in an epoch whose end is drawn (or none), and percentiles taken over
