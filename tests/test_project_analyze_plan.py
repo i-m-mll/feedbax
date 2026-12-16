@@ -676,15 +676,15 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         })
         assert catalog.status_code == 200, catalog.text
         body = catalog.json()
-        assert body["states"]["value_labels"]["member"] == states.value_labels["member"]
+        members = body["value_lists"][body["states"]["value_labels"]["member"]]
+        assert dict(zip(members["values"], members["labels"], strict=True)) == states.value_labels["member"]
         assert set(body["states"]["coordinates"]).isdisjoint({"source", "model"})
         figure_port = body["figure_inputs"]["states"]
         assert figure_port["dimensions"]["source"] == "member"
-        members, = [choice for choice in figure_port["selection"] if choice["value"] == "member"]
-        assert members["values"]["values"] == [
-            {"value": "baseline/default", "label": "Baseline"},
-            {"value": "other/default", "label": "Other rollout"},
-        ]
+        offered, = [choice for choice in figure_port["selection"] if choice["value"] == "member"]
+        assert body["value_lists"][offered["values"]["values"]] == {
+            "values": ["baseline/default", "other/default"], "labels": ["Baseline", "Other rollout"],
+        }
         assert "checkpoint" in [choice["value"] for choice in figure_port["index_selection"]]
         assert body["figure_bindings"]["profile"]["/layers/bounds/encode/y/select/xy"]["kind"] == "named"
         assert body["figure_bindings"]["profile"]["/layers/bounds/select/member"]["kind"] == "problem"

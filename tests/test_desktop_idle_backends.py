@@ -667,26 +667,35 @@ def test_a_backend_that_only_the_read_after_an_update_used_ends_at_once_and_one_
         assert backend.end_unused() == {"ended": True}
 
 
-def test_an_update_reads_the_projects_used_within_the_settings_period_whatever_services_ran_since(tmp_path):
-    """Caught: a use is lost with the Service that recorded it, whether it stopped or crashed; a project is read on a
-    restart, once older than Plan After Update, or at zero; the latest used is not first; or old uses stay for good."""
+def test_an_update_reads_the_projects_not_yet_read_again_within_the_settings_period_whatever_services_ran_since(tmp_path):
+    """Caught: a use is lost with the Service that recorded it, whether it stopped or crashed; a read cut short, or one
+    that raised, is not made again at the next start; a use of a project loses that it was read; a project is read on
+    a restart after its read ended, once older than Plan After Update, or at zero; the latest used is not first; or old
+    uses stay for good."""
     settings, path = tmp_path / "studio.json", tmp_path / "last-use.json"
     day, now = 24 * 3600, time.time()
 
     def use(name: str, days: float) -> UsedProject:
         return UsedProject(path=tmp_path / name, inode=1, used=now - days * day)
 
-    def service(source: str) -> tuple[LastUses, list[str]]:
+    def service(source: str, *, reads: int | None = None) -> tuple[LastUses, list[str]]:
+        """A Service started on ``source``, which reads the first ``reads`` of its projects again, or all of them."""
         uses = LastUses(path, lambda: plan_after_update(settings))
-        return uses, [project.path.name for project in uses.started(source)]
+        unread = uses.unread(source)
+        for project in unread[:reads]:
+            uses.read(project, source)
+        return uses, [project.path.name for project in unread]
 
     first, again = service("a")
     assert again == []
     first.used([use("monday", 6), use("last month", 30), use("yesterday", 1)])
     second, again = service("a")  # the first ended without a word
-    assert again == []
+    assert again == ["yesterday", "monday"]
     second.used([use("today", 0), use("monday", 6.5)])
-    assert service("b")[1] == ["today", "yesterday", "monday"]
+    assert service("a")[1] == ["today"]
+    assert service("b", reads=1)[1] == ["today", "yesterday", "monday"]  # cut short after the first
+    assert service("b", reads=0)[1] == ["yesterday", "monday"]  # one that raised
+    assert service("b")[1] == ["yesterday", "monday"]
     assert service("b")[1] == []
     write_private_json(settings, {"app": {"planAfterUpdate": 2}})
     assert service("c")[1] == ["today", "yesterday"]
@@ -737,21 +746,27 @@ def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a
             for project in (earlier, latest):
                 with service(killed=project is earlier):
                     assert invoke("status", [str(project), "--home", str(root)]) == 0
+                    if project is latest:
+                        wait_until(lambda: reads() == ["earlier"] and lines("Ending the backend"))
             left = recorded()
             assert [Path(each["path"]) for each in left["projects"]] == [latest, earlier]
-            gone = {"path": str(tmp_path / "gone"), "inode": 1, "used": time.time()}
-            write_private_json(paths.last_use, left | {"source": "other", "projects": [gone, *left["projects"]]})
+            gone = {"path": str(tmp_path / "gone"), "inode": 1, "used": time.time(), "read": None}
+            projects = [gone, *({**each, "read": "other"} for each in left["projects"])]
+            write_private_json(paths.last_use, {"projects": projects})
             for record in paths.control.glob("b*.json"):
                 record.unlink()  # the killed Service's, of a backend that ended with it
             ended = len(lines("Ending the backend"))
             with service():
                 def settled() -> bool:
                     assert len(list(paths.control.glob("b*.json"))) <= 1
-                    return len(lines("Ending the backend")) == ended + 2
+                    return len(lines("Ending the backend")) == ended + 2 and "other" not in str(recorded())
 
                 wait_until(settled)
-            assert reads() == ["latest", "earlier"]
+            assert reads()[1:] == ["latest", "earlier"]
             assert len(lines("Could not read")) == 1 and str(tmp_path / "gone") in lines("Could not read")[0]
-            assert recorded() == left | {"projects": [gone, *left["projects"]]}, "a read is no use"
+            after = recorded()["projects"]
+            assert [{**each, "read": None} for each in after] == [{**each, "read": None} for each in projects], "a read is no use"
+            assert [each["read"] for each in after[1:]] == [after[1]["read"]] * 2 and after[1]["read"] not in (None, "other")
+            assert after[0]["read"] is None, "a project that could not be read is read again"
         finally:
             HostClient(paths.host, interpreter=None).shutdown()

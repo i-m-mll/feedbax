@@ -16,12 +16,14 @@ from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress, WireElement
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
+from feedbax.contracts.studio_analyze import StudioChoice
 from feedbax.dataset import Dataset
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.web.app import create_app
 from feedbax.web.services.analyze_authoring import _states_port
 from feedbax.web.services.analyze_choices import setting_choices
+from feedbax.web.services.value_lists import ValueLists
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
@@ -43,7 +45,25 @@ def _choices(raw):
     operations = _operations()
     plan = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     row = plan.row(RunKey("default", "analyze", "default"))
-    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)
+    return _setting_choices(analysis, operations, row)
+
+
+def _setting_choices(analysis, operations, row):
+    """The choices, with each list in the place of its index."""
+    lists = ValueLists()
+    choices = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS, lists)
+
+    def stated(values):
+        if values.kind != "listed":
+            return values
+        held = lists.lists[values.values]
+        return SimpleNamespace(kind="listed", values=[
+            StudioChoice(value=value, label=label) for value, label in zip(held.values, held.labels, strict=True)
+        ])
+
+    return {name: {setting: SimpleNamespace(coordinates=[
+        SimpleNamespace(value=choice.value, label=choice.label, values=stated(choice.values)) for choice in offered.coordinates
+    ]) if offered.kind == "coordinate_value" else offered for setting, offered in settings.items()} for name, settings in choices.items()}
 
 
 def _named(setting):
@@ -139,7 +159,8 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
             "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
     assert response.status_code == 200, response.text
-    offered = response.json()["choices"]["restrict"]
+    reply = response.json()
+    offered = reply["choices"]["restrict"]
 
     ranges = offered["selection.range.coordinate"]
     assert ranges["setting"] == "dimension"
@@ -151,7 +172,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
 
     choices = offered["selection.values.coordinate"]["by_value"]
     (trials,) = (choice for choice in choices["trial"]["coordinates"] if choice["value"] == "trial")
-    assert len(trials["values"]["values"]) == 8
+    assert len(reply["value_lists"][trials["values"]["values"]]["labels"]) == 8
     assert {choice["value"] for choice in choices["state_time"]["coordinates"]} == {"state_time"}
 
     selection = {"kind": "range", "coordinate": "state_time", "minimum": 0.0}
@@ -197,7 +218,7 @@ def test_stacked_operation_outputs_offer_trials_in_cohort_order():
     plan = compile_project(Project.model_validate(raw), application_registries(operations=operations))
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "comparison", "default"))
-    baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)["change"]["baseline"]
+    baseline = _setting_choices(analysis, operations, row)["change"]["baseline"]
     assert [choice.value for choice in _values(baseline, "trial").values] == [
         f"reach-{member}-{bearing}--load={load}"
         for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")
@@ -336,4 +357,4 @@ def test_a_chosen_model_output_meets_a_port_that_declares_its_element_axis():
     port = DatasetPort(schema_ids=("tests.data",), variables={
         name: field.model_copy(update={"label": name}) for name, field in dataset.descriptor.variables.items()
     })
-    assert _named(_port_choices(registered, expected, port, [], _NO_MODELS)["command"]) == {command: command}
+    assert _named(_port_choices(registered, expected, port, [], _NO_MODELS, ValueLists())["command"]) == {command: command}

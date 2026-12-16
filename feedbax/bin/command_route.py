@@ -1,7 +1,8 @@
 """The command route: a client's ``feedbax`` command line, run in this backend on the state it holds.
 
 The reply streams what the command writes as it writes it, one JSON object per line: ``{"stream": "stdout" |
-"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. A command refused writes its
+"stderr", "text": ...}`` for each line the command writes, then ``{"exit_code": n}``. Each line that is ready when the
+reply is next sent goes in the same chunk. A command refused writes its
 refusals to stderr and ends with exit code 2 (`CommandOutput.refused`); anything else it raises is a defect, written
 as its ref and ending with exit code 1, its traceback in Studio's log under the ref. A reply that ends without an exit
 code is a backend that ended before the command did.
@@ -63,6 +64,21 @@ class _LineStream(TextIOBase):
         super().close()
 
 
+def _chunks(events: SimpleQueue[_Event]) -> Iterator[str]:
+    """The reply, a chunk each time the command has written something since the last: each line that is ready by then
+    goes in the one chunk, since each chunk is a crossing from the response's thread to the event loop and back."""
+    done = False
+    while not done:
+        ready = [events.get()]
+        while not isinstance(ready[-1], int) and not events.empty():
+            ready.append(events.get_nowait())
+        done = isinstance(ready[-1], int)
+        yield "".join(
+            json.dumps({"exit_code": event} if isinstance(event, int) else {"stream": event[0], "text": event[1]}) + "\n"
+            for event in ready
+        )
+
+
 def register_command_route(app: "FastAPI") -> None:
     from fastapi import Request
     from fastapi.responses import StreamingResponse
@@ -90,11 +106,5 @@ def register_command_route(app: "FastAPI") -> None:
                 stderr.close()
                 events.put(code)
 
-        def lines() -> Iterator[str]:
-            while not isinstance(event := events.get(), int):
-                stream, text = event
-                yield json.dumps({"stream": stream, "text": text}) + "\n"
-            yield json.dumps({"exit_code": event}) + "\n"
-
         Thread(target=by_request(run), name=f"command {body.argv[:1]}", daemon=True).start()
-        return StreamingResponse(lines(), media_type="application/x-ndjson")
+        return StreamingResponse(_chunks(events), media_type="application/x-ndjson")

@@ -2,7 +2,8 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
-import type { JsonValue, StudioDirectSettingChoices, StudioValueChoices } from '@/generated/studioContracts';
+import type { DirectSettingChoices, ValueChoices } from '@/api/analyzeCatalog';
+import type { JsonValue } from '@/generated/studioContracts';
 import { ValueField } from '../ValueField';
 import { partDraft, setPartDraft } from '../partDrafts';
 import { settingChoiceField } from './settingChoices';
@@ -13,7 +14,7 @@ afterEach(() => {
   setPartDraft('selection', undefined);
 });
 
-const baseline: StudioValueChoices = {
+const baseline: ValueChoices = {
   kind: 'coordinate_value',
   coordinates: [
     { value: 'load', label: 'Load bank', values: { kind: 'listed', values: [{ value: 'quiet', label: 'Quiet' }, { value: 'shift', label: 'Shifted' }] } },
@@ -50,10 +51,10 @@ const selection = {
   } },
 };
 
-const ranged: StudioDirectSettingChoices = { kind: 'coordinate', choices: [{ value: 'draw', label: 'Draw' }] };
+const ranged: DirectSettingChoices = { kind: 'coordinate', choices: [{ value: 'draw', label: 'Draw' }] };
 
 function selectionField(value: JsonValue, reason?: (part: readonly string[]) => string | undefined,
-  offered: { range?: StudioDirectSettingChoices; values?: StudioDirectSettingChoices } = { range: ranged, values: baseline }) {
+  offered: { range?: DirectSettingChoices; values?: DirectSettingChoices } = { range: ranged, values: baseline }) {
   const written: JsonValue[] = [];
   const model = settingChoiceField({ id: 'selection', label: 'Selection', kind: undefined, several: false, choices: undefined,
     nested: ([arm]) => arm === 'range' ? offered.range : arm === 'values' ? offered.values : undefined,

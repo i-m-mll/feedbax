@@ -377,6 +377,8 @@ class Backends:
                 return
             try:
                 self._read_again(project.location)
+                if self._last_uses is not None:
+                    self._last_uses.read(project, self.feedbax.source["sha256"])
             except Exception as error:  # noqa: BLE001  The other projects are read whatever one of them raises.
                 _LOG.warning("Could not read %s again after the update: %r", project.path, error)
 

@@ -338,7 +338,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     backends = Backends(
         paths, service, holds_window=windows.holds, entry=entry or BACKEND_ENTRY, last_uses=last_uses,
     )
-    again = last_uses.started(backends.feedbax.source["sha256"]) if last_uses is not None else ()
+    again = last_uses.unread(backends.feedbax.source["sha256"]) if last_uses is not None else ()
     transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):

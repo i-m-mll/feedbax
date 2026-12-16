@@ -854,6 +854,7 @@ async def job_events(
             cursor = start
             wait = 0.0
             appends: asyncio.Future | None = None
+            waiting: asyncio.Future | None = None
             try:
                 while True:
                     if appends is None:
@@ -920,8 +921,9 @@ async def job_events(
                     if sent != cursor or not answer.appends:
                         yield _watermark_event("heartbeat", cursor)
             finally:
-                if appends is not None:
-                    appends.cancel()
+                for pending in (appends, waiting):
+                    if pending is not None:
+                        pending.cancel()
 
     return StreamingResponse(
         journal_frames(),
