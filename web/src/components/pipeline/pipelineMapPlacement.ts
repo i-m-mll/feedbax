@@ -17,13 +17,30 @@ export interface MapBox extends MapPoint {
   readonly height: number;
 }
 
+/** How the map draws the wires between groups: one for each pair of groups, ending on their frames, or each by itself. */
+export type MapWireStyle = 'group' | 'each';
+
+/**
+ * A wire as drawn: between two cards, or under the `group` style between a card or frame and another, standing for
+ * `count` of the scene's edges. Its route is an orthogonal polyline from its source to its reader.
+ */
+export interface MapPlacedWire {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly row: string | null;
+  readonly count: number;
+  readonly points: readonly MapPoint[];
+}
+
 /**
  * Where the cards sit: each card's top-left corner, a collapsed group's card among them; each expanded group's frame
- * (`mapGroupId`); and the extent with padding.
+ * (`mapGroupId`); each drawn wire's route; and the extent with padding.
  */
 export interface MapPlacement {
   readonly cards: ReadonlyMap<string, MapPoint>;
   readonly frames: ReadonlyMap<string, MapBox>;
+  readonly wires: ReadonlyMap<string, MapPlacedWire>;
   readonly width: number;
   readonly height: number;
 }
@@ -32,25 +49,31 @@ export const mapPadding = 16;
 /** The space above a group's cards inside its frame, where its title is drawn at natural scale. */
 export const mapFrameTitle = 28;
 
+/** Crossing minimisation keeps each card's `elk.position`, its place in the author's order, where nothing else decides. */
+const authorsOrder = { 'elk.layered.crossingMinimization.semiInteractive': 'true' };
+
 const layoutOptions = {
+  ...authorsOrder,
   'elk.algorithm': 'layered',
   'elk.direction': 'RIGHT',
   'elk.padding': `[top=${mapPadding},left=${mapPadding},bottom=${mapPadding},right=${mapPadding}]`,
-  'elk.layered.layering.strategy': 'NETWORK_SIMPLEX',
-  'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-  'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-  'elk.layered.considerModelOrder.components': 'MODEL_ORDER',
-  'elk.separateConnectedComponents': 'true',
-  'elk.spacing.componentComponent': '56',
-  'elk.spacing.nodeNode': '12',
-  'elk.layered.spacing.nodeNodeBetweenLayers': '48',
-  // The map draws its own curves. Unlike polyline routing, spline routing does not widen a gap between columns for
-  // steeper edges, so a card that grows taller moves no column.
-  'elk.edgeRouting': 'SPLINES',
   'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+  'elk.edgeRouting': 'ORTHOGONAL',
+  'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+  'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+  'elk.spacing.nodeNode': '16',
+  'elk.layered.spacing.nodeNodeBetweenLayers': '48',
+  'elk.spacing.edgeNode': '12',
+  'elk.spacing.edgeEdge': '8',
+  'elk.layered.spacing.edgeNodeBetweenLayers': '12',
+  'elk.layered.spacing.edgeEdgeBetweenLayers': '8',
+  'elk.json.shapeCoords': 'ROOT',
+  'elk.json.edgeCoords': 'ROOT',
 };
 
+// Read in each group's own graph as well as the map's, unlike the options above.
 const frameOptions = {
+  ...authorsOrder,
   'elk.padding': `[top=${mapFrameTitle + mapPadding / 2},left=${mapPadding},bottom=${mapPadding},right=${mapPadding}]`,
 };
 
@@ -63,215 +86,158 @@ function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
 /** A card's frame before it is measured. */
 export const unmeasuredFrame: MapCardFrame = { width: mapCardWidth, height: 96, anchors: new Map() };
 
-type Sizes = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+type Frames = ReadonlyMap<string, MapCardFrame>;
 export type MapPlacementInput = Pick<MapScene, 'order' | 'edges'>;
 type SceneItem = MapScene['order'][number];
-type SceneGroupItem = Extract<SceneItem, { kind: 'group' }>;
 
 const itemId = (item: SceneItem) => item.kind === 'step' ? item.step.id : mapGroupId(item.group.path);
-const expanded = (item: SceneItem): item is SceneGroupItem => item.kind === 'group' && !item.group.collapsed;
+const open = (item: SceneItem): item is Extract<SceneItem, { kind: 'group' }> => item.kind === 'group' && !item.group.collapsed;
 
-/** The cards an item draws: its own, or every card drawn inside its frame. */
-function itemCards(item: SceneItem): string[] {
-  return expanded(item) ? item.items.flatMap(itemCards) : [itemId(item)];
-}
-
-/** The strongly connected components' sizes, by node: Tarjan's algorithm over `next`. */
-function componentSizes(nodes: readonly string[], next: ReadonlyMap<string, ReadonlySet<string>>) {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const stack: string[] = [];
-  const on = new Set<string>();
-  const size = new Map<string, number>();
-  const visit = (node: string) => {
-    index.set(node, index.size);
-    low.set(node, index.get(node)!);
-    stack.push(node);
-    on.add(node);
-    for (const to of next.get(node) ?? []) {
-      if (!index.has(to)) {
-        visit(to);
-        low.set(node, Math.min(low.get(node)!, low.get(to)!));
-      } else if (on.has(to)) low.set(node, Math.min(low.get(node)!, index.get(to)!));
-    }
-    if (low.get(node) !== index.get(node)) return;
-    const members: string[] = [];
-    let member: string;
-    do {
-      member = stack.pop()!;
-      on.delete(member);
-      members.push(member);
-    } while (member !== node);
-    for (const each of members) size.set(each, members.length);
-  };
-  for (const node of nodes) if (!index.has(node)) visit(node);
-  return size;
-}
+type DrawnWire = Omit<MapPlacedWire, 'points'>;
 
 /**
- * The expanded groups laid out on their own and placed as one box: within a run (the map, or a packed group), each
- * expanded child group is contracted to one node, and one alone in its strongly connected component is packed, so that
- * the box's place among the other cards keeps every edge pointing forward. A group on a cycle stays a frame in the run,
- * and the same test is applied to its own child groups, every card outside it keeping the node it had.
+ * The wires drawn for the scene's edges. Under `each`, one per edge. Under `group`, an edge whose ends lie in different
+ * open groups ends instead on the outermost frame that holds one end and not the other, and the edges so ending on the
+ * same two things are one wire.
  */
-function packedGroups(scene: MapPlacementInput): ReadonlySet<string> {
-  const packed = new Set<string>();
-  const refine = (items: readonly SceneItem[], node: Map<string, string>) => {
-    const groups = items.filter(expanded);
-    if (!groups.length) return;
-    const refined = new Map(node);
+export function mapWires(scene: MapPlacementInput, style: MapWireStyle): DrawnWire[] {
+  const frames = new Map<string, readonly string[]>();
+  const visit = (items: readonly SceneItem[], path: readonly string[]) => {
     for (const item of items) {
-      const id = itemId(item);
-      for (const card of itemCards(item)) refined.set(card, id);
-    }
-    const next = new Map<string, Set<string>>();
-    for (const { from, to } of scene.edges) {
-      const a = refined.get(from), b = refined.get(to);
-      if (a !== undefined && b !== undefined && a !== b) (next.get(a) ?? next.set(a, new Set()).get(a)!).add(b);
-    }
-    const sizes = componentSizes([...new Set(refined.values())], next);
-    for (const group of groups) {
-      const id = mapGroupId(group.group.path);
-      if (sizes.get(id) === 1) {
-        packed.add(id);
-        refine(group.items, new Map(group.items.flatMap(itemCards).map((card) => [card, card])));
-      } else refine(group.items, refined);
+      frames.set(itemId(item), path);
+      if (open(item)) visit(item.items, [...path, itemId(item)]);
     }
   };
-  refine(scene.order, new Map(scene.order.flatMap(itemCards).map((card) => [card, card])));
-  return packed;
+  visit(scene.order, []);
+  const wires = new Map<string, DrawnWire>();
+  for (const { id, from, to, row, count } of scene.edges) {
+    const a = frames.get(from), b = frames.get(to);
+    if (style === 'each' || !a || !b) {
+      wires.set(id, { id, from, to, row, count });
+      continue;
+    }
+    let shared = 0;
+    while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared += 1;
+    const source = a[shared] ?? from, reader = b[shared] ?? to;
+    if (source === from && reader === to) {
+      wires.set(id, { id, from, to, row, count });
+      continue;
+    }
+    const key = JSON.stringify([source, reader]);
+    const merged = wires.get(key);
+    wires.set(key, { id: key, from: source, to: reader, row: null, count: (merged?.count ?? 0) + count });
+  }
+  return [...wires.values()];
 }
 
-function cardNode(id: string, rows: readonly string[], sizes: Sizes): ElkNode {
-  const { width, height } = sizes.get(id) ?? unmeasuredFrame;
+/** A card's node: its output, its own input and one per input row as ports, at their drawn places once measured. */
+function cardNode(id: string, rows: readonly string[], frames: Frames, order: number): ElkNode {
+  const { width, height, anchors } = frames.get(id) ?? unmeasuredFrame;
   // Ports are ordered clockwise from the top left, so the west side's run from the bottom up.
   const west = [mapAnchor(id, 'in'), ...rows.map((row) => mapAnchor(id, 'in', row))].reverse();
+  const ports = [mapAnchor(id, 'out'), ...west];
+  const placed = ports.every((port) => anchors.has(port));
   return {
     id,
     width: Math.round(width),
     height: Math.round(height),
-    layoutOptions: { 'elk.portConstraints': 'FIXED_ORDER', 'elk.alignment': 'LEFT' },
-    ports: [
-      { id: mapAnchor(id, 'out'), layoutOptions: { 'elk.port.side': 'EAST', 'elk.port.index': '0' } },
-      ...west.map((port, index) => ({ id: port, layoutOptions: { 'elk.port.side': 'WEST', 'elk.port.index': String(index + 1) } })),
-    ],
+    layoutOptions: {
+      'elk.portConstraints': placed ? 'FIXED_POS' : 'FIXED_ORDER',
+      'elk.position': `(0,${order})`,
+    },
+    ports: ports.map((port, index) => ({
+      id: port,
+      width: 0,
+      height: 0,
+      ...placed && anchors.get(port),
+      layoutOptions: { 'elk.port.side': index ? 'WEST' : 'EAST', 'elk.port.index': String(index) },
+    })),
   };
 }
-
-const edgeNode = ({ id, from, to, row }: MapScene['edges'][number]): ElkEdge => ({
-  id, sources: [mapAnchor(from, 'out')], targets: [mapAnchor(to, 'in', row ?? undefined)],
-});
 
 /**
- * One run's layout input: a node per item in the author's order, an expanded group's items inside a node of their own,
- * and one edge per map edge between two of the run's cards, from its source's output port to its reader's input port.
- * A card's ports are its output, its own input and one per input row, in a fixed order whether or not the card draws
- * the rows, so that a card's density changes the space it takes and not the order of the cards. A packed group is one
- * node of its laid-out size (`boxes`), which the edges to and from its cards end at.
+ * The map's layout input: a node per item in the author's order, an open group's items inside a node of their own,
+ * and an edge per drawn wire, from its source's output port, or a frame, to its reader's input or row port, or a frame.
+ * A card's ports are its output, its own input and one per input row whether or not the card draws the rows, so that a
+ * card's density changes the space it takes and not the order of the cards.
  */
-function runGraph(
-  id: string, items: readonly SceneItem[], edges: MapScene['edges'], sizes: Sizes, packed: ReadonlySet<string>, boxes: Sizes,
-  options: Record<string, string>,
-): ElkNode {
-  const box = new Map<string, string>();
-  const inside = new Set<string>();
-  let compound = false;
+function mapElkGraph(scene: MapPlacementInput, frames: Frames, wires: readonly DrawnWire[]): ElkNode {
+  let order = 0;
   const node = (item: SceneItem): ElkNode => {
-    const itemKey = itemId(item);
-    if (item.kind === 'step') {
-      inside.add(itemKey);
-      return cardNode(itemKey, mapInputRows(item.step).map((row) => row.id), sizes);
-    }
-    if (packed.has(itemKey)) {
-      inside.add(itemKey);
-      for (const card of itemCards(item)) box.set(card, itemKey);
-      return cardNode(itemKey, [], boxes);
-    }
-    if (item.group.collapsed) {
-      inside.add(itemKey);
-      return cardNode(itemKey, [], sizes);
-    }
-    compound = true;
-    return { id: itemKey, layoutOptions: frameOptions, children: item.items.map(node) };
+    if (item.kind === 'step') return cardNode(item.step.id, mapInputRows(item.step).map((row) => row.id), frames, order++);
+    const id = mapGroupId(item.group.path);
+    if (item.group.collapsed) return cardNode(id, [], frames, order++);
+    return { id, layoutOptions: frameOptions, children: item.items.map(node) };
   };
-  const children = items.map(node);
-  for (const [card] of box) inside.add(card);
+  const children = scene.order.map(node);
+  const cards = new Set<string>();
+  const collect = (nodes: readonly ElkNode[]) => {
+    for (const each of nodes) each.children ? collect(each.children) : cards.add(each.id);
+  };
+  collect(children);
   return {
-    id,
-    layoutOptions: compound ? { ...options, 'elk.hierarchyHandling': 'INCLUDE_CHILDREN' } : options,
+    id: 'map',
+    layoutOptions,
     children,
-    edges: edges.flatMap((edge) => {
-      if (!inside.has(edge.from) || !inside.has(edge.to)) return [];
-      const from = box.get(edge.from) ?? edge.from, to = box.get(edge.to) ?? edge.to;
-      if (from === to && box.has(edge.from)) return [];
-      return [edgeNode(to === edge.to ? { ...edge, from } : { ...edge, from, to, row: null })];
-    }),
+    edges: wires.map(({ id, from, to, row }): ElkEdge => ({
+      id,
+      sources: [cards.has(from) ? mapAnchor(from, 'out') : from],
+      targets: [cards.has(to) ? mapAnchor(to, 'in', row ?? undefined) : to],
+    })),
   };
 }
 
-/** A packed group's own layout options: its unconnected parts packed into rows rather than stacked in one column. */
-const packedOptions = {
-  // Components are packed into rows to the aspect ratio only in a graph laid out on its own.
-  ...layoutOptions, ...frameOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN', 'elk.aspectRatio': '2', 'elk.spacing.componentComponent': '24',
-};
-
-/** The map's layout input with each packed group a box of the size given; the map's root run. */
-export function mapElkGraph(scene: MapPlacementInput, sizes: Sizes, boxes: Sizes = new Map()): ElkNode {
-  return runGraph('map', scene.order, scene.edges, sizes, new Set(boxes.keys()), boxes, layoutOptions);
-}
-
-/** Every card's and frame's place, from the root run's result and each packed run's, offset by where its box lies. */
-function readPlacement(result: ElkNode, runs: ReadonlyMap<string, ElkNode>): MapPlacement {
+/** Every card's and frame's place, and each wire's route, from a result laid out in the root's coordinates. */
+function readPlacement(result: ElkNode, wires: readonly DrawnWire[]): MapPlacement {
   const cards = new Map<string, MapPoint>();
   const frames = new Map<string, MapBox>();
-  const read = (nodes: readonly ElkNode[], left: number, top: number) => {
+  const read = (nodes: readonly ElkNode[]) => {
     for (const { id, x = 0, y = 0, width = 0, height = 0, children } of nodes) {
-      const at = { x: left + x, y: top + y };
-      const inner = children?.length ? children : runs.get(id)?.children;
-      if (!inner) {
-        cards.set(id, at);
+      if (!children) {
+        cards.set(id, { x, y });
         continue;
       }
-      frames.set(id, { ...at, width, height });
-      read(inner, at.x, at.y);
+      frames.set(id, { x, y, width, height });
+      read(children);
     }
   };
-  read(result.children ?? [], 0, 0);
-  return { cards, frames, width: result.width ?? 0, height: result.height ?? 0 };
+  read(result.children ?? []);
+  const routes = new Map<string, MapPoint[]>();
+  const routed = (node: ElkNode) => {
+    for (const { id, sections = [] } of node.edges ?? []) {
+      routes.set(id, sections.flatMap(({ startPoint, bendPoints = [], endPoint }) => [startPoint, ...bendPoints, endPoint])
+        .filter((point, index, all) => !index || point.x !== all[index - 1].x || point.y !== all[index - 1].y));
+    }
+    for (const child of node.children ?? []) routed(child);
+  };
+  routed(result);
+  return {
+    cards,
+    frames,
+    wires: new Map(wires.map((wire) => [wire.id, { ...wire, points: routes.get(wire.id) ?? [] }])),
+    width: result.width ?? 0,
+    height: result.height ?? 0,
+  };
 }
 
 type Layouter = Pick<InstanceType<typeof ELK>, 'layout'>;
 
 /**
- * Places cards with an ELK instance. Each run (the map, or a packed group) is one layout, made after the packed groups
- * inside it and remembered by its own input, so that a change inside one packed group lays out again only the runs
- * that hold it.
+ * Places the map with an ELK instance, keeping the result for each of the last `remembered` inputs, so that an input
+ * seen again is not laid out again.
  */
-export function mapPlacer(elk: () => Layouter, remembered = 64) {
-  const laid = new Map<string, Promise<ElkNode>>();
-  const layout = (graph: ElkNode) => {
+export function mapPlacer(elk: () => Layouter, remembered = 8) {
+  const kept = new Map<string, Promise<MapPlacement>>();
+  return (scene: MapPlacementInput, frames: Frames, style: MapWireStyle = 'group'): Promise<MapPlacement> => {
+    const wires = mapWires(scene, style);
+    const graph = mapElkGraph(scene, frames, wires);
     const key = JSON.stringify(graph);
-    let known = laid.get(key);
-    if (known) laid.delete(key);
-    else known = elk().layout(graph);
-    laid.set(key, known);
-    if (laid.size > remembered) laid.delete(laid.keys().next().value!);
-    return known;
-  };
-  return async (scene: MapPlacementInput, sizes: Sizes): Promise<MapPlacement> => {
-    const packed = packedGroups(scene);
-    const runs = new Map<string, ElkNode>();
-    const run = async (id: string, items: readonly SceneItem[], options: Record<string, string>): Promise<ElkNode> => {
-      const inner = items.flatMap(function packedWithin(item): SceneGroupItem[] {
-        if (!expanded(item)) return [];
-        return packed.has(mapGroupId(item.group.path)) ? [item] : item.items.flatMap(packedWithin);
-      });
-      const done = await Promise.all(inner.map((item) => run(mapGroupId(item.group.path), item.items, packedOptions)));
-      for (const result of done) runs.set(result.id, result);
-      const boxes = new Map(done.map(({ id: box, width = 0, height = 0 }) => [box, { width, height }]));
-      return layout(runGraph(id, items, scene.edges, sizes, packed, boxes, options));
-    };
-    return readPlacement(await run('map', scene.order, layoutOptions), runs);
+    let placement = kept.get(key);
+    if (placement) kept.delete(key);
+    else placement = elk().layout(graph).then((result) => readPlacement(result, wires));
+    kept.set(key, placement);
+    if (kept.size > remembered) kept.delete(kept.keys().next().value!);
+    return placement;
   };
 }
 
