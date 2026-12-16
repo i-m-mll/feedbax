@@ -9,12 +9,14 @@ import json
 import logging
 import secrets
 import time
-from time import perf_counter
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from time import perf_counter, process_time, thread_time
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Generator
 from contextlib import aclosing
+from functools import wraps
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio.to_thread
 from pydantic import Field
@@ -27,7 +29,9 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.backends import HomeWindow, ProjectWindow
 from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, TICKET_CODES, Endpoint, ticket_state
+from feedbax.phases import Request, by_request, requested, waited
 from feedbax.process_state import Use
+from feedbax.process_usage import process_usage
 from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations
 from feedbax.contracts.refusal import (
     DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
@@ -319,12 +323,87 @@ def _streamed(states: AsyncGenerator[dict]) -> Response:
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
+def _handlers_timed() -> None:
+    """Have each function given to a handler thread add to its request its CPU, its wait for that thread, and the wait
+    for the event loop to take its result.
+
+    FastAPI and Starlette run every synchronous handler, dependency, encoding and streamed body through
+    `anyio.to_thread.run_sync`, and offer no hook there, so this replaces it, once in a process."""
+    if hasattr(run_sync := anyio.to_thread.run_sync, "timed"):
+        return
+
+    @wraps(run_sync)
+    async def timed(function, *args, **kwargs):
+        ended: float | None = None
+
+        def run(*given):
+            nonlocal ended
+            try:
+                return function(*given)
+            finally:
+                ended = perf_counter()
+
+        try:
+            return await run_sync(by_request(run), *args, **kwargs)
+        finally:
+            if ended is not None:
+                waited("the event loop", ended)
+
+    setattr(timed, "timed", True)
+    anyio.to_thread.run_sync = timed
+
+
+class _OnLoop:
+    """Awaits ``work``, and adds to ``request`` the CPU of the event loop's thread while it runs."""
+
+    def __init__(self, work: Coroutine[Any, Any, None], request: Request) -> None:
+        self._work = work
+        self._request = request
+
+    def __await__(self) -> Generator[Any, Any, None]:
+        advance: Callable[[Any], Any] = self._work.send
+        given: Any = None
+        while True:
+            started = thread_time()
+            try:
+                awaited = advance(given)
+            except StopIteration:
+                return
+            finally:
+                self._request.used(thread_time() - started)
+            try:
+                given = yield awaited
+                advance = self._work.send
+            except BaseException as error:  # noqa: BLE001  A cancellation is the work's to handle.
+                given = error
+                advance = self._work.throw
+
+
+class _ProcessUsed:
+    """What the whole process has used since this was made."""
+
+    def __init__(self) -> None:
+        self._cpu, self._core = self._read()
+
+    @staticmethod
+    def _read() -> tuple[float, float | None]:
+        return process_time(), process_usage().waited_for_core if sys.platform == "darwin" else None
+
+    def __str__(self) -> str:
+        cpu, core = self._read()
+        waited = f" and waited for a core {max(0.0, core - self._core):.2f} s" if core is not None and self._core is not None else ""
+        return f"{cpu - self._cpu:.2f} s of CPU{waited}"
+
+
 class _Transport:
     """What the Service's router and a backend's transport share: ``use`` counts each request in flight as a hold, and
-    a request that takes over a second to answer is logged with its time to the start of the answer and to its last
-    content, and how many of the threads that run handlers were busy when it arrived."""
+    a request that takes over a second to answer is logged: its time to the start of the answer and to its last
+    content; the CPU of its own handler and what that waited for; and what the whole process used meanwhile, which other
+    requests and the compile share. Time that is neither the handler's CPU nor a named wait is ``what is not known``:
+    where the process's CPU is about the whole time, most of it is the interpreter lock."""
 
     def __init__(self, app, use: Use | None) -> None:
+        _handlers_timed()
         self.app = app
         self.use = use if use is not None else Use()
 
@@ -344,6 +423,7 @@ class _Transport:
     async def _timed(self, scope, receive, send) -> None:
         threads = anyio.to_thread.current_default_thread_limiter()
         busy = threads.borrowed_tokens
+        process = _ProcessUsed()
         arrived = perf_counter()
         started: float | None = None
         content: float | None = None
@@ -360,18 +440,26 @@ class _Transport:
                 content = perf_counter()
             await send(message)
 
-        try:
-            await self._route(scope, receive, timed_send)
-        finally:
-            answered = (content if content is not None else perf_counter()) - arrived
-            if answered > _SLOW_SECONDS and not events:
-                _LOG.info(
-                    "Slow request %s %s: answered in %.2f s, its handler's work and waits included; the answer began after %s; "
-                    "%d of %d handler threads busy on arrival.",
-                    scope["method"], scope["path"], answered,
-                    f"{started - arrived:.2f} s" if started is not None else "never",
-                    busy, threads.total_tokens,
-                )
+        with requested() as request:
+            try:
+                await _OnLoop(self._route(scope, receive, timed_send), request)
+            finally:
+                answered = (content if content is not None else perf_counter()) - arrived
+                if answered > _SLOW_SECONDS and not events:
+                    unknown = max(0.0, answered - request.cpu - sum(request.waited.values()))
+                    waits = [
+                        *sorted((wait for wait in request.waited.items() if wait[1] >= 0.01), key=lambda wait: -wait[1]),
+                        ("what is not known", unknown),
+                    ]
+                    _LOG.info(
+                        "Slow request %s %s: answered in %.2f s; the answer began after %s; its handler used %.2f s of CPU "
+                        "and waited for %s; meanwhile the whole process used %s; "
+                        "%d of %d handler threads busy on arrival.",
+                        scope["method"], scope["path"], answered,
+                        f"{started - arrived:.2f} s" if started is not None else "never",
+                        request.cpu, ", ".join(f"{what} {seconds:.2f} s" for what, seconds in waits), process,
+                        busy, threads.total_tokens,
+                    )
 
     @staticmethod
     def _private(scope) -> bool:

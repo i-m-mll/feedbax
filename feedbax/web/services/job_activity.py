@@ -22,6 +22,7 @@ from feedbax.jobs import (
     InvalidJobRecord,
     JobService,
 )
+from feedbax.phases import waiting
 
 _FOLLOW_WAIT = 5.0
 # While the host is unreachable, probe it from this delay, doubling to the limit, so reads recover soon after it answers.
@@ -100,7 +101,8 @@ class JobActivity:
                 self._loaded and self._error is None and not self._stopped
                 and self._cursor.instance == head.instance and self._cursor.position < head.position
             ):
-                self._changed.wait()
+                with waiting("the Host's jobs"):
+                    self._changed.wait()
 
     def put(self, job: StudioActivityJob) -> None:
         with self._changed:
@@ -137,8 +139,9 @@ class JobActivity:
             )
             self._subscription.enter_context(self._follower.subscribed(self._told))
             self._follower.start()
-        while not self._loaded and self._error is None and not self._stopped:
-            self._changed.wait()
+        with waiting("the Host's jobs"):
+            while not self._loaded and self._error is None and not self._stopped:
+                self._changed.wait()
         if self._stopped:
             raise Refused(JobActivityStopped())
         if isinstance(self._error, Refused):

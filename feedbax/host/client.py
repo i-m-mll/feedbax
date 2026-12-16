@@ -44,6 +44,7 @@ from feedbax.host.python import python_argv
 from feedbax.host.source import HostSource
 from feedbax.host.records import Admission, AdmissionItem, HeldTotals, JobsSnapshot, TouchedRequests
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
+from feedbax.phases import waiting
 from feedbax.process_state import (
     WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, reach,
 )
@@ -397,6 +398,10 @@ class HostClient:
         nothing, so it is sent once more, once that Host has ended, to the Host that follows it. An attachment's venue
         applies these rules to its own Host.
         """
+        with waiting("the Host"):
+            return self._sent(op, message, timeout=timeout, start_host=start_host)
+
+    def _sent(self, op: str, message: bytes, *, timeout: float, start_host: bool) -> JsonObject:
         try:
             try:
                 reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
