@@ -2,8 +2,10 @@
 
 BASE ?= $(shell git merge-base HEAD develop)
 
+export T
+
 test: lint-fatal
-	$(if $(FAILED),scripts/full_suite.sh --failed,$(if $(T),scripts/full_suite.sh --affected-tests $(T),uv run --no-sync python scripts/affected_gate.py --base $(BASE)))
+	$(if $(FAILED),scripts/full_suite.sh --failed,$(if $(T),scripts/full_suite.sh --affected-tests "$$T",uv run --no-sync python scripts/affected_gate.py --base $(BASE)))
 
 test-all:
 	scripts/full_suite.sh --whole --affected-base $(BASE)
