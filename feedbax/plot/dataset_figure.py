@@ -378,7 +378,7 @@ def _label_positions(
     for dimension in ("x", "y", "z"):
         if (sample := channels.get(dimension)) is None:
             continue
-        if sample.values.dtype.kind in "UO":
+        if sample.values.dtype.kind in "UO" or sample.field.step is not None:
             raw = sample.values.tolist()
             labels = [source.printed(sample.name, value) for value in raw]
             text = [str(label) if label is not None else "" for label in labels]

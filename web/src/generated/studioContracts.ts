@@ -1171,6 +1171,7 @@ export type FieldDescriptor = {
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
   "stack_kind"?: StackCoordinateKind | null;
+  "step"?: StepLabel | null;
 };
 
 export type FieldElement = {
@@ -4174,6 +4175,8 @@ export type StepInput = {
 };
 
 export type StepKind = "train" | "synthesize" | "evaluate" | "analyze" | "report";
+
+export type StepLabel = "source" | "model" | "element";
 
 export type StepNote = {
   "issue"?: string | null;
@@ -11960,6 +11963,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
+    "step": z.union([StepLabelSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -16011,6 +16015,10 @@ export const StepInputSchema: z.ZodType<StepInput> = z.lazy(() =>
 
 export const StepKindSchema: z.ZodType<StepKind> = z.lazy(() =>
   z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("report")])
+);
+
+export const StepLabelSchema: z.ZodType<StepLabel> = z.lazy(() =>
+  z.union([z.literal("source"), z.literal("model"), z.literal("element")])
 );
 
 export const StepNoteSchema: z.ZodType<StepNote> = z.lazy(() =>
@@ -22001,6 +22009,7 @@ export interface ContractTypeMap {
   StepCycle: StepCycle;
   StepInput: StepInput;
   StepKind: StepKind;
+  StepLabel: StepLabel;
   StepNote: StepNote;
   StepPresentation: StepPresentation;
   StepReference: StepReference;
@@ -23305,6 +23314,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StepCycle: StepCycleSchema,
   StepInput: StepInputSchema,
   StepKind: StepKindSchema,
+  StepLabel: StepLabelSchema,
   StepNote: StepNoteSchema,
   StepPresentation: StepPresentationSchema,
   StepReference: StepReferenceSchema,

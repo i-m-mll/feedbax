@@ -8,10 +8,13 @@ from pydantic import Field, StringConstraints, model_validator
 
 from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDType, FieldDescriptor, Name
-from feedbax.contracts.figure_document import Encoding, Selection, VariableBinding, coordinate_dimension
+from feedbax.contracts.figure_document import (
+    STEP_VALUE_STATED, Encoding, IndexSelection, Selection, VariableBinding, coordinate_dimension,
+)
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_inputs import NonemptyText
 from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.step_numbers import STEP_LABELS, StepLabel
 
 
 TABLE_ROLE = "table"
@@ -44,6 +47,14 @@ class StoredTableContentColumn(StrictModel):
     field: Name
     dtype: FieldDType | None = Field(default=None, exclude_if=lambda value: value is None)
     units: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    step: StepLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The step label whose numbers the column holds, where the column is not named by it."""
+
+    @property
+    def step_label(self) -> StepLabel | None:
+        if self.step is not None or self.dtype != "int" or self.units is not None:
+            return self.step
+        return next((label for label in STEP_LABELS if label == self.field), None)
 
 
 class StoredTableContent(StrictModel):
@@ -116,6 +127,8 @@ def _selected_dimensions(
         field = coordinates.get(name)
         if field is None or (dimension := coordinate_dimension(field, sizes)) is None:
             raise TableBindingError(f"{path}.{name}", f"Choose a one-dimensional coordinate for {name!r}.")
+        if field.step is not None and not isinstance(select[name], IndexSelection):
+            raise TableBindingError(f"{path}.{name}", STEP_VALUE_STATED)
         dimensions.add(dimension)
     return dimensions
 
