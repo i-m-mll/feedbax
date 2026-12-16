@@ -21,8 +21,10 @@ _STATIC = {"feedbax": {"static": True}}
 _FLOAT = FieldDescriptor(dims=(), dtype="float")
 _INPUT = DatasetInputPort(
     label="Dataset", schema_ids="any", selected_variables={"y": _FLOAT},
-    selectors={"over": "dimension", "x": DependentDatasetSelector(setting="over", selector="field")},
-    reads_across=ReadsAcross(settings=("over",), accepts_counts=True),
+    selectors={
+        "over": "dimension", "x": DependentDatasetSelector(setting="over", selector="field"), "features": "dimension",
+    },
+    reads_across=ReadsAcross(settings=("over", "features"), accepts_counts=True),
 )
 _SMALLEST_SCALE = 1e-12
 """The least features' variance a ridge penalty is scaled by, so that features without spread are still penalised."""
