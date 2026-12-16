@@ -21,7 +21,7 @@ from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect,
     RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent,
     RunPodKeyMethod, RunPodMachine, RunPodMachineAdded, RunPodMachineOffers, RunPodNoAccount, StopMode,
-    StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote, StudioSpendingChange,
+    StudioActivityJob, StudioJobEvent, StudioSubmissionActor, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote, StudioSpendingChange,
     StudioVenueStream,
 )
 from feedbax.contracts.project_resolution import RunKey
@@ -67,6 +67,7 @@ class Resume(StrictModel):
     token: str
     until: int | None = None
     guards: tuple[Guard, ...] = ()
+    actor: StudioSubmissionActor
 
 
 class Job(StrictModel):
@@ -237,10 +238,10 @@ class RemoteRunsClient:
 
     def resume(
         self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
-        guards: tuple[Guard, ...],
+        guards: tuple[Guard, ...], actor: StudioSubmissionActor,
     ) -> StudioActivityJob | None:
         raw = self._call(
-            "resume", Resume(run=run, job_id=job_id, token=token, until=until, guards=guards), timeout=120,
+            "resume", Resume(run=run, job_id=job_id, token=token, until=until, guards=guards, actor=actor), timeout=120,
         )
         return StudioActivityJob.model_validate(raw) if raw is not None else None
 

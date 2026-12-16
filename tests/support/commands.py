@@ -15,12 +15,17 @@ if TYPE_CHECKING:
     from starlette.datastructures import State
 
     from feedbax.host import HostClient
+    from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 
 @contextmanager
-def backend(projects: Path, *, host: HostClient | None = None, settings: Path | None = None) -> Iterator[State]:
+def backend(
+    projects: Path, *, host: HostClient | None = None, settings: Path | None = None,
+    remote_runs: RemoteRunsOwner | None = None,
+) -> Iterator[State]:
     """The state of a backend whose projects folder is ``projects``; without ``host``, a Host that never answers. It
-    reads its home's settings from the file ``settings``, or has none."""
+    reads its home's settings from the file ``settings``, or has none, and reaches machines through ``remote_runs``, or
+    none."""
     from fastapi.testclient import TestClient
 
     from feedbax.desktop.preferences import register_preferences
@@ -28,7 +33,7 @@ def backend(projects: Path, *, host: HostClient | None = None, settings: Path | 
     from feedbax.web.app import create_app
 
     host = host if host is not None else HostClient(projects / ".absent-host", interpreter=None)
-    app = create_app(projects_dir=projects, automatic_run="off", host=host)
+    app = create_app(projects_dir=projects, automatic_run="off", host=host, remote_runs=remote_runs)
     if settings is not None:
         register_preferences(app, settings)
     with TestClient(app) as client:

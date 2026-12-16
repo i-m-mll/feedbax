@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 from uuid import uuid4
 
 from .project_commands import CommandBackend, CommandOutput, file_unavailable
@@ -19,6 +20,8 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     from .run import select_runs
 
     jobs = backend.state.job_service
+    remote = backend.state.remote_runs
+    resume = partial(remote.resume, jobs) if remote is not None else jobs.resume
     actor = StudioSubmissionActor(
         client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
     )
@@ -41,7 +44,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             output.refused(NoAttemptToResume(run=run, at=at) if key in trains else NotATrainRun(run=run, at=at))
             continue
         try:
-            resumed = jobs.resume(
+            resumed = resume(
                 resumed_run(view.settled, key), attempt_to_resume(attempts).job_id, uuid4().hex,
                 guards=guards(view.settled.project_id, key.step), until=args.until, actor=actor,
             )
