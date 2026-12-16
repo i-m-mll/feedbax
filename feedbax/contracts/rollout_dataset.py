@@ -70,8 +70,12 @@ def rollout_signal_field(
     key = semantic_key("task", "output", (), signal_id)
     axes = (*leading, "trial", "transition")
     if type_.shape == (2,) and type_.dimensions == LENGTH:
-        return key, FieldDescriptor(dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world")
-    return key, FieldDescriptor(dims=(*axes, *element_axes(key, type_.shape)), dtype=_SIGNAL_DTYPES[type_.base])
+        return key, FieldDescriptor(
+            dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world", space=type_.space,
+        )
+    return key, FieldDescriptor(
+        dims=(*axes, *element_axes(key, type_.shape)), dtype=_SIGNAL_DTYPES[type_.base], space=type_.space,
+    )
 
 
 @dataclass(frozen=True)

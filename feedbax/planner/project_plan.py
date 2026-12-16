@@ -2498,7 +2498,7 @@ def _integer_train_site(
     documents = payload.get("trial_documents")
     site = python_task_parameter_site(path, documents, python_tasks)
     if site is not None:
-        return site.expected.base is ValueBase.INTEGER and not site.expected.shape
+        return site.expected is not None and site.expected.base is ValueBase.INTEGER and not site.expected.shape
     segments = path.split(".")
     annotation = DocumentTrainingRequestSpec
     if segments[0] == "settings" and isinstance(payload.get("method"), str):
@@ -2529,7 +2529,8 @@ def _integer_subject_task_site(
     from feedbax.tasks.registry import python_task_parameter_site
 
     sites = {
-        site is not None and site.expected.base is ValueBase.INTEGER and not site.expected.shape
+        site is not None and site.expected is not None and site.expected.base is ValueBase.INTEGER
+        and not site.expected.shape
         for task in tasks
         for site in (python_task_parameter_site(path, {"python_task": task.model_dump(mode="json")}, python_tasks)
                      if isinstance(task, PythonTaskSelection) else None,)

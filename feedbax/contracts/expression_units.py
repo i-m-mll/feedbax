@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import pi
+import re
 from types import MappingProxyType
 
 from feedbax.contracts.expression_values import ANGLE, DIMENSIONLESS, LENGTH, TIME, Dimensions
@@ -33,14 +34,55 @@ UNITS = MappingProxyType(
         "": Unit(DIMENSIONLESS),
     }
 )
+"""The units a number can be written in."""
 
 UNIT_SPELLINGS = MappingProxyType({name: name for name in UNITS if name} | {"deg": "°"})
 """Each text that a number's unit can be typed as, and the unit it is stored and shown as."""
 
+_BASES = MappingProxyType({
+    "length": "m", "mass": "kg", "time": "s", "current": "A", "temperature": "K", "amount": "mol",
+    "luminosity": "cd", "angle": "rad",
+})
+"""The symbol of each base dimension, in the order a composed spelling writes them."""
 
-def canonical_unit(dimensions: Dimensions) -> str | None:
-    """The registered spelling for a value already expressed in canonical magnitudes."""
-    return next((
+_SYMBOLS = MappingProxyType(
+    {name: unit for name, unit in UNITS.items() if name and name not in ("1", "st") and not set(name) & {"*", "/"}}
+    | {symbol: Unit(Dimensions(**{dimension: 1})) for dimension, symbol in _BASES.items()}
+)
+"""The single symbols a composed spelling is made of."""
+
+_FACTOR = re.compile(r"([^*/^]+)(?:\^(-?\d+))?")
+
+
+def canonical_unit(dimensions: Dimensions) -> str:
+    """The spelling of a value already expressed in canonical magnitudes: a registered unit where one has these
+    dimensions, else the base symbols, such as ``m^2`` or ``kg/m/s^2``."""
+    registered = next((
         name for name, unit in UNITS.items()
         if name and name != "st" and unit.scale == 1 and unit.dimensions == dimensions
     ), None)
+    if registered is not None:
+        return registered
+    powers = [(symbol, getattr(dimensions, name)) for name, symbol in _BASES.items()]
+    above = "*".join(symbol + (f"^{power}" if power != 1 else "") for symbol, power in powers if power > 0)
+    below = "".join(f"/{symbol}" + (f"^{-power}" if power != -1 else "") for symbol, power in powers if power < 0)
+    return (above or "1") + below
+
+
+def unit_of(text: str) -> Unit | None:
+    """The unit a field's ``units`` names: a registered spelling, or symbols joined by ``*`` and ``/`` with whole
+    powers, as ``canonical_unit`` writes them. None for any other text."""
+    if (unit := UNITS.get(text)) is not None:
+        return unit
+    parts = re.split(r"([*/])", text)
+    dimensions, scale = DIMENSIONLESS, 1.0
+    for index in range(0, len(parts), 2):
+        sign = -1 if index and parts[index - 1] == "/" else 1
+        if index == 0 and parts[0] == "1" and len(parts) > 1:
+            continue
+        match = _FACTOR.fullmatch(parts[index])
+        if match is None or (symbol := _SYMBOLS.get(match[1])) is None:
+            return None
+        power = sign * int(match[2] or 1)
+        dimensions, scale = dimensions.combine(symbol.dimensions, power), scale * symbol.scale**power
+    return Unit(dimensions, scale)

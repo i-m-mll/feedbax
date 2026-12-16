@@ -197,7 +197,7 @@ def compile_expression(
         period_seconds is None
         or not isinstance(tree, DrawValue)
         or tree.family != "uniform"
-        or site.expected.shape
+        or checked.root.type.shape
     ):
         return (
             Problem(
@@ -386,6 +386,7 @@ def compile_expression(
                 if list_index and jnp.ndim(defined[0]):
                     defined = (jnp.take(defined[0], positional[1].value), *defined[1:])
                 context = CallContext(
+                    jnp,
                     {name: inputs.values[ref] for name, ref in implicit.items()},
                     key_value,
                     previous,
@@ -448,10 +449,12 @@ def compile_expression(
             values[slot] = evaluate_node(inputs, values, {})
         return values
 
+    result_dtype = _DTYPES[(site.expected or checked.root.type).base]
+
     def step(inputs: Inputs, state: State):
         next_slots = dict(state.slots)
         value, defined = evaluate(inputs, state.values, next_slots)
-        return Evaluation(jnp.asarray(value, dtype=_DTYPES[site.expected.base]), defined), State(
+        return Evaluation(jnp.asarray(value, dtype=result_dtype), defined), State(
             state.values, next_slots
         )
 

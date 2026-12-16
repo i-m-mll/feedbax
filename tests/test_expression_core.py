@@ -796,11 +796,8 @@ def _typed(text, functions, **types):
 
 
 def _inferred(text, names, functions):
-    from feedbax.contracts.expression_check import _checker
-
-    scope = Site(expected=ValueType(base=ValueBase.REAL), finest=Level.RUN, names=names)
-    run, _, _ = _checker(scope, functions)
-    result = run(parsed(text, scope), match_expected=False)
+    scope = Site(finest=Level.RUN, names=names)
+    result = check(parsed(text, scope), scope, functions)
     assert isinstance(result, Checked), result
     return result, result.root.type
 
