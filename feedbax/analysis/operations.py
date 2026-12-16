@@ -102,6 +102,12 @@ class DatasetCall:
         return self.finish(ran.outputs, ran.reductions)
 
 
+type Wanted = Mapping[str, frozenset[str] | None] | None
+"""The variables wanted of each output of an operation, by output name; None for an output, or for all of them,
+wants every variable. An operation takes it as an argument named ``wanted`` that defaults to None, and makes only the
+variables wanted, for its readers in a job; an output kept, held or shown wants every variable."""
+
+
 def computed(result: Dataset | DatasetCall) -> Dataset:
     """An operation's Dataset, running its call when it returned one."""
     return result.dataset() if isinstance(result, DatasetCall) else result
@@ -174,6 +180,8 @@ class RegisteredOperation:
     driven_inputs: DrivenInputs[Any] = ()
     returns_call: bool = False
     """Whether the operation returns a `DatasetCall` in place of its Dataset."""
+    takes_wanted: bool = False
+    """Whether the operation takes the variables wanted of its outputs (`Wanted`)."""
     input_roles: Mapping[str, InputRoles] = field(default_factory=dict)
     reads: SettingReads | None = None
 
@@ -552,7 +560,12 @@ class OperationRegistry:
         inputs = {}
         task_parameters = None
         prepared_task = None
+        takes_wanted = "wanted" in parameters
+        if takes_wanted and (annotations.get("wanted") != Wanted or parameters["wanted"].default is not None):
+            raise TypeError("an operation's wanted argument is a Wanted that defaults to None")
         for name, parameter in parameters.items():
+            if name == "wanted":
+                continue
             if (
                 parameter.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
                 or parameter.default is not Parameter.empty
@@ -685,7 +698,7 @@ class OperationRegistry:
                 {output.name: output.resolve for output in outputs if output.resolve is not None},
                 declaration.signal_predicates, declaration.variable_refusals,
                 declaration.choice_predicates, named_settings, setting_paths, declaration.driven_inputs,
-                returns_call=value_type is DatasetCall, input_roles=declaration.input_roles, reads=declaration.reads,
+                returns_call=value_type is DatasetCall, takes_wanted=takes_wanted, input_roles=declaration.input_roles, reads=declaration.reads,
             ),
             renamed_from=declaration.renamed_from,
         )

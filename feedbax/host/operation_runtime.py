@@ -12,7 +12,7 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
-from feedbax.analysis.operations import DatasetCall
+from feedbax.analysis.operations import DatasetCall, Wanted
 from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.io import append
@@ -105,13 +105,16 @@ def run_operation(
     registry: ApplicationRegistryBundle,
     artifacts: ImmutableArtifactBlobProvider,
     admission: Admission | None = None,
+    wanted: Wanted = None,
 ) -> dict[str, Dataset]:
-    """Run an operation on every replicate of its inputs, and return each of its outputs by name.
+    """Run an operation on every replicate of its inputs, and return each of its outputs by name. An operation that
+    takes the variables `wanted` of its outputs makes only those.
 
     An operation that returns its Datasets runs once per replicate, counted. One that returns a `DatasetCall` runs as
     one mapped call over every replicate, in the blocks `admission`'s memory allows, which reports its own progress.
     """
     definition = operation.value.definition
+    takes = operation.value.takes_wanted and wanted is not None
     if numerical := definition.numerical:
         import jax
 
@@ -207,6 +210,10 @@ def run_operation(
         fitted = operation.value.resolve_outputs(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
+        if takes and wanted is not None:
+            fitted = {role: port if (names := wanted.get(role)) is None else port.model_copy(update={
+                "variables": {name: field for name, field in port.variables.items() if name in names},
+            }) for role, port in fitted.items()}
         sampled = seed = None
         if prepared is not None:
             role = prepared[0]
@@ -222,7 +229,9 @@ def run_operation(
             assert pair is not None
             if pair.retained_state.opaque_owners:
                 raise ValueError("The Model has a state without a declared layout.")
-        returned: Any = operation.defining_object(params=parameters, **operation.value.arguments(inputs, parameters))
+        returned: Any = operation.defining_object(
+            params=parameters, **operation.value.arguments(inputs, parameters), **({"wanted": wanted} if takes else {}),
+        )
         if operation.value.returns_call:
             expected = isinstance(returned, DatasetCall)
         elif len(definition.outputs) == 1:

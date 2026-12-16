@@ -77,7 +77,7 @@ from feedbax.plot.figure_labels import project_figure_task_labels
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
-    from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.analysis.operations import RegisteredOperation, Wanted
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration
 
@@ -420,7 +420,9 @@ def run_job(
                 edge |= _open_edge(store, step, readers, made[step.request.id], stack, held)
             except _FAILURES as error:
                 failed[step.request.id] = failure(error)
-        cut = _blocks(order, made, read, edge, failed, admission)
+        ports = _ports(order, made, read, edge, failed)
+        wanted = _wanted(order, made, read, ports[0])
+        cut = _blocks(order, made, read, edge, failed, admission, ports)
         if isinstance(cut, memory.Stopped):
             raise OperationStopped()
         if isinstance(cut, dict):
@@ -437,7 +439,7 @@ def run_job(
                     collected.setdefault(step.request.id, {}).setdefault(name, []).append(output)
 
         if cut is None:
-            _run(store, order, made, read, edge, failed, made_now, admission)
+            _run(store, order, made, read, edge, failed, made_now, admission, wanted)
         else:
             dimension = cut.dimension
             for block in cut.blocks:
@@ -445,7 +447,7 @@ def run_job(
                     key: _take(dataset, dimension, block) if dimension in dataset.descriptor.dimensions else dataset
                     for key, dataset in edge.items()
                 }
-                _run(store, order, made, read, sliced, failed, made_now, admission)
+                _run(store, order, made, read, sliced, failed, made_now, admission, wanted)
             for request, outputs in collected.items():
                 if request not in failed:
                     step = next(step for step in order if step.request.id == request)
@@ -542,7 +544,7 @@ def _run(
     store: ImmutableArtifactBlobProvider, order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
     read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: dict[RequestId, dict[str, Any]], made_now: Callable[[JobStep, Mapping[str, _Output]], None],
-    admission: Admission,
+    admission: Admission, wanted: Mapping[RequestId, Wanted],
 ) -> None:
     """Run `order` once over the `edge` inputs, handing each step's outputs to `made_now`."""
     last = {value: index for index, step in enumerate(order) for value in made[step.request.id].values()}
@@ -566,7 +568,7 @@ def _run(
                     }, reader, step.input_names.get(role))
                     for role, reader in readers.items()
                 }
-                outputs = _compute(store, step, parameters, datasets, admission)
+                outputs = _compute(store, step, parameters, datasets, admission, wanted.get(request))
                 made_now(step, outputs)
                 values |= {
                     (request, name): output for name, output in outputs.items()
@@ -580,7 +582,7 @@ def _run(
 
 def _compute(
     store: ImmutableArtifactBlobProvider, step: JobStep, parameters: BaseModel | None, datasets: Mapping[str, Dataset],
-    admission: Admission,
+    admission: Admission, wanted: Wanted = None,
 ) -> dict[str, _Output]:
     """A step's outputs from the datasets its roles read: an operation's datasets, or a Figure's or Table's
     document."""
@@ -597,15 +599,15 @@ def _compute(
         role: fields for role, dataset in datasets.items()
         if (fields := operation.value.gathered(role, parameters, dataset.descriptor.coords))
     }
-    outputs = _per_draw(gathered, datasets, lambda drawn: _operate(store, step, parameters, drawn, admission)) if gathered else (
-        _operate(store, step, parameters, datasets, admission)
+    outputs = _per_draw(gathered, datasets, lambda drawn: _operate(store, step, parameters, drawn, admission, wanted)) if gathered else (
+        _operate(store, step, parameters, datasets, admission, wanted)
     )
     return {role: numbered_output(output, datasets.values()) for role, output in outputs.items()}
 
 
 def _operate(
     store: ImmutableArtifactBlobProvider, step: JobStep, parameters: BaseModel, datasets: Mapping[str, Dataset],
-    admission: Admission,
+    admission: Admission, wanted: Wanted = None,
 ) -> Mapping[str, Dataset]:
     """An operation's outputs from the datasets its roles read, once per saved update of a checkpoint series."""
     operation = _operation(step)
@@ -615,6 +617,7 @@ def _operate(
     if series is None:
         outputs = run_operation(
             operation, parameters, bindings, datasets, registry=registry, artifacts=store, admission=admission,
+            wanted=wanted,
         )
     else:
         name, bound = series
@@ -624,7 +627,7 @@ def _operate(
         runs = [
             (update, run_operation(
                 operation, parameters, bindings | {name: (member,)}, datasets,
-                registry=registry, artifacts=store, admission=admission,
+                registry=registry, artifacts=store, admission=admission, wanted=wanted,
             ))
             for update, member in progress.track(members)
         ]
@@ -856,10 +859,52 @@ def _ports(
     return inputs, outputs
 
 
+def _wanted(
+    order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]],
+    inputs: Mapping[RequestId, Mapping[str, DatasetPort]],
+) -> dict[RequestId, Wanted]:
+    """The variables wanted of each output of the job's operations: every variable of one the job hands out, and
+    otherwise those its readers in the job read (`RegisteredOperation.fields_read`) to make what is wanted of them. A
+    reader that is not an operation, or whose input's port is not known, reads every variable."""
+    readers: dict[_Value, list[tuple[JobStep, str]]] = {}
+    for step in order:
+        for (role, _), value in made[step.request.id].items():
+            readers.setdefault(value, []).append((step, role))
+    wanted: dict[RequestId, dict[str, frozenset[str] | None]] = {}
+    for step in reversed(order):
+        request = step.request.id
+        if not isinstance(step.request.spec, AnalysisRequestSpec) or request not in read:
+            continue
+        operation = _operation(step).value
+        outputs: dict[str, frozenset[str] | None] = {}
+        for name in operation.definition.outputs:
+            if custody(step.produces, name) is not Custody.NOT_MADE:
+                outputs[name] = None
+                continue
+            names: set[str] | None = set()
+            for reader, role in readers.get((request, name), ()):
+                port = inputs.get(reader.request.id, {}).get(role)
+                parameters = read.get(reader.request.id, (None,))[0]
+                if port is None or parameters is None or reader.request.id not in wanted:
+                    names = None
+                    break
+                fields = _operation(reader).value.fields_read(parameters, {role: port}, wanted[reader.request.id])[role]
+                if fields is None:
+                    names = None
+                    break
+                names |= fields
+            if names is None or (request, name) in readers:
+                outputs[name] = None if names is None else frozenset(names)
+        wanted[request] = outputs
+    return dict(wanted)
+
+
 def _blocks(
     order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
     read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: Mapping[RequestId, object], admission: Admission,
+    ports: tuple[Mapping[RequestId, Mapping[str, DatasetPort]], Mapping[_Value, DatasetPort]],
 ) -> _Cut | None | memory.Stopped | dict[RequestId, dict[str, Any]]:
     """Claim the job's predicted peak, and the blocks it runs in: whole (None), unless the grant is less than the peak
     and its inputs have a dimension every operation is a map along. That dimension is the replicates where they are
@@ -878,7 +923,7 @@ def _blocks(
         isinstance(step.request.spec, AnalysisRequestSpec) and _operation(step).value.returns_call for step in running
     ):
         return None
-    inputs, outputs = _ports(running, made, read, edge, failed)
+    inputs, outputs = ports
     members_of = {key: dataset_port(dataset) for key, dataset in edge.items()}
     sizes: dict[str, set[int]] = {}
     for dataset in edge.values():

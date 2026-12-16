@@ -253,25 +253,29 @@ def test_a_job_whose_output_alone_exceeds_memory_is_refused_with_its_size(tmp_pa
 
 
 def test_a_summary_with_counts_makes_only_the_statistics_its_readers_read(tmp_path, monkeypatch):
-    """Caught: every statistic made for every draw when a reader reads one."""
+    """Caught: every statistic made for every draw when a reader in the job reads one, or a kept summary missing one."""
     values, counts = _values(), _counts()
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     operation = light_worker.operation_application().operations.resolve("feedbax.summarize")
     first, second = (f"analyze:{digit * 64}" for digit in "12")
-    steps = [
-        JobStep(_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
-            "variable": "mean", "over": ["trial"], "ddof": 0,
-        }), operation, {}, {"summary": True}),
-        JobStep(_request(first, "feedbax.summarize", _STATES, {"variable": "speed", "over": ["replicate"], "ddof": 1}),
-                operation, {"dataset": (_publish(store, _data(values, counts)),)}, {"summary": None}),
-    ]
     made = []
     weighted = summary_operations._weighted
 
-    def making(member, statistic, params, weights):
-        made.append((statistic, weights[0].shape[0]))
-        return weighted(member, statistic, params, weights)
+    def making(member, statistics, params, weights):
+        made.append(set(statistics))
+        return weighted(member, statistics, params, weights)
 
     monkeypatch.setattr(summary_operations, "_weighted", making)
-    run_job(store, steps, "read", scratch=_no_scratch)
-    assert {statistic for statistic, draws in made if draws > 1} == {"mean"}
+    for kept in (None, True):
+        made.clear()
+        steps = [
+            JobStep(_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
+                "variable": "mean", "over": ["trial"], "ddof": 0,
+            }), operation, {}, {"summary": True}),
+            JobStep(_request(first, "feedbax.summarize", _STATES, {
+                "variable": "speed", "over": ["replicate"], "ddof": 1,
+            }), operation, {"dataset": (_publish(store, _data(values, counts)),)}, {"summary": kept}),
+        ]
+        outcomes = run_job(store, steps, "kept" if kept else "read", scratch=_no_scratch)
+        assert all(isinstance(outcome, Made) for outcome in outcomes.values())
+        assert made == ([{"mean"}] if kept is None else [set(summary_operations._NEEDS)])
