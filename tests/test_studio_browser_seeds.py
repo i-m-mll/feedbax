@@ -151,6 +151,7 @@ def _check_planned_requests(text: TextProject, *, require_runnable: bool = False
         assert decode_request(data, plan.documents.__getitem__).id == request_id
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize("name", tuple(load_shipped_projects()))
 def test_shipped_example_requests_can_be_read(name, registries, tmp_path):
     configuration = ProjectConfiguration(project="Fixture", store="results")
@@ -160,6 +161,7 @@ def test_shipped_example_requests_can_be_read(name, registries, tmp_path):
 
 # Catches: a step based on another drawn without the wires it inherits, or with one it replaced or removed, until the
 # plan is read.
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 def test_the_map_from_files_follows_base_steps(registries, tmp_path):
     raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     steps = raw["steps"]
@@ -223,6 +225,7 @@ def _verify_folder(registries: StoredRegionRegistries, root: Path) -> None:
         )
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize(("action", "arguments"), list(_action_cases()))
 def test_browser_python_seed(action, arguments, registries, tmp_path):
     if isinstance(action, FileSeed):
@@ -254,15 +257,12 @@ def _dump_seeds(*arguments: str) -> object:
     return json.loads(done.stdout)
 
 
-@cache
-def _typescript_seed_plan() -> dict:
-    return _dump_seeds("bases")
-
-
-@cache
-def _typescript_seeds() -> dict[str, object]:
+@pytest.fixture(scope="module")
+def typescript_seeds() -> dict[str, object]:
+    """The files of every registered TypeScript seed, by sample id, from one Bun run for the plan and one for the files."""
+    plan = _dump_seeds("bases")
     bases = {}
-    for base in _typescript_seed_plan()["bases"]:
+    for base in plan["bases"]:
         action = import_module(base["module"]).ACTIONS[base["action"]]
         assert isinstance(action, FileSeed), f"{base['module']}:{base['action']} is not a file seed."
         key = json.dumps([base["module"], base["action"], *base["arguments"]], separators=(",", ":"))
@@ -270,12 +270,22 @@ def _typescript_seeds() -> dict[str, object]:
     with tempfile.NamedTemporaryFile("w", suffix=".json") as given:
         json.dump(bases, given)
         given.flush()
-        return _dump_seeds("files", given.name)
+        files = _dump_seeds("files", given.name)
+    assert sorted(files) == sorted(plan["samples"]) and files, "Bun made files for exactly the registered samples."
+    return files
 
 
-@pytest.mark.parametrize("name", _typescript_seed_plan()["samples"])
-def test_browser_typescript_seed(name, registries, tmp_path):
-    _create_files(tmp_path, registries, _typescript_seeds()[name])
+@pytest.mark.real_process("Bun must really build the TypeScript seeds and draw their map.")
+def test_browser_typescript_seeds(typescript_seeds, registries, tmp_path):
+    """Every sample is one test, as its ids come from Bun, which collection does not start."""
+    refused = {}
+    for name, files in typescript_seeds.items():
+        (tmp_path / name).mkdir()
+        try:
+            _create_files(tmp_path / name, registries, files)
+        except Exception as error:
+            refused[name] = f"{type(error).__name__}: {error}"
+    assert not refused, "\n".join(f"{name}: {why}" for name, why in refused.items())
 
 
 @dataclass(frozen=True)
@@ -296,6 +306,7 @@ _JSON_PAYLOAD_ROLES: dict[str, _DocumentPayload | _StepPayload] = {
 _JSON_FIXTURES = tuple(sorted(_FIXTURES.rglob("*.json")))
 
 
+@pytest.mark.real_process("Studio's TypeScript map, drawn by a real Bun process, must match the plan's.")
 @pytest.mark.parametrize("path", _JSON_FIXTURES, ids=lambda path: str(path.relative_to(_FIXTURES)))
 def test_browser_json_seed(path, registries, tmp_path):
     relative = str(path.relative_to(_FIXTURES))

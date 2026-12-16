@@ -383,6 +383,7 @@ def test_failed_uninstall_registration_is_recoverable(installation, tmp_path, mo
     assert not (control / "installation.json").exists()
 
 
+@pytest.mark.real_process("A real Python process stands for the retiring Host, which must exit once its release acknowledges the stop.")
 @pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process events")
 @pytest.mark.parametrize("exits", [True, False])
 @pytest.mark.parametrize("python_flags", ["", " -B", " -B -I"])

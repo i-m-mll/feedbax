@@ -9,7 +9,11 @@ from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_ports import ModelRegistryPorts
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, FigureElement, OperationDataset, StepInput, TableElement
+from feedbax.contracts.analysis_document import (
+    ANALYSIS_SCHEMA, ELEMENT_FAMILIES, AnalysisDocument, AnalyzeDatasetInput, AnalyzeDefinitionInput, AnalyzeModelInput,
+    AnalyzeTaskInput, CompositeElement, DatasetSource, FigureElement, InlineAnalysis, OperationDataset, StepInput,
+    TableElement, element_path,
+)
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
 from feedbax.contracts.project_resolution import diagnostic_refusal
@@ -40,6 +44,10 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeDeclare,
     StudioAnalyzeEdit,
     StudioAnalyzeFigureValues,
+    StudioAnalyzeGroup,
+    StudioAnalyzeRegroup,
+    StudioAnalyzeSaveAsDocument,
+    StudioAnalyzeUngroup,
     StudioAnalyzeRemove,
     StudioAnalyzeRequest,
     StudioAnalyzeReset,
@@ -62,6 +70,8 @@ from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, Pl
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
+from feedbax.web.services.analysis_groups import stored_regroup
+from feedbax.web.services.analysis_scopes import composed_view, interior, scoped, split_element
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port, stored_selections
 from feedbax.project_location import ProjectFolderInvalid
@@ -92,11 +102,19 @@ def _port(
     analysis: AnalysisDocument,
     registry: OperationRegistry,
     states: OfferedDataset | None,
-) -> OfferedDataset:
+    *,
+    inside: bool = False,
+) -> OfferedDataset | None:
+    """What ``source`` offers, or None when only the plan of the edit can say: a composite's output, or an input of a
+    composite's interior."""
     if isinstance(source, StepInput):
+        if inside and source.input in analysis.inputs:
+            return None
         if source.input != "states" or states is None:
             raise ValueError(f"Unknown Analyze input {source.input!r}.")
         return states
+    if isinstance(analysis.operations.get(source.element), CompositeElement):
+        return None
     try:
         operation = analysis.operations[source.element].operation
         return OfferedDataset(registry.resolve(operation).value.definition.outputs[source.product], True)
@@ -109,6 +127,12 @@ def _analysis(project: Project, document: str, regions: StoredRegionResolver) ->
     if isinstance(composed, ProjectDiagnostic):
         raise ValueError(composed.detail)
     return AnalysisDocument.model_validate(composed.payload)
+
+
+def _scope_payload(project: Project, document: str, composites: tuple[str, ...], regions: StoredRegionResolver) -> Payload:
+    """The payload of ``document`` held by the composites ``composites``: the document's own at the top."""
+    payload = _composed_payload(project, document, regions)
+    return interior(composed_view(project, payload, regions), composites) if composites else payload
 
 
 def _composed_payload(project: Project, document: str, regions: StoredRegionResolver) -> Payload:
@@ -316,24 +340,45 @@ def _sources(
     return sources
 
 
-def _removal(analysis: AnalysisDocument, element: str) -> list[DocumentEdit]:
-    """The edits that remove ``element`` and every input bound to one of its outputs."""
-    family = "operations" if element in analysis.operations else "views" if element in analysis.views else None
+def _removal(view: Payload, path: str) -> list[DocumentEdit]:
+    """The edits that remove the element at ``path`` of the composed payload ``view`` and every input bound to one of
+    its outputs; an output of a composite it gave goes too, with every input bound to that, outward to the card."""
+    composites, element = split_element(path)
+    scope = interior(view, composites)
+    family = next((name for name in ELEMENT_FAMILIES if element in scope.get(name, {})), None)
     if family is None:
-        raise ValueError(f"Unknown analysis element {element!r}.")
-    edits: list[DocumentEdit] = [RemoveProjectValue(op="remove", path=pointer((family, element)))]
-    for name, holder in ("operations", analysis.operations), ("views", analysis.views):
-        for target, value in holder.items():
-            if target != element:
-                edits.extend(
-                    RemoveProjectValue(op="remove", path=pointer((name, target, "inputs", role)))
-                    for role, source in value.inputs.items() if getattr(source, "element", None) == element
-                )
+        raise ValueError(f"Unknown analysis element {path!r}.")
+    edits: list[DocumentEdit] = scoped(composites, [RemoveProjectValue(op="remove", path=pointer((family, element)))])
+    gone: Callable[[dict], bool] = lambda source: source.get("element") == element  # noqa: E731
+    skip = element
+    for depth in range(len(composites), -1, -1):
+        scope = interior(view, composites[:depth])
+        local: list[DocumentEdit] = [
+            RemoveProjectValue(op="remove", path=pointer((name, target, "inputs", role)))
+            for name in ELEMENT_FAMILIES for target, value in scope.get(name, {}).items() if target != skip
+            for role, source in value.get("inputs", {}).items() if isinstance(source, dict) and gone(source)
+        ]
+        given = {name for name, output in scope.get("outputs", {}).items() if gone(output)}
+        local.extend(RemoveProjectValue(op="remove", path=pointer(("outputs", name))) for name in sorted(given))
+        edits.extend(scoped(composites[:depth], local))
+        if not given or depth == 0:
+            break
+        skip = composites[depth - 1]
+        gone = lambda source, key=skip, given=given: (  # noqa: E731
+            source.get("element") == key and source.get("product") in given
+        )
     return edits
 
 
 def _operation_port(analysis: AnalysisDocument, element: str, role: str, registry: OperationRegistry):
     operation = analysis.operations[element]
+    if isinstance(operation, CompositeElement):
+        declared = (
+            operation.base.inline.inputs.get(role) if isinstance(operation.base, InlineAnalysis) else None
+        )
+        if declared is None and isinstance(operation.base, InlineAnalysis):
+            raise ValueError(f"Unknown composite input {role!r}.")
+        return declared
     expected = registry.resolve(operation.operation).value.definition.inputs.get(role)
     if expected is None:
         raise ValueError(f"Unknown operation input {role!r}.")
@@ -342,34 +387,43 @@ def _operation_port(analysis: AnalysisDocument, element: str, role: str, registr
 
 def _wire_edit(
     analysis: AnalysisDocument, wire: StudioAnalyzeWire, registry: OperationRegistry, states: OfferedDataset | None,
+    composites: tuple[str, ...] = (),
 ):
-    family = "operations" if wire.element in analysis.operations else "views"
+    """The family of the element ``wire`` names, held by ``composites`` whose interior is ``analysis``, and the edit of
+    that interior that wires it."""
+    _, element = split_element(wire.element)
+    family = "operations" if element in analysis.operations else "views"
     if family == "operations":
-        expected = _operation_port(analysis, wire.element, wire.role, registry)
-        if isinstance(expected, ModelPort | TaskPort):
+        expected = _operation_port(analysis, element, wire.role, registry)
+        if isinstance(expected, ModelPort | TaskPort | AnalyzeModelInput | AnalyzeTaskInput):
             declared = analysis.inputs.get(wire.source.input) if isinstance(wire.source, StepInput) else None
             if declared is None or declared.kind != expected.kind:
                 raise ValueError(f"Choose a {expected.kind} for {wire.role!r}.")
-        else:
-            _require_offered(_port(wire.source, analysis, registry, states), expected)
-    elif wire.element not in analysis.views:
-        raise ValueError(f"Unknown figure {wire.element!r}.")
+        elif not isinstance(expected, AnalyzeDatasetInput | AnalyzeDefinitionInput | None) and (
+            offered := _port(wire.source, analysis, registry, states, inside=bool(composites))
+        ) is not None:
+            _require_offered(offered, expected)
+    elif element not in analysis.views:
+        raise ValueError(f"Unknown figure {element!r}.")
     return family, SetProjectValue(
-        op="replace", path=pointer((family, wire.element, "inputs", wire.role)),
+        op="replace", path=pointer((family, element, "inputs", wire.role)),
         value=wire.source.model_dump(mode="json"),
     )
 
 
 def _declaration(
     project: Project, payload: Payload, analysis: AnalysisDocument, change: StudioAnalyzeDeclare,
-    chosen: frozenset[str], registry: OperationRegistry,
+    chosen: frozenset[str], registry: OperationRegistry, regions: StoredRegionResolver,
 ) -> tuple[str, list[DocumentEdit], list[StudioProjectFilePatch]]:
-    """The input ``change`` wires its role to, the document edits that declare it and wire the role, and the step
-    patches that bind it for the ``chosen`` steps."""
-    if change.element not in analysis.operations:
+    """The input of the document ``change`` reads through, the document edits that declare it, pass it into each
+    composite on the way and wire the role, and the step patches that bind it for the ``chosen`` steps."""
+    composites, element = split_element(change.element)
+    view = composed_view(project, payload, regions) if composites else payload
+    held = AnalysisDocument.model_validate(interior(view, composites)) if composites else analysis
+    if element not in held.operations:
         raise ValueError(f"Unknown operation {change.element!r}.")
-    expected = _operation_port(analysis, change.element, change.role, registry)
-    if not isinstance(expected, ModelPort | TaskPort):
+    expected = _operation_port(held, element, change.role, registry)
+    if not isinstance(expected, ModelPort | TaskPort | AnalyzeModelInput | AnalyzeTaskInput):
         raise ValueError(f"Operation input {change.role!r} reads a dataset.")
     binding = change.binding.model_dump(mode="json", exclude_none=True)
     steps = [project.steps[step] for step in sorted(chosen)]
@@ -400,15 +454,36 @@ def _declaration(
             ])
             for step_id, step in zip(sorted(chosen), steps)
         ]
-    edits.append(SetProjectValue(
-        op="replace", path=pointer(("operations", change.element, "inputs", change.role)), value={"input": name},
-    ))
+    outer = name
+    for depth, key in enumerate(composites):
+        wires = interior(view, composites[:depth])["operations"][key].get("inputs", {})
+        declarations = interior(view, composites[:depth + 1]).get("inputs", {})
+        inner = next((
+            role for role, declared in declarations.items()
+            if declared.get("kind") == expected.kind and wires.get(role) == {"input": outer}
+        ), None)
+        if inner is None:
+            inner = generated_name(change.role, (declarations.keys() | wires.keys()).__contains__)
+            edits.extend(scoped(composites[:depth + 1], [
+                SetProjectValue(op="add", path=pointer(("inputs", inner)), value={"kind": expected.kind}) if declarations
+                else SetProjectValue(op="add", path=pointer(("inputs",)), value={inner: {"kind": expected.kind}}),
+            ]))
+            edits.extend(scoped(composites[:depth], [
+                SetProjectValue(op="add", path=pointer(("operations", key, "inputs", inner)), value={"input": outer})
+                if wires else SetProjectValue(
+                    op="add", path=pointer(("operations", key, "inputs")), value={inner: {"input": outer}},
+                ),
+            ]))
+        outer = inner
+    edits.extend(scoped(composites, [SetProjectValue(
+        op="replace", path=pointer(("operations", element, "inputs", change.role)), value={"input": outer},
+    )]))
     return name, edits, files
 
 
 def _review_declaration(plan: ProjectPlan, key: RunKey, name: str, change: StudioAnalyzeDeclare) -> None:
     """Refuse a declared input the plan of the stored edit cannot read on ``key``'s run."""
-    paths = (f"inputs.{name}", f"payload.operations.{change.element}.inputs.{change.role}")
+    paths = (f"inputs.{name}", f"{element_path('operations', change.element)}.inputs.{change.role}")
     for problem in plan.diagnostics:
         if problem.step == key.step and problem.variant in (None, key.variant) and problem.row in (None, key.row) and any(
             problem.path == path or problem.path.startswith(f"{path}.") for path in paths
@@ -425,7 +500,7 @@ def _review_wire(
         problem for problem in plan.diagnostics
         if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
     ]
-    path = f"payload.{family}.{wire.element}"
+    path = element_path(family, wire.element)
     if family == "views" and isinstance(analysis.views[wire.element], FigureElement):
         row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
         figure = row.figures.get(wire.element) if row is not None else None
@@ -451,17 +526,35 @@ def _review_wire(
             raise ValueError(problem.detail)
 
 
-def _parameter_edits(payload: Payload, edits: list[DocumentEdit], registry: OperationRegistry) -> list[DocumentEdit]:
-    """Give the first parameter write a container when its defaults were omitted."""
-    operations = payload.get("operations", {})
-    if not isinstance(operations, dict):
-        return edits
-    operations = dict(operations)
-    present = {key for key, value in operations.items() if isinstance(value, dict) and "params" in value}
+def _parameter_edits(
+    payload: Payload, edits: list[DocumentEdit], registry: OperationRegistry, composed: Callable[[], Payload],
+) -> list[DocumentEdit]:
+    """Give the first parameter write of an operation a container when its defaults were omitted, inside a composite
+    too, whose interior ``composed`` gives."""
+    scopes: dict[tuple[str, ...], tuple[dict, set[str]]] = {}
+
+    def scope(prefix: tuple[str, ...]) -> tuple[dict, set[str]]:
+        if prefix not in scopes:
+            held = interior(composed(), prefix[1::4]) if prefix else payload
+            operations = dict(held.get("operations", {})) if isinstance(held, dict) else {}
+            present = {key for key, value in operations.items() if isinstance(value, dict) and "params" in value}
+            scopes[prefix] = operations, present
+        return scopes[prefix]
+
     adapted = []
     for edit in edits:
-        match json_pointer_parts(edit.path):
-            case ("operations", key):
+        parts = json_pointer_parts(edit.path)
+        depth = 0
+        while parts[depth:depth + 1] == ("operations",) and parts[depth + 2:depth + 4] == ("base", "inline"):
+            depth += 4
+        prefix, rest = parts[:depth], parts[depth:]
+        if rest[:1] != ("operations",) or len(rest) < 2:
+            adapted.append(edit)
+            continue
+        operations, present = scope(prefix)
+        key = rest[1]
+        match rest[2:]:
+            case ():
                 if isinstance(edit, SetProjectValue) and isinstance(edit.value, dict):
                     operations[key] = edit.value
                     present.discard(key)
@@ -470,20 +563,23 @@ def _parameter_edits(payload: Payload, edits: list[DocumentEdit], registry: Oper
                 elif isinstance(edit, RemoveProjectValue):
                     operations.pop(key, None)
                     present.discard(key)
-            case ("operations", key, "params"):
+            case ("params",):
                 if isinstance(edit, SetProjectValue):
                     present.add(key)
                 elif isinstance(edit, RemoveProjectValue):
                     present.discard(key)
-            case ("operations", key, "params", *_):
+            case ("params", *_):
                 operation = operations.get(key)
-                if isinstance(edit, SetProjectValue) and key not in present and isinstance(operation, dict):
+                if (
+                    isinstance(edit, SetProjectValue) and key not in present and isinstance(operation, dict)
+                    and "operation" in operation
+                ):
                     try:
                         registry.resolve(operation["operation"])
                     except KeyError:
                         pass
                     else:
-                        adapted.append(SetProjectValue(op="add", path=pointer(("operations", key, "params")), value={}))
+                        adapted.append(SetProjectValue(op="add", path=pointer((*prefix, "operations", key, "params")), value={}))
                         present.add(key)
         adapted.append(edit)
     return adapted
@@ -494,7 +590,8 @@ def analyze_edit(
     plan: ProjectPlan,
     key: RunKey,
     document: str,
-    change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
+    change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset
+    | StudioAnalyzeRegroup,
     chosen: frozenset[str],
     registry: OperationRegistry,
     states: OfferedDataset | None,
@@ -517,23 +614,29 @@ def analyze_edit(
     family = None
     declared = None
     bindings: list[StudioProjectFilePatch] = []
+    if isinstance(change, StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument):
+        stored = stored_regroup(project, document, change, chosen, users, regions).stored
+        return stored, compile_candidate(preview_stored(project, stored)) if stored.files or stored.created else plan
     if isinstance(change, StudioAnalyzeWire):
-        analysis = _analysis(project, document, regions)
-        family, edit = _wire_edit(analysis, change, registry, states)
-        edits: list[DocumentEdit] = [edit]
+        composites, _ = split_element(change.element)
+        analysis = AnalysisDocument.model_validate(_scope_payload(project, document, composites, regions))
+        family, edit = _wire_edit(analysis, change, registry, states, composites)
+        edits: list[DocumentEdit] = scoped(composites, [edit])
     elif isinstance(change, StudioAnalyzeDeclare):
         declared, edits, bindings = _declaration(
             project, _composed_payload(project, document, regions), _analysis(project, document, regions), change, chosen,
-            registry,
+            registry, regions,
         )
     elif isinstance(change, StudioAnalyzeEdit):
         edits = list(change.edits)
     elif isinstance(change, StudioAnalyzeRemove):
-        edits = _removal(_analysis(project, document, regions), change.element)
+        payload = _composed_payload(project, document, regions)
+        edits = _removal(composed_view(project, payload, regions), change.element)
     else:
         edits = base_value_edits(project, document, change.paths, regions=regions)
     stored = document_write(
-        project, document, edits, chosen, users, adapt=lambda payload: _parameter_edits(payload, edits, registry),
+        project, document, edits, chosen, users,
+        adapt=lambda payload: _parameter_edits(payload, edits, registry, lambda: composed_view(project, payload, regions)),
         regions=regions,
     ).then(bindings)
     if not (stored.files or stored.created):

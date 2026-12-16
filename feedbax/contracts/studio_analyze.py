@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue
 
-from feedbax.contracts.analysis_document import DatasetSource
+from feedbax.contracts.analysis_document import DatasetSource, ElementPath
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DimensionSize, FieldDType, Name, StackCoordinateKind, TrialFigureTime
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
@@ -15,41 +15,46 @@ from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
 from feedbax.contracts.studio_trials import StudioMemberRange
-from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
+from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch, StudioProjectMembers
 from feedbax.contracts.table_document import NumberFormat
 
 
 class StudioAnalyzeWire(StrictModel):
-    """Bind ``role`` of the operation or figure ``element`` to ``source``, reviewed against the plan's ports."""
+    """Bind ``role`` of the operation or figure ``element`` to ``source``, reviewed against the plan's ports. Inside a
+    composite, ``source`` names an input or an element of the composite."""
 
     kind: Literal["wire"]
-    element: ProjectName
+    element: ElementPath
     role: ProjectName
     source: DatasetSource
 
 
 class StudioAnalyzeDeclare(StrictModel):
     """Wire ``role`` of the operation ``element`` to an input of the document that the chosen steps bind to
-    ``binding``, declaring the input when none of the role's kind is bound to it."""
+    ``binding``, declaring the input when none of the role's kind is bound to it. Inside a composite, each composite
+    on the way passes the input in, by an input of its own of that kind that it already wires to it, or a new one."""
 
     kind: Literal["declare"]
-    element: ProjectName
+    element: ElementPath
     role: ProjectName
     binding: StepReference | DocumentInputReference
 
 
 class StudioAnalyzeEdit(StrictModel):
-    """Set or remove values of the composed analysis document: an element added, a parameter, a caption."""
+    """Set or remove values of the composed analysis document: an element added, a parameter, a caption. A path
+    reaches inside a composite as ``/operations/<composite>/base/inline/...``, whether it is inline or names a
+    document."""
 
     kind: Literal["edit"]
     edits: list[DocumentEdit] = Field(min_length=1)
 
 
 class StudioAnalyzeRemove(StrictModel):
-    """Remove the operation or figure ``element`` and every input bound to it."""
+    """Remove the operation or figure ``element`` and every input bound to it, and a composite's output it gives with
+    every input bound to that."""
 
     kind: Literal["remove"]
-    element: ProjectName
+    element: ElementPath
 
 
 class StudioAnalyzeReset(StrictModel):
@@ -67,8 +72,46 @@ class StudioAnalyzeAddFigureLayer(StrictModel):
     layer: StoredFigureLayer
 
 
+class StudioAnalyzeGroup(StrictModel):
+    """Move the operations ``elements``, all held by the card or all by one composite, into one composite under a
+    generated key; no request changes."""
+
+    kind: Literal["group"]
+    elements: Annotated[list[ElementPath], Field(min_length=1)]
+    label: NonemptyText | None = None
+
+
+class StudioAnalyzeUngroup(StrictModel):
+    """Replace the composite ``element`` by the operations it holds; no request changes."""
+
+    kind: Literal["ungroup"]
+    element: ElementPath
+
+
+class StudioAnalyzeSaveAsDocument(StrictModel):
+    """Write the inline composite ``element``'s content as a new Analysis document, which it is then based on; no
+    request changes."""
+
+    kind: Literal["save_as_document"]
+    element: ElementPath
+    label: NonemptyText | None = None
+
+
+class StudioAnalyzeRegrouped(StrictModel):
+    """What `feedbax analysis` saved: the composite it made, saved or dissolved, and the document Save As Document
+    made."""
+
+    element: ElementPath
+    document: ProjectName | None = None
+    members: StudioProjectMembers
+
+
+type StudioAnalyzeRegroup = StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument
+
+
 type StudioAnalyzeChange = Annotated[
-    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
+    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset
+    | StudioAnalyzeAddFigureLayer | StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument,
     Field(discriminator="kind"),
 ]
 

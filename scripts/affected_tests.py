@@ -25,6 +25,8 @@ SHARED_STUDIO_SOURCES = (
 )
 PYTHON_INPUT_FILES = {".python-version", "admit.toml", "pyproject.toml", "uv.lock"}
 STUDIO_FIXTURES = "web/e2e/studio/fixtures/"
+INTERFACE_SOURCES = ("web/src/", "web/e2e/", "feedbax/web/")
+"""A change under these runs the Studio interface tests of the iteration tier (`bun run test:studio`)."""
 SEED_TEST = "tests/test_studio_browser_seeds.py"
 """Reads every browser test's source, and runs `SEED_SCRIPTS` with Bun, so it also reads what those import."""
 SEED_SCRIPTS = ("web/scripts/draw-maps.ts", "web/scripts/dump-seeds.ts")
@@ -84,6 +86,7 @@ class GatePlan(TypedDict):
     python: PythonGate
     studio: TestGate
     browser: bool
+    interface: bool
     build: bool
     contracts: bool
     clean_wheel: bool
@@ -107,6 +110,10 @@ def _changes(root: Path, ref: str) -> list[Change]:
     raw = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
     changes.extend(Change(path, "?") for path in os.fsdecode(raw).split("\0")[:-1])
     return sorted(set(changes))
+
+
+def interface_gate(changes: list[Change]) -> bool:
+    return any(change.path.startswith(INTERFACE_SOURCES) for change in changes)
 
 
 def _python_test(path: str) -> bool:
@@ -232,6 +239,11 @@ def python_gate(root: Path, base: str) -> PythonGate:
     """The Python gate of what changed between the commit `base` and the checkout at `root`."""
     revision = _revision(root, base)
     return _python_gate(_changes(root, revision), Sources(root, revision))
+
+
+def interface_changed(root: Path, base: str) -> bool:
+    """Whether the Studio interface tests read what changed between the commit `base` and the checkout at `root`."""
+    return interface_gate(_changes(root, _revision(root, base)))
 
 
 def _studio_related(root: Path, paths: set[str]) -> list[str]:
@@ -411,6 +423,7 @@ def _selection(root: Path, changes: list[Change], sources: Sources) -> GatePlan:
             "reason": studio_reason,
         },
         "browser": browser,
+        "interface": interface_gate(changes),
         "build": build,
         "contracts": contracts,
         "clean_wheel": clean_wheel,

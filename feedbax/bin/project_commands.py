@@ -78,6 +78,10 @@ PROJECT_COMMANDS = {
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser",
     ),
+    "analysis": ProjectCommand(
+        "analysis", "Group operations of an Analyze step into a composite, ungroup one, or save one as a document.",
+        configure="configure_analysis_parser",
+    ),
     "compare": ProjectCommand(
         "compare", "Compare two outputs variable by variable and fail beyond a relative tolerance.",
         configure="configure_compare_parser",
@@ -184,12 +188,10 @@ class CommandBackend:
             except ValueError:
                 continue
             for variant, authored in authored_variants.items():
-                if address.card is None and address.name in authored.steps:
-                    steps.add((variant, address.name))
-                elif not isinstance(found := project_holders(
+                if not isinstance(found := project_holders(
                     authored, regions=self.state.project_folders.regions,
-                ).card_of(address.card, address.name), AddressProblem):
-                    steps.add((variant, found))
+                ).resolve(address, authored.steps), AddressProblem):
+                    steps.add((variant, found.card))
         return steps
 
     def open_project(self, project_dir: Path) -> str:
@@ -458,6 +460,29 @@ def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
         "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
     )
     add_home_argument(dismiss)
+
+
+def configure_analysis_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="analysis_command", required=True)
+    for name, summary, element in (
+        ("group", "Move operations of an Analyze step into one composite; no request changes.", "operations"),
+        ("ungroup", "Replace a composite of an Analyze step by the operations it holds; no request changes.", "composite"),
+        ("save-as", "Save an Analyze step's inline composite as a new Analysis document; no request changes.", "composite"),
+    ):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("step", help="The Analyze step.")
+        command.add_argument(
+            element, nargs="+" if name == "group" else None,
+            help="The operations to group, each as a path of keys (first/align inside the composite first)."
+            if name == "group" else "The composite, as a path of keys.",
+        )
+        if name != "ungroup":
+            command.add_argument("--label", help="Title the composite (group) or the document (save-as).")
+        command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+        )
+        add_home_argument(command)
 
 
 def configure_result_parser(parser: argparse.ArgumentParser) -> None:

@@ -176,8 +176,8 @@ def _approval_row(driver, quote_id):
         ).fetchone()
 
 
-def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, monkeypatch, local_host):
-    folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
+def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, monkeypatch, private_inline_host):
+    folders, foreign = _local_project(tmp_path, monkeypatch, private_inline_host)
     reviewed = folders.read_plan(PROJECT, revision=None)
     challenges = []
 
@@ -217,9 +217,9 @@ def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, mo
         assert len(challenges) == 3
 
 
-def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatch, local_host):
+def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatch, private_inline_host):
     """Mistake: delivery errors are only logged, so the runs read as being sent while nothing is admitted."""
-    folders, _ = _local_project(tmp_path, monkeypatch, local_host)
+    folders, _ = _local_project(tmp_path, monkeypatch, private_inline_host)
     reviewed = folders.read_plan(PROJECT, revision=None)
     app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
     failures = iter(())
@@ -251,8 +251,9 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
         assert OPENING_STALLED not in reasons(), "a delivered opening drops the reason"
 
 
-def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(tmp_path, monkeypatch, local_host):
-    folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
+@pytest.mark.real_process("Approval must reply before the opening acquires its venue, which starts as a real Python process.")
+def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(tmp_path, monkeypatch, private_inline_host):
+    folders, foreign = _local_project(tmp_path, monkeypatch, private_inline_host)
     raw = document_project(authored_documents())
     base = raw["steps"].pop("train")
     for index in range(100):
@@ -315,8 +316,8 @@ def _install_runpod_machine(paths: AppPaths) -> None:
 
 
 @pytest.fixture
-def installed_runpod(tmp_path, monkeypatch, local_host):
-    folders, _ = _local_project(tmp_path, monkeypatch, local_host)
+def installed_runpod(tmp_path, monkeypatch, private_inline_host):
+    folders, _ = _local_project(tmp_path, monkeypatch, private_inline_host)
     source = tmp_path / "source"
     package = source / "feedbax"
     package.mkdir(parents=True)

@@ -24,7 +24,7 @@ from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
-    element_path,
+    element_path, OperationDataset,
     AnalysisInputs, AnalyzeDatasetInput, AnalyzeDefinitionInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput,
 )
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
@@ -881,6 +881,8 @@ class PlannedAnalyzeRun(PlannedRow):
     """Each operation's readable dataset products, with the labels of their stacked members."""
     objective_required: bool = False
     model_selector_choices: Mapping[str, Mapping[str, tuple[tuple[JsonValue, str], ...]]] = field(default_factory=dict)
+    composites: Mapping[str, Mapping[str, OperationDataset]] = field(default_factory=dict)
+    """Each top-level composite's outputs, as the flat operation and product that give each."""
 
     def requests(self, name: str) -> tuple[PlannedElement, ...]:
         """The requests of the element ``name``, in plan order."""
@@ -8348,7 +8350,7 @@ class _Compiler:
             and reference.request_id.partition(":")[0] in {"evaluate", "synthesize", "train"}
         }
         (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
-         objective_required, model_selector_choices) = lower_analyze(
+         objective_required, model_selector_choices, composites) = lower_analyze(
             key,
             resolved.payload,
             resolved.document_ids,
@@ -8380,6 +8382,7 @@ class _Compiler:
             MappingProxyType({name: MappingProxyType(ports) for name, ports in dataset_outputs.items()}),
             objective_required=objective_required,
             model_selector_choices=MappingProxyType(model_selector_choices),
+            composites=MappingProxyType(composites),
             axis_keys=original.axis_keys,
             input_axes=original.input_axes,
             kept_axes=original.kept_axes, own_values=original.own_values,
@@ -9148,11 +9151,18 @@ class _Compiler:
                     ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint", diagnostic_detail(error), name,
                 )
             requests: tuple[tuple[RequestId, PlannedElement | None], ...] = ()
-            if isinstance(run, PlannedAnalyzeRun) and (elements := run.requests(reference.element or "")):
+            # A composite's output is read from the operation inside it that gives it.
+            given = run.composites.get(reference.element or "", {}).get(product_role) if isinstance(
+                run, PlannedAnalyzeRun,
+            ) else None
+            source_element, source_product = (
+                (given.element, given.product) if given is not None else (reference.element, product_role)
+            )
+            if isinstance(run, PlannedAnalyzeRun) and (elements := run.requests(source_element or "")):
                 port = DatasetPort if role.operation_outputs else {PLOTLY_FIGURE_ROLE: PlotlyFigurePort, TABLE_ROLE: TablePort}[
                     role.product_role
                 ]
-                if not all(isinstance(element.outputs.get(role.product_role), port) for element in elements):
+                if not all(isinstance(element.outputs.get(source_product), port) for element in elements):
                     address = f"{run.key.variant}/{run.key.step}/{run.key.row}/{reference.element}"
                     return ProjectDiagnostic(
                         ResolutionCode.BAD_REFERENCE, f"{path}.element",
@@ -9167,7 +9177,7 @@ class _Compiler:
                 if role.operation_outputs and element_input:
                     del named["source"]
                     label = requests[0][1].label if requests and requests[0][1] is not None else None
-                    named["element"] = LabelName(reference.element, label, kind="element", card=run.key.step)
+                    named["element"] = LabelName(source_element, label, kind="element", card=run.key.step)
                 elif role.producer_kind != "evaluate" and not product_dataset:
                     labels = {}
             except ValueError as error:
@@ -9193,7 +9203,7 @@ class _Compiler:
                             reference=ProducerRow(variant=run.key.variant, step=run.key.step, row=run.key.row),
                         ),
                         labels=labels,
-                        producer_element=reference.element,
+                        producer_element=source_element,
                         coordinates=MappingProxyType(coordinates),
                         selection=reference,
                         named=MappingProxyType(named),
@@ -9202,7 +9212,7 @@ class _Compiler:
                 ))
                 continue
             for request, element in requests:
-                product = ProductRef(request_id=request, role=product_role, select=selector)
+                product = ProductRef(request_id=request, role=source_product, select=selector)
                 if conditions:
                     assert terms is not None
                     product = ConditionalProduct(
@@ -9224,7 +9234,7 @@ class _Compiler:
                             (element.numbers if role.operation_outputs else {}) if element is not None
                             else run.numbers if synthesis_dataset and isinstance(run, PlannedRun) else {}
                         ),
-                        producer_element=reference.element,
+                        producer_element=source_element,
                         producer_member=element.key.member if element is not None else None,
                         coordinates=MappingProxyType(coordinates),
                         selection=reference,

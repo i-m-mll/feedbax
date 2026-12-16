@@ -108,6 +108,7 @@ def _studio_job(name: str, project: str, source: str):
     return replace(run_job(name, source, project=project, request=f"train:{name}"), data=data)
 
 
+@pytest.mark.real_process("Studio's job reads must not wait on a busy Host while a real worker runs a job.")
 def test_job_reads_do_not_wait_on_a_busy_host(local_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -154,6 +155,7 @@ def _admit(client, token: str, *jobs) -> None:
     client.admit(token, [AdmissionItem(job.id, job) for job in jobs], record={})
 
 
+@pytest.mark.real_process("Studio's activity times must follow a job that a real worker runs.")
 def test_activity_times_follow_the_host_job_lifecycle(local_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -194,6 +196,7 @@ def test_activity_times_follow_the_host_job_lifecycle(local_host, tmp_path, monk
         assert (activity.submitted_at_ms, activity.ended_at_ms) == (started, ended)
 
 
+@pytest.mark.real_process("Studio must list jobs that real workers run beside an unreadable record of another project.")
 def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -223,6 +226,7 @@ def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp
         assert wait_until(lambda: {job["job_id"] for job in read("b")["jobs"]} == {"first", "second"})
 
 
+@pytest.mark.real_process("Studio's follower must recover from one error while a real worker runs a job.")
 def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -257,6 +261,7 @@ def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, m
         assert wait_until(recovered)
 
 
+@pytest.mark.real_process("Studio's reads must recover once a quiet Host whose real worker runs a job answers again.")
 def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -309,6 +314,7 @@ def test_shutdown_ends_the_follower_before_the_host_can_be_restarted(private_hos
     wait_until(lambda: not private_host.address.exists())
 
 
+@pytest.mark.real_process("Studio must read in order the events of jobs that real workers ran.")
 def test_a_runs_events_are_its_own_in_order_over_every_page(local_host, tmp_path, monkeypatch):
     """Caught: a run's read loses the events after its first page, repeats one, or includes another job's; or it
     reads a job that is not Studio's; or its cursor is not the backend's, so the page cannot follow from it."""

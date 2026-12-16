@@ -664,6 +664,17 @@ _COMPOSED: Recent[tuple, tuple[JsonValue, tuple[str, ...]]] = Recent(1024)
 """Composed payloads of based documents, and the chains they were composed from, by `_Documents.composition_key`."""
 
 
+def compose_placements(
+    read_document: Callable[[str], Document | None], payload: JsonValue, *, regions: StoredRegionResolver | None = None,
+) -> JsonValue | ProjectDiagnostic:
+    """An Analysis payload with each composite composed as a step reads it: its base read, its ``differences`` applied
+    and written as ``{"base": {"inline": ...}}``, so that one path reaches inside an inline or a named composite."""
+    try:
+        return _Documents(Project(), read_document=read_document, regions=regions).composed_elements(payload, "payload")
+    except _Problem as error:
+        return error.diagnostic
+
+
 def compose_document(
     read_document: Callable[[str], Document | None], name: str, *, regions: StoredRegionResolver | None = None,
     use: str = "document",
@@ -719,7 +730,7 @@ class _Documents:
         """Each Analysis document placed as an element, with its own composites composed, by name."""
 
     def display_name(self, name: str) -> str:
-        document = self.read_document(name)
+        document = self.find(name, packaged=True)
         return document.label if document is not None else "a missing document"
 
     def payload(self, name: str, document: Document, path: str, active: tuple[str, ...] = ()) -> JsonValue:
@@ -830,10 +841,11 @@ class _Documents:
             chain = " -> ".join(self.display_name(item) for item in (*active, name))
             raise _Problem(ResolutionCode.DOCUMENT_CYCLE, path, chain, step=self.step, document=name)
         if not reference.pointer and (known := self.analyses.get(name)) is not None:
-            self.used.add(name)
+            if "." not in name:
+                self.used.add(name)
             return known
-        content = self.select(reference, path, "Analysis")
-        document = self.read_document(name)
+        content = self.select(reference, path, "Analysis", packaged=True)
+        document = self.find(name, packaged=True)
         assert document is not None
         if document.schema_id != ANALYSIS_SCHEMA or not isinstance(content, dict):
             raise _Problem(
@@ -882,10 +894,17 @@ class _Documents:
                 self.shapes[name] = shape
         return self.shapes[name]
 
-    def select(self, reference: DocumentReference, path: str, use: str | None = None) -> Any:
+    def find(self, name: str, *, packaged: bool = False) -> Document | None:
+        """The project's document ``name``; with ``packaged``, a name with a package's prefix is the document that
+        package ships. A document is shipped whole and read-only, so it is not among the documents a step uses."""
+        if packaged and "." in name:
+            return self.regions.packaged_document(name) if self.regions is not None else None
+        return self.read_document(name)
+
+    def select(self, reference: DocumentReference, path: str, use: str | None = None, *, packaged: bool = False) -> Any:
         """The payload ``reference`` selects at ``path``; ``use`` names what the document is used as, where the path
-        does not."""
-        document = None if reference.unresolved else self.read_document(reference.document)
+        does not. ``packaged`` lets it name a document a package ships."""
+        document = None if reference.unresolved else self.find(reference.document, packaged=packaged)
         if document is None:
             raise _Problem(
                 ResolutionCode.MISSING_DOCUMENT,
@@ -895,7 +914,8 @@ class _Documents:
                 document=reference.document,
                 missing_subject=reference.document,
             )
-        self.used.add(reference.document)
+        if "." not in reference.document:
+            self.used.add(reference.document)
         payload = self.payload(reference.document, document, path)
         patches = self.row_patches.get(reference.document, ())
         if patches:

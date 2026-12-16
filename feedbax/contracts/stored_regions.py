@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
@@ -22,6 +22,10 @@ from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutSettings, RolloutTria
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocument
+
+
+if TYPE_CHECKING:
+    from feedbax.contracts.project import RootDocument
 
 
 class _TrialSlots(StrictModel):
@@ -95,6 +99,10 @@ class StoredRegionResolver(Protocol):
 
     def region(self, owner: BaseModel, field: str) -> StoredRegion | None: ...
 
+    def packaged_document(self, name: str) -> RootDocument | None:
+        """The document an installed package ships as ``name``, or None."""
+        ...
+
 
 def declared_stored_region(owner: BaseModel, field: str) -> StoredRegion | None:
     if isinstance(owner, StoredEvaluateInline) and field == "params" and (
@@ -107,6 +115,9 @@ def declared_stored_region(owner: BaseModel, field: str) -> StoredRegion | None:
 class _DeclaredRegions:
     def region(self, owner: BaseModel, field: str) -> StoredRegion | None:
         return declared_stored_region(owner, field)
+
+    def packaged_document(self, name: str) -> RootDocument | None:
+        return None
 
 
 DECLARED_REGIONS: StoredRegionResolver = _DeclaredRegions()

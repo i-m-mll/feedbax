@@ -107,6 +107,7 @@ def test_a_store_with_refs_refuses_a_missing_or_corrupt_id(tmp_path):
     assert store.read_ref("plan") == {}
 
 
+@pytest.mark.real_process("Competing processes must mint one Store identity, and only one of them must win the ref.")
 def test_competing_processes_mint_one_identity_and_only_one_ref_wins(tmp_path):
     code = """
 import json
@@ -144,6 +145,7 @@ print(json.dumps([identity, won]))
     assert store.read_ref("plan") == {"owner": winners[0]}
 
 
+@pytest.mark.real_process("A writer process killed mid-write must leave one complete value and release the lock.")
 @pytest.mark.parametrize("cut", ["before_rename", "after_rename"])
 def test_interrupted_ref_writer_leaves_one_complete_value_and_releases_lock(tmp_path, cut):
     store = ImmutableArtifactBlobProvider(tmp_path)

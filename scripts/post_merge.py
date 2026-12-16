@@ -20,6 +20,7 @@ import argparse
 import fcntl
 import json
 import os
+import pwd
 import select
 import shutil
 import signal
@@ -143,12 +144,19 @@ def trigger(job: Job, cwd: Path) -> bool:
     return True
 
 
+def job_environment() -> dict[str, str]:
+    """The environment a job starts with: this process's, without Git's variables, and naming the account the job
+    runs as, whatever login the merging process inherited."""
+    account = pwd.getpwuid(os.getuid()).pw_name
+    inherited = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return {**inherited, "LOGNAME": account, "USER": account, STARTED: "1"}
+
+
 def _start(job: Job, root: Path) -> None:
     with job.log.open("ab") as log:
         subprocess.Popen(
             job.command, cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env={**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")}, STARTED: "1"},
+            start_new_session=True, env=job_environment(),
         )
 
 
