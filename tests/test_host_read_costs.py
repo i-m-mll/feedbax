@@ -11,13 +11,14 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import sqlite3
 from threading import Semaphore
 
 import pytest
 
-from feedbax.feeds import Cursor, Journal
+from feedbax.feeds import Cursor, Journal, ReadAgain
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
@@ -27,13 +28,14 @@ from feedbax.host.store import Store
 from feedbax.host_evidence import KeptHostEvidence
 from feedbax.jobs import JobService, resumed_run, take_custody
 from feedbax.job_status import host_cursor
+from feedbax.keeping import underway
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 from feedbax.persistence.receipt_summaries import _studio
 from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
-from feedbax.web.services.job_activity import JobActivity
+from feedbax.web.services.job_activity import EarlierRows, JobActivity
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
@@ -747,3 +749,75 @@ def test_one_changed_job_costs_a_whole_project_reader_one_request_however_many_a
             assert cost.read == small[read].read, (name, read)
             assert cost.steps <= 1.5 * small[read].steps, (name, read, cost.steps, small[read].steps)
             assert cost.values <= 1.5 * small[read].values, (name, read, cost.values, small[read].values)
+
+
+def _first_read(directory: Path, monkeypatch, *, seen: int, unseen: int, live: int = 2) -> tuple[int, int, int]:
+    """How many files a backend's first answer of its jobs opens, how many rows it holds, and how many it says are
+    still to come, with ``seen`` ended jobs marked seen, ``unseen`` ended ones not, and ``live`` queued. The rest then
+    arrive as news, and the jobs are those a read of every row gives."""
+    opened = open_requests(directory, readers=0, ended=0, held=0)
+    ended = {f"{kind}-{n}": kind for kind, count in (("seen", seen), ("unseen", unseen)) for n in range(count)}
+    store = Store(opened.database)
+    with closing(store.db), store.db:
+        store.db.executemany(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+               VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
+            [
+                (name, PROJECT, f"train:{name}", json.dumps(_row_data(name, opened.store)), *(
+                    ("succeeded", 2, '{"outcome": "succeeded"}') if name in ended else ("queued", None, None)
+                )) for name in (*ended, *(f"live-{n}" for n in range(live)))
+            ],
+        )
+        store.db.executemany("INSERT INTO records(key, value) VALUES (?, '{\"seen\": true}')", [
+            (f"activity/seen/{name}",) for name, kind in ended.items() if kind == "seen"
+        ])
+    host = CountedHost(opened.database)
+    service = JobService(host, new_application_registry_bundle())  # type: ignore[arg-type]
+    journal = Journal("backend", 4096)
+    activity = JobActivity(service, journal)
+    files = [0]
+    real = os.open
+
+    def counted(*args, **kwargs):
+        files[0] += 1
+        return real(*args, **kwargs)
+
+    try:
+        with underway(), monkeypatch.context() as patched:
+            patched.setattr(os, "open", counted)
+            first = activity.snapshot()
+            answered = files[0], len(first.jobs), first.earlier
+            assert {job.job_id for job in first.jobs} == {
+                *(f"unseen-{n}" for n in range(unseen)), *(f"live-{n}" for n in range(live)),
+            }
+            # A submission that names a job still to come sends its row itself, which the later read leaves alone.
+            store = Store(opened.database)
+            with closing(store.db):
+                store.admit("again", [AdmissionItem("seen-0", disposition="reused").to_payload()], _studio_record(
+                    PROJECT, opened.store, {"seen-0": {"request_id": "train:another"}},
+                ))
+            wait_until(lambda: activity.snapshot().earlier == seen - 1)
+        wait_until(lambda: activity.snapshot().earlier == 0)
+        whole = service.activity_snapshot()
+        assert {job.job_id: job for job in activity.snapshot().jobs} == {
+            **{row.job_id: row for row in whole.rows if isinstance(row, StudioActivityJob)}, **dict(whole.earlier.read()),
+        }
+        read = journal.appends(Cursor(first.cursor.instance, first.cursor.position), 0)
+        assert not isinstance(read, ReadAgain)
+        sent = [value.sent(None) for append in read.appends for value in append.values.values() if isinstance(value, EarlierRows)]
+        assert sorted(job.job_id for rows in sent for job in rows.jobs) == sorted(f"seen-{n}" for n in range(1, seen))
+        assert sent[-1].earlier == 0
+        return answered
+    finally:
+        activity.close()
+
+
+def test_the_first_answer_of_the_jobs_reads_the_results_of_those_not_seen_and_of_no_earlier_one(tmp_path, monkeypatch):
+    """Caught: a window's job list waits for the Store's word on every job that ever succeeded (124 s on 16 Dec at
+    1,700 jobs); or a job left for later never arrives, stays counted, or takes the place of a later change to it."""
+    few, rows, earlier = _first_read(tmp_path / "few", monkeypatch, seen=10, unseen=2)
+    assert (rows, earlier) == (4, 10)
+    assert _first_read(tmp_path / "many", monkeypatch, seen=1000, unseen=2) == (few, 4, 1000)
+    more, *_ = _first_read(tmp_path / "unseen", monkeypatch, seen=10, unseen=12)
+    most, *_ = _first_read(tmp_path / "more", monkeypatch, seen=10, unseen=22)
+    assert most - more == more - few > 0

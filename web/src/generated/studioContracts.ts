@@ -4986,6 +4986,12 @@ export type StudioDrawValue = {
   "weights"?: Array<WeightPart> | null;
 };
 
+export type StudioEarlierJobs = {
+  "jobs": Array<StudioActivityJob>;
+  "unreadable": Array<StudioUnreadableJob>;
+  "earlier": number;
+};
+
 export type StudioErrorReport = {
   "ref": string;
   "kind": "network" | "http" | "request" | "response" | "render" | "error";
@@ -5316,6 +5322,7 @@ export type StudioJobSnapshot = {
   "jobs": Array<StudioActivityJob>;
   "unreadable": Array<StudioUnreadableJob>;
   "cursor": StudioCursor;
+  "earlier"?: number;
   "sessions": Array<StudioLocalSession | StudioRemoteSession>;
   "remote_version"?: number | null;
   "machine_catalog_version"?: number | null;
@@ -6706,6 +6713,7 @@ export type StudioSideRun = {
   "run_key": string;
   "status": JobStatus;
   "job_id"?: string | null;
+  "allowed_actions"?: Array<"checkpoint" | "force" | "resume">;
   "progress"?: JobProgress | null;
 };
 
@@ -17107,6 +17115,14 @@ export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
   }).strict()
 );
 
+export const StudioEarlierJobsSchema: z.ZodType<StudioEarlierJobs> = z.lazy(() =>
+  z.object({
+    "jobs": z.array(StudioActivityJobSchema),
+    "unreadable": z.array(StudioUnreadableJobSchema),
+    "earlier": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =>
   z.object({
     "ref": z.string().regex(new RegExp("^[0-9a-f]{8}$")),
@@ -17526,6 +17542,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
     "cursor": StudioCursorSchema,
+    "earlier": z.number().int().safe().min(0).optional(),
     "sessions": z.array(z.union([StudioLocalSessionSchema, StudioRemoteSessionSchema])),
     "remote_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "machine_catalog_version": z.union([z.number().int().safe().min(0), z.null()]).optional(),
@@ -19290,6 +19307,7 @@ export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
     "run_key": z.string(),
     "status": JobStatusSchema,
     "job_id": z.union([z.string(), z.null()]).optional(),
+    "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])).optional(),
     "progress": z.union([JobProgressSchema, z.null()]).optional(),
   }).strict()
 );
@@ -22128,6 +22146,7 @@ export interface ContractTypeMap {
   StudioDocumentChoice: StudioDocumentChoice;
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
   StudioDrawValue: StudioDrawValue;
+  StudioEarlierJobs: StudioEarlierJobs;
   StudioErrorReport: StudioErrorReport;
   StudioEvaluateStep: StudioEvaluateStep;
   StudioEvaluateValueSource: StudioEvaluateValueSource;
@@ -23432,6 +23451,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioDocumentChoice: StudioDocumentChoiceSchema,
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
   StudioDrawValue: StudioDrawValueSchema,
+  StudioEarlierJobs: StudioEarlierJobsSchema,
   StudioErrorReport: StudioErrorReportSchema,
   StudioEvaluateStep: StudioEvaluateStepSchema,
   StudioEvaluateValueSource: StudioEvaluateValueSourceSchema,

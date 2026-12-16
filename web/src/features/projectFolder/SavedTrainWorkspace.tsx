@@ -1146,13 +1146,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const confirmLong = (refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void) =>
     setLongConfirmation({ runs: longRuns(refusal), start: (runs) => start([...confirmed, ...runs]) });
   const sideRuns = useSideRuns({
-    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
+    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], earlier: jobs.data?.earlier ?? 0, applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
     confirmLong,
-    stop, resume: (job, sideRun) => actions.resume({ ...job, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
+    stop, resume: (jobId, sideRun) => actions.resume({ project_id: saved.project_id, job_id: jobId, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
       setWindowState((current) => showProjectWindowView(current, 'results'));

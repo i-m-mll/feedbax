@@ -1287,12 +1287,24 @@ class StudioJobSnapshot(StrictModel):
     unreadable: list[StudioUnreadableJob]
     cursor: StudioCursor
     """The backend's cursor, taken before the rows were read: they hold every change up to it."""
+    earlier: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
+    """How many ended, seen jobs are still to come: ``jobs`` holds the others, and these follow as ``earlier_jobs``
+    frames of the event stream."""
     sessions: list[StudioLocalSession | StudioRemoteSession]
     remote_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     venue_cursors: list[StudioVenueCursor] = Field(default_factory=list, exclude_if=lambda value: not value)
     spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
     runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioEarlierJobs(StrictModel):
+    """Ended, seen jobs read after the first answer, in the order a snapshot lists them, before every job it held."""
+
+    jobs: list[StudioActivityJob]
+    unreadable: list[StudioUnreadableJob]
+    earlier: int = Field(ge=0)
+    """How many are still to come."""
 
 
 class StudioSubmissionItem(StrictModel):

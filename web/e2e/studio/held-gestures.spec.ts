@@ -1,5 +1,5 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSideRunLaunch } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioProjectSnapshot, StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRuns } from '../../src/generated/studioContracts';
 import { isPlan } from './fixtures/heldRequest';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { palette, readSaved, runsTable, tab, windowInspector } from './fixtures/page';
@@ -277,4 +277,55 @@ test('Stop pressed before its step is checked stops the run once, when the check
 
   await expect.poll(status, { timeout: jobTimeout }).toBe('stopped');
   expect(stops).toEqual([expect.objectContaining({ job_ids: [job] })]);
+});
+
+// Catches: Open Run dropped or disabled on a side run whose attempt the window has yet to receive, and a Resume that
+// waits for it, though the attempt's id is known. The backend starts again, so that the attempt, stopped and dismissed,
+// is one of the earlier jobs; the page holds their frames back.
+test('Open Run on a side run whose attempt is still to come opens it once it comes, and Resume does not wait', { tag: '@jobs' }, async ({ page, request, studio }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '100000'));
+  const plan = await trainPlan(request, projectPath, snapshot.revision);
+  const launched = await request.post(`${projectPath}/side-runs`, { data: {
+    revision: snapshot.revision, run: plan.rows[0].key, patches: { 'training_config.batch_size': { value: 2 } }, note: 'earlier',
+    token: crypto.randomUUID(), until: 1,
+  } });
+  expect(launched.status(), await launched.text()).toBe(202);
+  const { job_id: job } = (await launched.json() as StudioSideRunLaunched).submission.items[0];
+  const listed = async () => (await (await request.get(`${projectPath}/side-runs`)).json() as StudioSideRuns).side_runs[0];
+  await expect.poll(async () => (await listed()).status, { timeout: jobTimeout }).toBe('stopped');
+  expect((await request.post(`/api/jobs/${job}/seen`)).status()).toBe(200);
+  await studio.stopBackend();
+  await studio.startBackend();
+
+  await page.addInitScript(() => {
+    const listen = EventSource.prototype.addEventListener;
+    const held: (() => void)[] = [];
+    let holding = true;
+    EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListener, ...rest: unknown[]) {
+      const heard = type !== 'earlier_jobs' ? listener : (event: Event) => {
+        if (holding) held.push(() => listener.call(this, event));
+        else listener.call(this, event);
+      };
+      (listen as (...args: unknown[]) => void).call(this, type, heard, ...rest);
+    } as typeof listen;
+    window.addEventListener('release-earlier-jobs', () => { holding = false; for (const tell of held.splice(0)) tell(); });
+  });
+  const resumed: string[] = [];
+  await page.route((url) => url.pathname.endsWith('/resume'), async (route) => {
+    resumed.push(new URL(route.request().url()).pathname);
+    await route.abort();
+  });
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await page.getByRole('list', { name: studioName('sideRuns'), exact: true }).getByRole('button').first().click();
+  const results = tab(page, 'results');
+  await expect(results).toHaveAttribute('aria-selected', 'false');
+  await palette(page, 'resume');
+  await expect.poll(() => resumed).toEqual([`${projectPath}/jobs/${job}/resume`]);
+
+  await palette(page, 'openRun');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(results).toHaveAttribute('aria-selected', 'false');
+  await page.evaluate(() => window.dispatchEvent(new Event('release-earlier-jobs')));
+  await expect(results).toHaveAttribute('aria-selected', 'true');
 });
