@@ -1,4 +1,4 @@
-.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile
+.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile window-reads
 
 BASE ?= $(shell git merge-base HEAD develop)
 
@@ -36,3 +36,6 @@ first-read-profile:
 
 edit-profile:
 	uv run --no-sync python -m scripts.edit_profile $(PROJECT) $(EDITS) $(ARGS)
+
+window-reads:
+	uv run --no-sync python -m scripts.window_reads $(PROJECT) $(ARGS)

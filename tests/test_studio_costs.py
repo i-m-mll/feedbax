@@ -2199,6 +2199,43 @@ def test_a_terminal_event_checks_again_and_admits_its_steps_and_their_readers_wh
         assert ("default", "report-0") in runnable, name
 
 
+def test_a_window_that_asks_for_no_automatic_run_starts_none_and_keeps_none_from_another(tmp_path, monkeypatch):
+    """Caught: `scripts/window_reads.py`, which must start no run, has its check or a later event admit automatic
+    runs; or its reads of a project another window shows keep that window's automatic runs from starting."""
+    from feedbax.jobs import AutomaticRuns
+    from tests.support.checked_runs import requested_train_runs
+
+    admitted: list[tuple] = []
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
+        jobs = client.app.state.project_plan.jobs
+        monkeypatch.setattr(jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
+            AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
+        ))
+        monkeypatch.setattr(jobs, "admit_automatic", lambda folders, settled, runs: admitted.append(runs.keys))
+
+        def read_only() -> None:
+            reply = client.get(
+                f"/api/projects/{project}/train-runs", params={"revision": revision, "automatic": False},
+            )
+            assert reply.status_code == 200, reply.text
+
+        def checked() -> bool:
+            kept = client.app.state.project_plan._shown[project]
+            return bool(kept.order) and set(kept.order) <= kept.checked.keys() and _drained(client)
+
+        read_only()
+        wait_until(checked)
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        request = next(run.request_id for run in plan.runs if run.key.step == "evaluate-0")
+        _host_event(client, project, request, "terminal")
+        wait_until(lambda: client.app.state.project_plan._shown[project].check.number > 1 and checked())
+        assert not any(admitted)
+        requested_train_runs(client, project, revision)
+        read_only()
+        wait_until(lambda: any(admitted))
+
+
 def test_a_save_that_changes_no_request_reads_no_status_and_an_event_reads_only_those_it_names(
     tmp_path, monkeypatch, inline_host,
 ):
