@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
@@ -80,6 +80,7 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
 from feedbax.host.client import HostClient
+from feedbax.host.protocol import StopMode
 from feedbax.contracts.refusal import (
     MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, Refused,
     StoreRefused,
@@ -675,12 +676,17 @@ def warm_workers(request: Request, background: BackgroundTasks) -> None:
 
 @router.post("/jobs/stop", status_code=202)
 def stop_jobs(body: StudioJobStopRequest, request: Request) -> list[StudioJobStopItem]:
-    remote = request.app.state.remote_runs
+    return stopped_jobs(request.app.state, body.job_ids, body.mode)
+
+
+def stopped_jobs(state: State, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
+    """Stop ``job_ids`` in ``mode``: on the machine that runs each of a machine's, else on this Mac."""
+    remote = state.remote_runs
     stopped = (
-        remote.stop(_jobs(request), body.job_ids, body.mode) if remote is not None
-        else _jobs(request).stop(body.job_ids, body.mode)
+        remote.stop(state.job_service, job_ids, mode) if remote is not None
+        else state.job_service.stop(job_ids, mode)
     )
-    _activity(request).advance()
+    state.job_activity.advance()
     return stopped
 
 

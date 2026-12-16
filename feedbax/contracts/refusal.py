@@ -875,6 +875,10 @@ class NoAttemptToResume(Refusal, code="no_attempt_to_resume", text="{run} has no
     run: ModelProductKey
 
 
+class NothingToStop(Refusal, code="nothing_to_stop", text="{run} has no live attempt to stop.", kind="conflict"):
+    run: ModelProductKey
+
+
 class NoFailedOpening(
     Refusal, code="no_failed_opening", text="{run} has no failed machine opening to dismiss.", kind="conflict",
 ):
