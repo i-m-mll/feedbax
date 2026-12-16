@@ -10,6 +10,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PlanView } from '@/features/pipeline/planView';
 import type { JsonValue, Project, ProjectValueEdit, Step, StudioAuthoringCatalog } from '@/generated/studioContracts';
 import { studioLabel } from '@/help/StudioName';
+import { patchedStep } from './projectWindowPlan';
 
 const inline = '/base/inline';
 
@@ -28,7 +29,7 @@ export function withMethodLabels(plan: PlanView, project: Project, catalog: Stud
   if (!plan.steps.some(({ kind }) => kind === 'synthesize')) return plan;
   return { ...plan, steps: plan.steps.map((step) => {
     const method = step.kind === 'synthesize' ? synthesisPayload(project.steps?.[step.id])?.method : undefined;
-    return method ? { ...step, detail: { name: 'method', value: labels.get(method) ?? method } } : step;
+    return method ? patchedStep(step, { detail: { name: 'method', value: labels.get(method) ?? method } }) : step;
   }) };
 }
 

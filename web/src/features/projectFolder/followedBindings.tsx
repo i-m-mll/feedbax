@@ -12,7 +12,8 @@ import {
 } from '@/generated/studioContracts';
 import { stepBindings, stepSelections } from './authoredInputs';
 import { documentPayload } from './documentPayload';
-import { savedRunId, savedRunKey } from './projectWindowPlan';
+import { savedRunKey } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 
 type Bindings = Readonly<Record<string, InputBinding | null | undefined>>;
 

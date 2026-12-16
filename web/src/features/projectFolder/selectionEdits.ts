@@ -5,7 +5,8 @@ import {
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { stepSelections } from './authoredInputs';
-import { savedRunId, storedClauses } from './projectWindowPlan';
+import { storedClauses } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { studioProblemDetail } from '@/components/activity/studioVocabulary';
 
 export type SelectionChange =

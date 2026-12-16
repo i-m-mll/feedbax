@@ -7,7 +7,7 @@ import type {
 } from '../../src/generated/studioContracts';
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
-import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
+import { savedRunId } from '../../src/features/projectFolder/planShares';
 import { studioBytes, studioName, studioProblemDetail, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';

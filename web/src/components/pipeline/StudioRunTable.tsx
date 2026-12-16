@@ -1,5 +1,5 @@
 import { appTip } from "@window-shell/browser/tooltip";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StudioCollectionProgress, StudioRunCompleted, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import { studioBytes, studioDateTime, studioDuration, studioName, studioRunPhase, studioRunReason, studioRunStatus, type StudioNameId } from "@/components/activity/studioVocabulary";
@@ -16,8 +16,9 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from "@/components/ui/Table";
 import { rulePickSurface } from "@/features/projectWindow/elementSelection";
-import { CommandContextMenu, type RunMenu } from "./CommandContextMenu";
+import { CommandContextMenu, MenuRegion, type RunMenu } from "./CommandContextMenu";
 import type { AxisMenu } from "./PipelineRunMarks";
+import { useLatest } from "@/hooks/useLatest";
 import { DocumentPicker } from "@/features/projectWindow/DocumentPicker";
 import { StudioName } from '@/help/StudioName';
 
@@ -96,6 +97,117 @@ function AxisHead({ step, sweep, axisMenu }: { step: string; sweep: PlanSweepVie
   return authored?.commands.length ? <CommandContextMenu commands={() => authored.commands} trigger={head} /> : head;
 }
 
+const cellFocus = "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-accent";
+
+/** Chrome's focus scrolls only a cell that is out of view, so a wide cell partly in view is scrolled to here. */
+function focusCell(row: HTMLTableRowElement, column: number) {
+  const target = column === 0 ? row.cells[0]?.querySelector('button') : row.cells[column];
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+interface RunRowProps {
+  run: PlanRunView;
+  index: number;
+  ordinal?: number;
+  /** Whether the run is selected or, while runs are picked for a rule, picked. */
+  lit: boolean;
+  related?: boolean;
+  pressed: boolean;
+  focused: boolean;
+  picking: boolean;
+  named: boolean;
+  showVariant: boolean;
+  /** The run's value of each shown sweep, as its cell writes it. */
+  values: readonly (string | undefined)[];
+  evaluates: boolean;
+  choose: (run: string, extend: boolean) => void;
+  chooseStep: (step: string) => void;
+  /** Hears the row's element as it is mounted, and none as it is unmounted. */
+  mounted: (run: string, row: HTMLTableRowElement | null) => void;
+  navigate: (event: KeyboardEvent<HTMLTableRowElement>, index: number) => void;
+  runMenu?: RunMenu;
+}
+
+/** One run's row, drawn again only when what it shows changes. */
+const RunRow = memo(function RunRow({
+  run, index, ordinal, lit, related, pressed, focused, picking, named, showVariant, values, evaluates,
+  choose, chooseStep, mounted, navigate, runMenu,
+}: RunRowProps) {
+  const { id } = run;
+  const ref = useCallback((row: HTMLTableRowElement | null) => mounted(id, row), [mounted, id]);
+  const reason = run.results.some(({ validity }) => validity.reasons?.length) ? undefined : run.reason;
+  const shownReason = studioRunReason({ ...run, reason });
+  const button = selectionButton((extend) => choose(id, extend));
+  const selectRow = { onClick: button.onClick, onKeyDown: picking ? undefined : button.onKeyDown };
+  return (
+    <CommandContextMenu onOpen={() => { if (!lit) choose(id, false); }}
+      commands={runMenu && ((anchor) => runMenu([run], anchor))} trigger={<TableRow
+        data-result-run={id}
+        ref={ref}
+        data-index={index}
+        data-run={id}
+        selected={lit}
+        related={related}
+        aria-rowindex={index + 2}
+        onKeyDown={(event) => { if (!event.defaultPrevented) navigate(event, index); }}
+        onMouseDown={picking ? (event) => event.preventDefault() : undefined}
+        onClick={(event) => {
+          const control = (event.target as Element).closest(rowControls);
+          if (!event.defaultPrevented && (!control || !event.currentTarget.contains(control))) selectRow.onClick(event);
+        }}
+        className={statusCounted(run.state) ? "studio-run-row" : `studio-run-row ${uncountedRun}`}
+      >
+        <TableRowHeader className={gutter}>
+          <Button
+            variant="bare" size="content"
+            pressed={pressed}
+            aria-current={focused || undefined}
+            onClick={selectRow.onClick}
+            onKeyDown={selectRow.onKeyDown}
+            className="w-full justify-end rounded-row tabular-nums text-shell-muted underline-offset-2 aria-[current=true]:underline"
+          >
+            <span data-run-ordinal>{ordinal}</span>{' '}
+            <span className="sr-only">{run.label}</span>
+          </Button>
+        </TableRowHeader>
+        {named && <TableCell tabIndex={-1} className={cellFocus}>{run.label}</TableCell>}
+        {showVariant && <TableCell tabIndex={-1} className={cellFocus}>{run.variant}</TableCell>}
+        {values.map((value, column) => (
+          <TableCell key={column} tabIndex={-1} className={`${cellFocus} tabular-nums`}>{value}</TableCell>
+        ))}
+        <TableCell tabIndex={-1} className={cellFocus} aria-description={shownReason}>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <StudioRunStatus status={run.state} seen={run.seen} {...appTip(studioRunReason({ ...run, reason }))} />
+            {run.state === "failed" && shownReason && <span data-run-reason className="min-w-0 truncate text-sm"
+              {...appTip(studioRunReason({ ...run, reason }))}>{shownReason.split("\n")[0]}</span>}
+            {run.blockedBy && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
+              onClick={() => chooseStep(run.blockedBy!.stepId)}>{run.blockedBy.label}</Button>}
+          </span>
+        </TableCell>
+        {evaluates ? recordColumns.map((column) => (
+          <TableCell key={column} tabIndex={-1} className={`${cellFocus} tabular-nums`} data-run-record={column}>
+            {column === "expected" ? run.keptBytes !== undefined && studioBytes(run.keptBytes)
+              : column === "size" && run.status === "collecting"
+                ? <StudioCollectionProgress progress={run.collectionProgress} />
+                : column === "duration" && run.status === "running"
+                  ? <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />
+                  : column === "duration" && run.status === "starting"
+                    ? <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>
+                    : run.record && recordCell(run.record, column)}
+          </TableCell>
+        )) : <TableCell tabIndex={-1} className={cellFocus}>
+          {run.status === "running" && <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />}
+          {run.status === "starting" && <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>}
+          {run.status === "stopped" && run.progress && <StudioRunProgress progress={run.progress} live={false} />}
+          {run.status === "succeeded" && run.progress && <StudioRunCompleted progress={run.progress} />}
+          {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}
+        </TableCell>}
+      </TableRow>} />
+  );
+}, ({ values, ...left }, { values: others, ...right }) => values.length === others.length && values.every((value, at) => value === others[at]) &&
+  (Object.keys({ ...left, ...right }) as (keyof typeof left)[]).every((name) => left[name] === right[name]));
+
 export function StudioRunTable({ step, state, onSelectionChange, rows, related, fillSlot, runMenu, axisMenu, picking, onShown }: TableProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const mountedRows = useRef(new Map<string, HTMLTableRowElement>());
@@ -121,13 +233,6 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
   useEffect(() => {
     if (focusedIndex >= 0) virtual.scrollToIndex(focusedIndex);
   }, [focusedIndex, virtual]);
-
-  /** Chrome's focus scrolls only a cell that is out of view, so a wide cell partly in view is scrolled to here. */
-  function focusCell(row: HTMLTableRowElement, column: number) {
-    const target = column === 0 ? row.cells[0]?.querySelector('button') : row.cells[column];
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }
 
   function navigate(event: KeyboardEvent<HTMLTableRowElement>, index: number) {
     const gridCell = (event.target as HTMLElement).closest('th,td') as HTMLTableCellElement | null;
@@ -155,19 +260,37 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
     virtual.scrollToIndex(destination);
     if (row) focusCell(row, cellIndex);
   }
+  const chooseRun = useLatest((run: string, extend: boolean) => picking ? picking.toggle([run])
+    : onSelectionChange(selectRun(state, { stepId: step.id, runId: run }, extend)))!;
+  const chooseStep = useLatest((id: string) => onSelectionChange(selectStep(state, id)))!;
+  const navigateFrom = useLatest(navigate)!;
+  const menuOf = useLatest(runMenu);
+  const rowMounted = useCallback((run: string, row: HTMLTableRowElement | null) => {
+    virtual.measureElement(row);
+    if (!row) {
+      mountedRows.current.delete(run);
+      return;
+    }
+    mountedRows.current.set(run, row);
+    if (pendingKeyboardFocus.current?.id === run) {
+      const { column } = pendingKeyboardFocus.current;
+      pendingKeyboardFocus.current = null;
+      focusCell(row, column);
+    }
+  }, [virtual]);
   const relatedIds = related.get(step.id);
   const items = virtual.getVirtualItems();
   const drawn = JSON.stringify(items.map(({ index }) => rows[index].id));
   useEffect(() => onShown?.(JSON.parse(drawn) as string[]), [drawn, onShown]);
   const evaluates = step.kind === "evaluate";
   const width = sweeps.length + (showVariant ? 1 : 0) + (named ? 1 : 0) + (evaluates ? recordColumns.length + 2 : 3);
-  const cellFocus = "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-accent";
   const first = items[0];
   const last = items[items.length - 1];
   const top = first?.start ?? 0;
   const bottom = last ? virtual.getTotalSize() - last.end : 0;
 
   return (
+    <MenuRegion value={{}}>
       <Table aria-label={studioName("runs")} aria-rowcount={rows.length + 1} {...picking && { [rulePickSurface]: "" }}
         columns={[
           { least: "2.5rem", greatest: "2.5rem" },
@@ -192,95 +315,17 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
         </thead>
         <tbody>
           {top > 0 && <tr aria-hidden="true"><td colSpan={width} style={{ height: top }} /></tr>}
-          {items.map((item) => {
-            const run = rows[item.index];
+          {items.map(({ index }) => {
+            const run = rows[index];
             const lit = picking ? picking.runs.has(run.id) : selected.has(run.id);
-            const reason = run.results.some(({ validity }) => validity.reasons?.length) ? undefined : run.reason;
-            const shownReason = studioRunReason({ ...run, reason });
-            const selectRow = picking ? { onClick: () => picking.toggle([run.id]), onKeyDown: undefined }
-              : selectionButton((extend) => onSelectionChange(selectRun(state, { stepId: step.id, runId: run.id }, extend)));
-            return (
-              <CommandContextMenu key={run.id} onOpen={() => { if (!lit) onSelectionChange(selectRun(state, { stepId: step.id, runId: run.id })); }}
-                commands={!picking && runMenu ? (anchor) => runMenu([run], anchor) : undefined} trigger={<TableRow
-                data-result-run={run.id}
-                ref={(node) => {
-                  virtual.measureElement(node);
-                  if (!node) {
-                    mountedRows.current.delete(run.id);
-                    return;
-                  }
-                  mountedRows.current.set(run.id, node);
-                  if (pendingKeyboardFocus.current?.id === run.id) {
-                    const { column } = pendingKeyboardFocus.current;
-                    pendingKeyboardFocus.current = null;
-                    focusCell(node, column);
-                  }
-                }}
-                data-index={item.index}
-                data-run={run.id}
-                selected={lit}
-                related={relatedIds?.has(run.id)}
-                aria-rowindex={item.index + 2}
-                onKeyDown={(event) => { if (!event.defaultPrevented) navigate(event, item.index); }}
-                onMouseDown={picking ? (event) => event.preventDefault() : undefined}
-                onClick={(event) => {
-                  const control = (event.target as Element).closest(rowControls);
-                  if (!event.defaultPrevented && (!control || !event.currentTarget.contains(control))) selectRow.onClick(event);
-                }}
-                className={statusCounted(run.state) ? "studio-run-row" : `studio-run-row ${uncountedRun}`}
-              >
-                <TableRowHeader className={gutter}>
-                  <Button
-                    variant="bare" size="content"
-                    pressed={state.selection?.kind === "rows" && lit}
-                    aria-current={focus === run.id ? true : undefined}
-                    onClick={selectRow.onClick}
-                    onKeyDown={selectRow.onKeyDown}
-                    className="w-full justify-end rounded-row tabular-nums text-shell-muted underline-offset-2 aria-[current=true]:underline"
-                  >
-                    <span data-run-ordinal>{ordinals.get(run.id)}</span>{' '}
-                    <span className="sr-only">{run.label}</span>
-                  </Button>
-                </TableRowHeader>
-                {named && <TableCell tabIndex={-1} className={cellFocus}>{run.label}</TableCell>}
-                {showVariant && <TableCell tabIndex={-1} className={cellFocus}>{run.variant}</TableCell>}
-                {sweeps.map((sweep) => (
-                  <TableCell key={sweep.id} tabIndex={-1} className={`${cellFocus} tabular-nums`}>
-                    {labels.get(sweep.id)?.get(run.values[sweep.id])}
-                  </TableCell>
-                ))}
-                <TableCell tabIndex={-1} className={cellFocus} aria-description={shownReason}>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <StudioRunStatus status={run.state} seen={run.seen} {...appTip(studioRunReason({ ...run, reason }))} />
-                    {run.state === "failed" && shownReason && <span data-run-reason className="min-w-0 truncate text-sm"
-                      {...appTip(studioRunReason({ ...run, reason }))}>{shownReason.split("\n")[0]}</span>}
-                    {run.blockedBy && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
-                      onClick={() => onSelectionChange(selectStep(state, run.blockedBy!.stepId))}>{run.blockedBy.label}</Button>}
-                  </span>
-                </TableCell>
-                {evaluates ? recordColumns.map((column) => (
-                  <TableCell key={column} tabIndex={-1} className={`${cellFocus} tabular-nums`} data-run-record={column}>
-                    {column === "expected" ? run.keptBytes !== undefined && studioBytes(run.keptBytes)
-                      : column === "size" && run.status === "collecting"
-                        ? <StudioCollectionProgress progress={run.collectionProgress} />
-                        : column === "duration" && run.status === "running"
-                          ? <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />
-                          : column === "duration" && run.status === "starting"
-                            ? <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>
-                            : run.record && recordCell(run.record, column)}
-                  </TableCell>
-                )) : <TableCell tabIndex={-1} className={cellFocus}>
-                  {run.status === "running" && <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />}
-                  {run.status === "starting" && <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>}
-                  {run.status === "stopped" && run.progress && <StudioRunProgress progress={run.progress} live={false} />}
-                  {run.status === "succeeded" && run.progress && <StudioRunCompleted progress={run.progress} />}
-                  {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}
-                </TableCell>}
-              </TableRow>} />
-            );
+            return <RunRow key={run.id} run={run} index={index} ordinal={ordinals.get(run.id)} lit={lit} related={relatedIds?.has(run.id)}
+              pressed={state.selection?.kind === "rows" && lit} focused={focus === run.id} picking={!!picking}
+              named={named} showVariant={showVariant} values={sweeps.map((sweep) => labels.get(sweep.id)?.get(run.values[sweep.id]))} evaluates={evaluates}
+              choose={chooseRun} chooseStep={chooseStep} mounted={rowMounted} navigate={navigateFrom} runMenu={picking ? undefined : menuOf} />;
           })}
           {bottom > 0 && <tr aria-hidden="true"><td colSpan={width} style={{ height: bottom }} /></tr>}
         </tbody>
       </Table>
+    </MenuRegion>
   );
 }

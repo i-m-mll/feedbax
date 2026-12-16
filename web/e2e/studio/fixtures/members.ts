@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { savedRunId } from '../../../src/features/projectFolder/projectWindowPlan';
+import { savedRunId } from '../../../src/features/projectFolder/planShares';
 
 // Studio members found by key, not by the names the Service gives them, so a spec whose claim is not about naming does
 // not depend on the naming rule. A spec that needs a member's visible text gives the member an authored label in its

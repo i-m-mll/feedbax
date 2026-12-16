@@ -18,9 +18,12 @@ test("a shown Train run's result lists what differs in the install that made it"
     for (const { step } of (sent.postDataJSON() as StudioRunDetailsRead).keys) asked.add(step);
   });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
+  // The window opens on the project's first step, the Evaluate, whose run it shows and reads until the Train's is chosen.
+  await expect.poll(() => [...asked]).toEqual(['evaluate-0']);
+  asked.clear();
   await mapCard(page, 'train-0').locator('[data-result-run]').click();
   const reasons = page.getByRole('list', { name: studioName('reason'), exact: true });
   await expect(reasons).toContainText(`${distribution} 0.0.1 →`);
   await expect(page.getByRole('img', { name: studioRunStatus('stale'), exact: true })).toHaveCount(0);
-  expect(asked.has('evaluate-0')).toBe(false);
+  expect([...asked]).toEqual(['train-0']);
 });

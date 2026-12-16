@@ -10,7 +10,9 @@ import {
 } from '@/generated/studioContracts';
 import { modelSourceSubset } from './createCheckpointTrain';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
-import { savedRunId } from './projectWindowPlan';
+import { planRows, savedRunId } from './planShares';
+import { stepAddressId } from './planSteps';
+import { savedRunKey } from './projectWindowPlan';
 import { documentSubjects, stepSelections } from './authoredInputs';
 import { inputAxisEdits } from './selectionEdits';
 
@@ -254,13 +256,15 @@ export function exactCheckpoint(step: Step | undefined): number | undefined {
 }
 
 /**
- * Whether every one of `members` has trials its Task states, or every one samples them, as the Service plans their
- * rows; none while one is unresolved or they differ.
+ * Whether every one of `members`, runs of one step, has trials its Task states, or every one samples them, as the
+ * Service plans their rows; none while one is unresolved or they differ.
  */
 export function managedTrialKind(projection: ShownPlan | undefined, members: readonly PlanRunView[]): TrialDomain['kind'] | undefined {
-  const counts = new Map(projection?.window_map?.rows.map(({ key, evaluation_conditions }) => [savedRunId(key), evaluation_conditions]));
+  if (!projection || !members.length) return undefined;
+  const { variant, step } = savedRunKey(members[0].id);
+  const rows = planRows(projection, stepAddressId(variant, step));
   const kinds = new Set(members.map(({ id }) => {
-    const count = counts.get(id);
+    const count = rows?.get(id)?.evaluation_conditions;
     return count == null ? undefined : count ? 'fixed' as const : 'sampler' as const;
   }));
   return kinds.size === 1 ? [...kinds][0] : undefined;

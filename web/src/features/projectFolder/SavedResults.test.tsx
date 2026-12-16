@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { regionPendingMs } from '@/components/activity/StudioRegion';
 import type { EvaluationResult, EvaluationRow } from './shownPlan';
-import { savedRunId } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { focusedResult, SavedResults } from './SavedResults';
 import { studioName } from '@/components/activity/studioVocabulary';
 

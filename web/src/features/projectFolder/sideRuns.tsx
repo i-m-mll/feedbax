@@ -20,7 +20,8 @@ import {
 import { StudioName } from '@/help/StudioName';
 import type { focusedResult } from './SavedResults';
 import type { ProjectEditController } from './projectEditController';
-import { savedRunId, savedRunKey } from './projectWindowPlan';
+import { savedRunKey } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import type { Refusal } from './refusals';
 import { jsonPointerPath, StudioTrainAuthoringForm, type CollectedValue } from './StudioTrainAuthoringForm';
 

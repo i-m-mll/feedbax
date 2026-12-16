@@ -20,7 +20,7 @@ import {
   chosenDocument, documentChoice, documentGroup, documentKind, stepChoice, stepChoiceId, stepGroup, type DocumentKind,
 } from './referenceChoices';
 import type { ShownDocuments } from './memberLabels';
-import { savedRunId } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { documentSubjects, stepSelections } from './authoredInputs';
 import { changedSelections, type SelectionProblems } from './selectionEdits';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';

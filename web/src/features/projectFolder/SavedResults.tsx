@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
 import type { ModelOrigin, StudioPlannedOutput, StudioSavedTrainRow as SavedRow } from '@/generated/studioContracts';
 import { ResultOutputs } from './EvaluateOutputs';
-import { savedRunId } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
 import { ChangeRow } from '@/features/projectWindow/StudioProblems';
 import { StudioName } from '@/help/StudioName';
