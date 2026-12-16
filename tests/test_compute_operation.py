@@ -209,11 +209,13 @@ def test_a_compute_runs_on_the_host_over_a_stored_rollout(inline_host, tmp_path)
     np.testing.assert_allclose(speed, np.sqrt(velocity[..., 0] ** 2 + velocity[..., 1] ** 2) * 2, rtol=1e-12)
 
 
-def test_an_input_in_degrees_gives_numbers_in_the_unit_its_result_states(tmp_path):
+@pytest.mark.parametrize("spelling", ["°", "deg"])
+def test_an_input_in_degrees_gives_numbers_in_the_unit_its_result_states(tmp_path, spelling):
     """Caught: a value stored in degrees or centimetres is computed with as if it were in radians or metres, so a
-    result's numbers are not in the unit its field states."""
+    result's numbers are not in the unit its field states; or a field stored in a spelling a formula accepts for
+    degrees is refused."""
     degrees = np.array([0.0, 90.0, 180.0, 270.0, 45.0])
-    angles = Dataset.from_arrays({"heading": _field(degrees, ("trial",), units="°")}, schema_id="tests.angles")
+    angles = Dataset.from_arrays({"heading": _field(degrees, ("trial",), units=spelling)}, schema_id="tests.angles")
     operation = application_registries().operations.resolve("feedbax.compute")
     params = operation.value.parameter_model.model_validate({"values": {
         "turned": "heading + 90°", "east": "cos(heading)", "reach": "size * 1",

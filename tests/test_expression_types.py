@@ -115,6 +115,8 @@ def test_a_spelled_unit_reads_as_its_dimensions_and_scale():
     assert unit_of("cm/s").scale == pytest.approx(0.01)
     assert unit_of("N*m") == UNITS["N*m"]
     assert unit_of("furlong") is None
+    assert unit_of("deg") == unit_of("°")
+    assert unit_of("deg/s").scale == pytest.approx(unit_of("°").scale)
 
 
 _FORMULAS = (
