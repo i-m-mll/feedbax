@@ -11,7 +11,8 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
 from feedbax.analysis.selector_settings import (
-    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
+    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, selected_coordinates,
+    stated_step_failures,
 )
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset_readers import OperationReads
@@ -381,6 +382,34 @@ class RegisteredOperation:
     def _resolved(
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        """Output ``name``'s port. Where every input states the size of each of its dimensions and lists the values
+        of each coordinate a setting names, as the port an operation reads at run does, an output with
+        a resolver states the size of each of its own: from an input, from a setting, or from those values. One that
+        does not is a defect of its resolver."""
+        resolved = self._drawn(name, inputs, params)
+        if (
+            not isinstance(resolved, tuple) and name in self.resolvers and self._sized(inputs, params)
+            and (unsized := sorted(resolved.dimensions - resolved.element_sizes.keys()))
+        ):
+            raise TypeError(f"The resolver of {self.definition.key}'s {name} states no size for {unsized}.")
+        return resolved
+
+    def _sized(self, inputs: Mapping[str, DatasetPort], params: BaseModel) -> bool:
+        """Whether ``inputs`` give a resolver every size it could need."""
+        data = params.model_dump(mode="json", by_alias=True)
+        return all(
+            port.dimensions <= port.element_sizes.keys() and all(
+                field.inline_values is not None
+                for coordinate in selected_coordinates(self.port(role, params), data, self.setting_paths)
+                if (field := port.coordinates.get(coordinate)) is not None
+            )
+            for role, port in inputs.items()
+            if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
+        )
+
+    def _drawn(
+        self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         resolved = self._fitted(name, inputs, params)
         gathered = {
             role: tuple(self.gathered(role, params, port.coordinates).values()) for role, port in inputs.items()
@@ -446,7 +475,7 @@ class RegisteredOperation:
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,
-            ),
+            ) | resolved.element_sizes,
         })
         source = inputs.get(output.carries) if output.carries is not None else None
         return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted

@@ -109,9 +109,9 @@ def _variance_port(
         )},
         coordinates=coordinates | _twins(coordinates, {over: pair}) | named,
         singleton_dimensions=tuple(dim for dim in source.singleton_dimensions if dim in rest),
-        element_sizes={dim: size for dim, size in source.element_sizes.items() if dim in rest} | (
+        element_sizes={dim: size for dim, size in source.element_sizes.items() if dim in (over, *rest)} | (
             {pair: size} if (size := source.element_sizes.get(over)) is not None else {}
-        ),
+        ) | ({VARIABLE_DIM: len(names)} if several else {}),
     )
 
 

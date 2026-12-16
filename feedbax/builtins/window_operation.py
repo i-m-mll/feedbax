@@ -112,6 +112,7 @@ def window_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Dat
         "singleton_dimensions": tuple(
             dim for dim in (*port.singleton_dimensions, *((name,) if parameters.samples == 1 else ())) if dim != time
         ),
+        "element_sizes": {dim: size for dim, size in port.element_sizes.items() if dim != time} | {name: parameters.samples},
     })
 
 

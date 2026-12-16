@@ -85,6 +85,9 @@ def arrange_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Da
             name: _renamed(field, parameters) for name, field in port.coordinates.items() if name not in parameters.by
         } | labels,
         "singleton_dimensions": tuple(dim for dim in port.singleton_dimensions if dim != dimension),
+        "element_sizes": {dim: size for dim, size in port.element_sizes.items() if dim != dimension} | {
+            name: len(field.inline_values) for name, field in labels.items() if field.inline_values is not None
+        },
     })
 
 

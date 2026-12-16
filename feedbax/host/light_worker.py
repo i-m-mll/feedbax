@@ -915,9 +915,11 @@ def _blocks(
     returns a `DatasetCall` claims through its call. A refused job's failure, by request, states the size of each
     output that alone exceeds what runs may use: cutting bounds the memory a job works in, not its outputs.
 
-    Every output has a port (`_ports`). Its size is the port's, where the port states every size it has, and is
-    otherwise predicted to be no larger than the inputs it is made from, times the draws per member of each counted
-    dimension its operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
+    Every output has a port (`_ports`), resolved forward from the job's edge, and its size is the port's. A resolver
+    states every size its inputs let it (`RegisteredOperation._resolved`), so only an operation with a declared output
+    and no resolver, whose output has a dimension its inputs lack, leaves one out. Its output is then estimated, not
+    bounded: as large as the inputs it is made from, times the draws per member of each counted dimension its
+    operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
     peak is the largest sum, over the order, of the values alive at a step: those made earlier and read later, the
     step's edge inputs and its outputs. Run in blocks, every output the job hands out is also held whole until the
     last block."""
@@ -952,6 +954,7 @@ def _blocks(
         edges.setdefault(request, []).append(size)
     last = {value: index for index, step in enumerate(running) for value in made[step.request.id].values()}
     predicted: dict[_Value, tuple[int, int]] = {}
+    estimated: set[RequestId] = set()
     for step in running:
         request = step.request.id
         if not isinstance(step.request.spec, AnalysisRequestSpec):
@@ -962,12 +965,14 @@ def _blocks(
             for role, port in inputs.get(request, {}).items() for each in counted(port.coordinates).values()
             if not _operation(step).value.maps_along(role, read[request][0], each.counted)
         )
-        bound = (
+        estimate = (
             math.ceil(growth * sum(fixed for fixed, _ in sources)), math.ceil(growth * sum(per for _, per in sources)),
         )
         for name in step.produces:
             stated = _port_size(outputs[request, name], dimension)
-            predicted[request, name] = stated if stated is not None else bound
+            if stated is None:
+                estimated.add(request)
+            predicted[request, name] = stated if stated is not None else estimate
 
     produces = {step.request.id: step.produces for step in running}
     whole = {
@@ -994,7 +999,7 @@ def _blocks(
     granted = admission.hold(need, peak(1) if dimension is not None else need)
     if isinstance(granted, memory.Refused):
         return {
-            step.request.id: _too_large(size, granted.budget) if (size := sum(
+            step.request.id: _too_large(size, granted.budget, step.request.id in estimated) if (size := sum(
                 each for (request, _), each in whole.items() if request == step.request.id
             )) > granted.budget else granted.error()
             for step in running if _answers(step)
@@ -1007,10 +1012,11 @@ def _blocks(
     return _Cut(dimension, tuple(range(start, min(start + size, members)) for start in range(0, members, size)))
 
 
-def _too_large(size: int, budget: int) -> dict[str, Any]:
-    """The failure of an operation whose outputs alone need more memory than runs may use."""
+def _too_large(size: int, budget: int, estimated: bool) -> dict[str, Any]:
+    """The failure of an operation whose outputs alone need more memory than runs may use, or are estimated to."""
+    needs = "is estimated to need" if estimated else "needs"
     return {"code": memory.REFUSED_CODE, "message": (
-        f"Its output needs {memory.size_text(size)} of memory; Memory for runs is {memory.size_text(budget)}. "
+        f"Its output {needs} {memory.size_text(size)} of memory; Memory for runs is {memory.size_text(budget)}. "
         "Place an Interval after it in the same job."
     )}
 

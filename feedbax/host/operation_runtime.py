@@ -6,6 +6,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.operation import ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
@@ -81,19 +83,29 @@ REPLICATE = "replicate"
 
 def input_port(operation: RegisteredOperation, role: str, parameters: BaseModel, dataset: Dataset) -> DatasetPort:
     """The port of ``dataset`` as the input ``role`` of ``operation`` reads it under ``parameters``: each field the
-    operation reads states its type."""
+    operation reads states its type, and each coordinate a setting names lists its values, from which
+    a resolver states the sizes its output takes from them."""
     port = operation.port(role, parameters)
     selected = candidate_variables(port, parameters, dataset.descriptor.variables, [
         setting for setting in port.selected_variables
         if port.schema_ids == "any" or setting in operation.variable_refusals
     ])
     choices = parameters.model_dump(mode="json", by_alias=True) if operation.setting_paths else {}
-    coordinates = selected_coordinates(port, choices, operation.setting_paths) if choices else ()
+    named = tuple(selected_coordinates(port, choices, operation.setting_paths)) if choices else ()
+    coordinates = named
     if any(output.fields == "resolved" and output.carries == role for output in operation.definition.outputs.values()):
         coordinates = tuple(dataset.descriptor.coords)
     reader = operation.reader(role, parameters)
     read = (*dataset.descriptor.variables, *dataset.descriptor.coords) if reader is None else tuple(reader.settings_read)
-    return dataset_port(dataset, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
+    opened = dataset_port(dataset, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
+    listed = {
+        name: field.model_copy(update={"inline_values": tuple(values.ravel().tolist())})
+        for name in named if (field := opened.coordinates.get(name)) is not None
+        and field.inline_values is None
+        and (values := np.asarray(dataset.data(name))).dtype.kind in "biuf"
+        and (values.dtype.kind != "f" or np.isfinite(values).all())
+    }
+    return opened.model_copy(update={"coordinates": opened.coordinates | listed}) if listed else opened
 
 
 def run_operation(
@@ -251,7 +263,6 @@ def run_operation(
         output = definition.outputs[output_role]
         if output.member_dimension is not None:
             assert sampled is not None and pair is not None
-            import numpy as np
 
             dimension = output.member_dimension
             task = pair.execution.task
@@ -282,8 +293,8 @@ def run_operation(
                     if provided[name].model_dump(exclude=properties) != field.model_dump(exclude=properties):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved port")
                     if output.fields == "input" and field.inline_values is not None and (
-                        provided[name].inline_values != field.inline_values
-                    ):
+                        provided[name].inline_values or tuple(np.asarray(result.data(name)).ravel().tolist())
+                    ) != field.inline_values:
                         raise ValueError(f"Operation output field {name!r} does not match its resolved values")
         return result
 
