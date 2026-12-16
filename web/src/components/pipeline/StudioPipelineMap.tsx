@@ -84,7 +84,8 @@ import {
   type MapPlacementInput,
   type MapWireStyle,
 } from './pipelineMapPlacement';
-import { directRoute, roundedPath, route, spread, type Box, type Point, type RoutedWire } from '@/components/canvas/cardGeometry';
+import { roundedPath, type Box, type Point } from '@/components/canvas/cardGeometry';
+import { useWireRouter, type Wire, type WireRouter } from '@/components/canvas/wireRouter';
 import { useAppearance } from '@/appearance/appearance';
 import { placePipelineMap } from '../canvas/layoutWorker';
 import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, stepName, type GroupPath, type MapGroup, type MapSceneEdge } from './mapGroups';
@@ -596,30 +597,29 @@ const ownWiring = { clearance: 12, bend: 40 };
 const ownWireGap = 6;
 
 /**
- * The edges of `steps` that the placement draws within a wire between groups, each routed by itself from card to card
- * over the placed cards, and spread where they share a channel.
+ * The edges of `steps` that the placement draws within a wire between groups, each routed by `router` from card to card
+ * over the placed cards.
  */
 function routeOwnWires(
-  edges: readonly MapSceneEdge[], steps: ReadonlySet<string>, placement: MapPlacement, frames: ReadonlyMap<string, MapCardFrame>,
+  router: WireRouter, edges: readonly MapSceneEdge[], steps: ReadonlySet<string>, placement: MapPlacement,
+  frames: ReadonlyMap<string, MapCardFrame>,
 ): ReadonlyMap<string, readonly Point[]> {
   const own = edges.filter(({ id, from, to }) => (steps.has(from) || steps.has(to)) && !placement.wires.has(id));
   if (!own.length) return new Map();
-  const cards: Box[] = [...placement.cards].flatMap(([id, { x, y }]) => {
+  const cards = new Map<string, Box>([...placement.cards].flatMap(([id, { x, y }]) => {
     const frame = frames.get(id);
-    return frame ? [{ x, y, width: frame.width, height: frame.height }] : [];
-  });
+    return frame ? [[id, { x, y, width: frame.width, height: frame.height }] as const] : [];
+  }));
   const at = (card: string, anchor: string) => {
     const place = placement.cards.get(card), offset = frames.get(card)?.anchors.get(anchor);
     return place && offset && { x: place.x + offset.x, y: place.y + offset.y };
   };
-  const routed = new Map<string, RoutedWire>();
+  const wires = new Map<string, Wire>();
   for (const edge of own) {
     const from = at(edge.from, mapAnchor(edge.from, 'out')), to = at(edge.to, readerAnchor(edge, frames.get(edge.to)));
-    if (!from || !to) continue;
-    const ends = { from, to, leaves: 1, enters: 1 } as const;
-    routed.set(edge.id, { net: edge.from, points: route(cards, ends, ownWiring) ?? directRoute(ends, ownWiring) });
+    if (from && to) wires.set(edge.id, { net: edge.from, source: edge.from, target: edge.to, ends: { from, to, leaves: 1, enters: 1 } });
   }
-  return spread(routed, cards, ownWireGap);
+  return router.route(cards, wires, false);
 }
 
 /** The point halfway along an orthogonal polyline. */
@@ -654,7 +654,9 @@ function MapWires({
   wire?: { source: string; from: MapPoint; to: MapPoint };
 }) {
   const byId = useMemo(() => new Map(edges.map((edge) => [edge.id, edge])), [edges]);
-  const own = useMemo(() => routeOwnWires(edges, ownSteps, placement, frames), [edges, ownSteps, placement, frames]);
+  const router = useWireRouter(ownWiring, ownWireGap);
+  const own = useMemo(() => router ? routeOwnWires(router, edges, ownSteps, placement, frames) : new Map<string, readonly Point[]>(),
+    [router, edges, ownSteps, placement, frames]);
   const drawn = [
     ...[...placement.wires.values()].map(({ id, points }) => ({ id, points })),
     ...[...own].map(([id, points]) => ({ id, points })),

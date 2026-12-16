@@ -48,6 +48,7 @@
     "axe-core": "4.14.0",
     "esbuild": "0.21.5",
     "jsdom": "^29.1.1",
+    "libavoid-js": "0.5.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
     "typescript": "^5.7.2",

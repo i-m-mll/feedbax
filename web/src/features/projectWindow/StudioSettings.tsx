@@ -15,7 +15,7 @@ import { rawField } from '@/components/values/adapters/raw';
 import { defaultLongRunThreshold, defaultPlanAfterUpdate, type JsonValue } from '@/generated/studioContracts';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import {
-  appearanceChoices, setAppearance, useAppearance, type AppearanceChoice, type AppearanceValue,
+  appearanceChoiceNames, appearanceChoices, setAppearance, useAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
 import { durationSetting, readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
 import { setHelpShown, useHelpShown } from '@/help/studioHelp';
@@ -33,6 +33,7 @@ const appearanceRows = {
     values: { flow: 'cardFlowName', 'flow-ui': 'cardFlowUiName', turbo: 'cardTurboName', quiet: 'cardQuietName', ring: 'cardRingName' },
   },
   wires: { name: 'wiresBetweenGroups', control: 'segments', values: { group: 'byGroup', each: 'eachWire' } },
+  router: { name: 'wireRouter', control: 'segments', values: { studio: 'studioRouter', libavoid: 'libavoidRouter' } },
 } as const satisfies {
   [Choice in AppearanceChoice]: {
     name: StudioNameId;
@@ -186,7 +187,7 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
       id: 'appearance', title: studioName('appearance'), help: 'appearance', rows: (
         <div className="studio-settings-appearance">
           <div className="shell-settings__rows">
-            {(Object.keys(appearanceRows) as AppearanceChoice[]).map((choice) => <AppearanceRow key={choice} choice={choice} />)}
+            {appearanceChoiceNames.map((choice) => <AppearanceRow key={choice} choice={choice} />)}
             <HelpRow />
           </div>
           <Specimen />
