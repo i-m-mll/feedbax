@@ -2,7 +2,8 @@
 
 A project is used while a window follows it, a command reads it or a job of it runs. The read after an update is no
 use of its project. Each use is recorded as the Service learns of it, so the record outlives a Service that does not
-end by itself; an entry goes once it is older than the home's Plan After Update."""
+end by itself; an entry goes once it is older than the home's Plan After Update. Each entry also says under which
+source its project was last read again, recorded when that read has ended, so that one cut short is made again."""
 
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ class UsedProject(StrictModel):
     inode: int
     used: float
     """When it was last used, in seconds since the epoch."""
+    read: str | None = None
+    """The SHA-256 of the Feedbax source under which it was last read again after an update; None before one has been."""
 
     @property
     def location(self) -> ProjectFolderLocation:
@@ -33,8 +36,6 @@ class UsedProject(StrictModel):
 
 
 class _Record(StrictModel):
-    source: str | None = None
-    """The SHA-256 of the Feedbax source of the last Service to start."""
     projects: tuple[UsedProject, ...] = ()
     """The latest used first."""
 
@@ -56,26 +57,39 @@ class LastUses:
         except (OSError, ValueError) as error:
             _LOG.warning("Could not read when projects were last used: %s", error)
 
-    def started(self, source: str) -> tuple[UsedProject, ...]:
-        """Record that the Service that runs ``source`` started, and give the projects to read again, the latest used
-        first: none unless the last Service ran other source."""
+    def unread(self, source: str) -> tuple[UsedProject, ...]:
+        """The projects used within the period that have not been read again under ``source``, the latest used
+        first."""
         with self._lock:
-            updated = self._record.source not in (None, source)
-            self._change(source, ())
-            return self._record.projects if updated else ()
+            since = self._since()
+            return tuple(project for project in self._record.projects if project.used > since and project.read != source)
 
     def used(self, projects: Iterable[UsedProject]) -> None:
         with self._lock:
-            self._change(self._record.source, projects)
+            read = {(project.path, project.inode): project.read for project in self._record.projects}
+            self._change(
+                project.model_copy(update={"read": read.get((project.path, project.inode))}) for project in projects
+            )
 
-    def _change(self, source: str | None, projects: Iterable[UsedProject]) -> None:
+    def read(self, project: UsedProject, source: str) -> None:
+        """Record that ``project`` has been read again under ``source``. It is no use of the project."""
+        with self._lock:
+            self._change(
+                each.model_copy(update={"read": source})
+                for each in self._record.projects if (each.path, each.inode) == (project.path, project.inode)
+            )
+
+    def _since(self) -> float:
+        return time.time() - self._period().total_seconds()
+
+    def _change(self, projects: Iterable[UsedProject]) -> None:
         try:
-            since = time.time() - self._period().total_seconds()
+            since = self._since()
             latest: dict[Path, UsedProject] = {}
             for project in sorted((*projects, *self._record.projects), key=lambda each: each.used, reverse=True):
                 if project.used > since:
                     latest.setdefault(project.path, project)
-            record = _Record(source=source, projects=tuple(latest.values()))
+            record = _Record(projects=tuple(latest.values()))
             if record != self._record:
                 self._record = record
                 write_private_json(self._path, record.model_dump(mode="json"))

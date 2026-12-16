@@ -81,3 +81,25 @@ def test_a_command_that_raises_is_a_defect_whose_ref_the_log_has(tmp_path, route
     assert shown is not None and "an internal sentence" not in text
     for logged in (ref, shown[1]):
         assert any(logged in record.getMessage() and record.exc_info is not None for record in caplog.records)
+
+
+def test_every_line_that_is_ready_crosses_between_threads_in_one_chunk():
+    """Caught: a line sent across threads by itself, which makes a command that prints many lines wait for the event
+    loop once for each, and so as long as the backend is busy; or lines, their streams or the exit code lost or
+    reordered in a chunk."""
+    from queue import SimpleQueue
+
+    from feedbax.bin.command_route import _chunks
+
+    events: SimpleQueue = SimpleQueue()
+    for number in range(500):
+        events.put(("stderr" if number % 100 == 99 else "stdout", f"{number}\n"))
+    assert len(ready := list(_chunks(_with_code(events, 3)))) == 1
+    sent = [json.loads(line) for line in ready[0].splitlines()]
+    assert sent[-1] == {"exit_code": 3} and [line["text"] for line in sent[:-1]] == [f"{n}\n" for n in range(500)]
+    assert [line["stream"] for line in sent[:-1]].count("stderr") == 5
+
+
+def _with_code(events, code: int):
+    events.put(code)
+    return events
