@@ -787,6 +787,7 @@ export type DatasetInputPort = {
   "replicates"?: "map" | "all";
   "family"?: boolean;
   "selectors"?: Record<string, DatasetSelector>;
+  "every_variable"?: Array<SelectorSetting>;
 };
 
 export type DatasetOutputPort = {
@@ -1177,6 +1178,7 @@ export type FieldDescriptor = {
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
   "stack_kind"?: StackCoordinateKind | null;
+  "levels"?: Array<string> | null;
   "step"?: StepLabel | null;
 };
 
@@ -11532,6 +11534,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
     "family": z.boolean().optional(),
     "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
+    "every_variable": z.array(SelectorSettingSchema).optional(),
   }).strict()
 );
 
@@ -12060,6 +12063,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
+    "levels": z.union([z.array(z.string()), z.null()]).optional(),
     "step": z.union([StepLabelSchema, z.null()]).optional(),
   }).strict()
 );

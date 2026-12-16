@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
 from feedbax.analysis.operations import DatasetOutput, Resolved, operation
 from feedbax.builtins.passed_variables import VARIABLES_DESCRIPTION, passed_variables
-from feedbax.builtins.summary_operations import _distinct_labels, _group_labels, _problem
+from feedbax.builtins.summary_operations import _distinct_labels, _group_labels, _problem, grouped_field
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross
@@ -47,7 +47,7 @@ def _renamed(field: FieldDescriptor, params: ArrangeParameters) -> FieldDescript
 def _members(field: FieldDescriptor) -> tuple:
     kind = {"float": np.float64, "int": None, "bool": np.bool_}.get(field.dtype, object)
     assert field.inline_values is not None
-    return tuple(_distinct_labels(np.asarray(field.inline_values, dtype=kind))[0].tolist())
+    return tuple(_distinct_labels(np.asarray(field.inline_values, dtype=kind), field.levels)[0].tolist())
 
 
 def arrange_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> DatasetPort | tuple[ValidationFailure, ...]:
@@ -70,7 +70,7 @@ def arrange_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Da
         if set(field.dims) - {dimension} - set(port.singleton_dimensions):
             return _problem("by", f"{field.label or name} also varies along another dimension.")
         known = field.inline_values
-        labels[name] = field.model_copy(update={"dims": (name,), "inline_values": _members(field) if known is not None else None})
+        labels[name] = grouped_field(field, name, _members(field) if known is not None else None)
     known = [port.coordinates[name].inline_values for name in parameters.by]
     if all(values is not None for values in known):
         shared = len(known[0]) - len(set(zip(*known, strict=True)))
