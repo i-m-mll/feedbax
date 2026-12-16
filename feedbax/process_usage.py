@@ -1,10 +1,11 @@
-"""What macOS has counted for this process, in all its threads: `proc_pid_rusage` of `<libproc.h>`."""
+"""What macOS has counted for a process, in all its threads: `proc_pid_rusage` of `<libproc.h>`."""
 
 from __future__ import annotations
 
 import ctypes
 from functools import cache
 import os
+import sys
 
 
 class ProcessUsage(ctypes.Structure):
@@ -25,6 +26,11 @@ class ProcessUsage(ctypes.Structure):
             "serviced_energy", "interval_max_phys_footprint", "runnable_time",
         )),
     ]
+
+    @property
+    def ran_or_waited_for_core(self) -> float:
+        """Seconds its threads ran or could have run and had no core, summed over them."""
+        return self.runnable_time * _tick_seconds()
 
     @property
     def waited_for_core(self) -> float:
@@ -51,9 +57,14 @@ def _tick_seconds() -> float:
     return base.numer / base.denom / 1e9
 
 
-def process_usage() -> ProcessUsage:
-    """This process's counts now. macOS only."""
+def process_usage(pid: int | None = None) -> ProcessUsage:
+    """The counts now of process ``pid``, or of this one. macOS only."""
     usage = ProcessUsage()
-    if _libc().proc_pid_rusage(os.getpid(), 4, ctypes.byref(usage)):
+    if _libc().proc_pid_rusage(os.getpid() if pid is None else pid, 4, ctypes.byref(usage)):
         raise OSError(ctypes.get_errno(), "Could not read the process's usage")
     return usage
+
+
+def instructions_retired() -> int | None:
+    """The instructions this process has retired in all its threads, where the system tells it."""
+    return process_usage().instructions if sys.platform == "darwin" else None

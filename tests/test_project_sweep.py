@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from time import process_time
+import sys
 
 import pytest
 
@@ -26,6 +26,7 @@ from feedbax.contracts.project_sweep import (
     sweep_patches,
     sweep_to_rows,
 )
+from tests.support.spent import Spending
 
 
 def test_inherited_rows_and_axis_alternatives_use_the_resolved_sweep():
@@ -571,21 +572,24 @@ def test_counting_and_expanding_a_sweep_calls_its_functions_in_proportion_to_the
     assert calls[10_000] <= 100 * calls[100], calls
 
 
-SWEEP_SECONDS = 0.17  # 1.5 times the floor, 0.114 s: 60 runs alone, in three sessions, on b7d22a919
+SWEEP_INSTRUCTIONS = 2.4  # billions: the floor, 2.34, and three times the range of ten runs, 0.02, on c7558ebd3f
 
 
 @pytest.mark.timed("Counting and expanding a sweep of 10 000 rows takes real processor time.")
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS alone counts instructions")
 def test_a_sweep_of_10000_rows_is_counted_and_expanded_within_budget():
     """Caught: a sweep editor of 10 000 rows waits longer for its count and its rows."""
     sweep = Sweep.model_validate({"axes": {
         name: {"path": f"params.{name}", "values": list(range(100))} for name in ("a", "b")
     }})
-    times = []
+    costs = []
     for _ in range(5):
-        start = process_time()
+        spending = Spending()
         assert count_sweep(sweep) == len(expand_sweep(sweep)) == 10_000
-        times.append(process_time() - start)
-    assert min(times) <= SWEEP_SECONDS, times
+        costs.append(spending.stop())
+    least = min(costs, key=lambda spent: spent.instructions)
+    print(f"A sweep of 10,000 rows: {least}")
+    assert least.instructions <= SWEEP_INSTRUCTIONS, [str(spent) for spent in costs]
 
 
 @pytest.mark.parametrize("conditions", [

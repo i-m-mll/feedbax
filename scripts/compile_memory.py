@@ -36,7 +36,8 @@ import tempfile
 import threading
 from time import perf_counter, sleep
 
-from scripts.compile_profile import FIXTURE, Source, _instructions, _peak_memory, _reader
+from feedbax.process_usage import instructions_retired, process_usage
+from scripts.compile_profile import FIXTURE, Source, _peak_memory, _reader
 
 _EVERY = 10
 """The edits between two measures of memory."""
@@ -66,7 +67,7 @@ def _billions(instructions: int | None) -> float | None:
 
 
 def _retired_since(start: int | None) -> int | None:
-    return None if start is None else _instructions() - start
+    return None if start is None else instructions_retired() - start
 
 
 def _read_once(source: Source) -> dict:
@@ -77,7 +78,7 @@ def _read_once(source: Source) -> dict:
     with _reader(source) as read:
         gc.collect()
         before = {id(value) for value in gc.get_objects()}
-        started = _instructions()
+        started = instructions_retired()
         plan = read()
         instructions = _retired_since(started)
         gc.collect()
@@ -117,15 +118,7 @@ def _collections() -> Iterator[list[list[float]]]:
 
 def _footprint() -> int | None:
     """The memory this process is charged with now, in bytes, where the system tells it."""
-    if sys.platform != "darwin":
-        return None
-    import ctypes
-
-    # `ri_phys_footprint` is the 8th counter of `rusage_info_v4`; see `compile_profile._instructions`.
-    usage = (ctypes.c_uint64 * 64)()
-    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(usage)):
-        raise OSError("proc_pid_rusage failed")
-    return usage[2 + 7]
+    return process_usage().phys_footprint if sys.platform == "darwin" else None
 
 
 def _in_use() -> int | None:
@@ -205,7 +198,7 @@ def _read_after_edits(source: Source, edits: int, edit: tuple[str, str] | None, 
         quiet()
         memory, in_use, tracked, waits = {}, {}, {}, []
         with _collections() as collections:
-            started = _instructions()
+            started = instructions_retired()
             for number in range(1, edits + 1):
                 save(number)
                 asked = perf_counter()
