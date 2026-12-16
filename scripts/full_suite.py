@@ -518,7 +518,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
     gate = (
         None
-        if args.without_step_number_gate
+        if args.without_step_number_gate or args.affected_tests
         else subprocess.Popen(
             [sys.executable, "scripts/step_number_gate.py"],
             cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
