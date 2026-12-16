@@ -27,15 +27,22 @@ import {
   type TargetOption,
 } from '@/generated/studioContracts';
 
-async function readContract<K extends ContractName, S extends ContractName>(
-  path: string,
-  contract: K,
-  options?: RequestInit,
-  sent?: { contract: S; body: ContractTypeMap[S] },
-) {
+interface Sent<S extends ContractName> { contract: S; body: ContractTypeMap[S] }
+
+/** Reads `path` until `signal` aborts, with a POST when the read is stated by a body. */
+async function readContract<K extends ContractName, S extends ContractName>(path: string, contract: K, signal: AbortSignal, sent?: Sent<S>) {
   try {
     const body = sent && sentBody(sent.contract, sent.body, path);
-    return parseContract(contract, await requestJson(path, { cache: 'no-store', ...options, ...sent && { method: 'POST', body } }));
+    return parseContract(contract, await requestJson(path, { cache: 'no-store', signal, ...sent && { method: 'POST', body } }));
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+async function writeContract<K extends ContractName, S extends ContractName>(path: string, contract: K, sent?: Sent<S>) {
+  try {
+    const body = sent && sentBody(sent.contract, sent.body, path);
+    return parseContract(contract, await requestJson(path, { cache: 'no-store', writes: true, method: 'POST', body }));
   } catch (error) {
     throw asApiRequestError(error, path);
   }
@@ -52,21 +59,21 @@ function heldQuery(revision: string, held: Iterable<number>) {
 }
 
 /** A revision's plan before its results are read, with what differs from the parts numbered `held`. */
-export function fetchPlanStructure(project: string, revision: string, held: Iterable<number>, signal?: AbortSignal) {
+export function fetchPlanStructure(project: string, revision: string, held: Iterable<number>, signal: AbortSignal) {
   const query = heldQuery(revision, held);
-  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', signal);
 }
 
 /** One step's share of a revision's plan structure, as its `plan_step` event carries it; the compile session compiles that step first. */
-export function fetchPlanStep(project: string, revision: string, variant: string, step: string, signal?: AbortSignal) {
+export function fetchPlanStep(project: string, revision: string, variant: string, step: string, signal: AbortSignal) {
   const query = new URLSearchParams({ revision, variant, step });
-  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-step?${query}`, 'StudioPlanStepCompiled', { signal });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-step?${query}`, 'StudioPlanStepCompiled', signal);
 }
 
 /** What run `row` of `step` follows: each followed or patched role's producer runs, and each followed value. */
-export function fetchRunFollowed(project: string, revision: string, variant: string, step: string, row: string, signal?: AbortSignal) {
+export function fetchRunFollowed(project: string, revision: string, variant: string, step: string, row: string, signal: AbortSignal) {
   const query = new URLSearchParams({ revision, variant, step, row });
-  return readContract(`/api/projects/${encodeURIComponent(project)}/run-followed?${query}`, 'StudioRunFollowed', { signal });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/run-followed?${query}`, 'StudioRunFollowed', signal);
 }
 
 /**
@@ -74,28 +81,28 @@ export function fetchRunFollowed(project: string, revision: string, variant: str
  * pending, which arrive as `plan_step_checked` events. Starts a check of every step, or with `start` false none.
  */
 export function fetchSavedTrainRuns(
-  project: string, revision: string, { held, start }: { held: Iterable<number>; start: boolean }, signal?: AbortSignal,
+  project: string, revision: string, { held, start }: { held: Iterable<number>; start: boolean }, signal: AbortSignal,
 ) {
   const query = heldQuery(revision, held);
-  return readContract(`${savedTrainRunsPath(project)}?${query}${start ? '' : '&start=false'}`, 'StudioSavedTrainRuns', { signal });
+  return readContract(`${savedTrainRunsPath(project)}?${query}${start ? '' : '&start=false'}`, 'StudioSavedTrainRuns', signal);
 }
 
 /** The detail of the saved results of the runs `keys`, which the window reads for the runs it shows. */
-export function fetchRunDetails(project: string, read: StudioRunDetailsRead, signal?: AbortSignal) {
-  return readContract(`/api/projects/${encodeURIComponent(project)}/run-details`, 'StudioRunDetails', { signal },
+export function fetchRunDetails(project: string, read: StudioRunDetailsRead, signal: AbortSignal) {
+  return readContract(`/api/projects/${encodeURIComponent(project)}/run-details`, 'StudioRunDetails', signal,
     { contract: 'StudioRunDetailsRead', body: read });
 }
 
 /** The update a stopped Train job's checkpoint holds, which an Evaluate can start from. */
-export function fetchStoppedCheckpoint(project: string, revision: string, job: string, signal?: AbortSignal) {
+export function fetchStoppedCheckpoint(project: string, revision: string, job: string, signal: AbortSignal) {
   const query = new URLSearchParams({ revision });
   const path = `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/stopped-checkpoint`;
-  return readContract(`${path}?${query}`, 'StudioStoppedCheckpoint', { signal });
+  return readContract(`${path}?${query}`, 'StudioStoppedCheckpoint', signal);
 }
 
-export function fetchStepTrials(project: string, revision: string, variant: string, step: string, signal?: AbortSignal) {
+export function fetchStepTrials(project: string, revision: string, variant: string, step: string, signal: AbortSignal) {
   const query = new URLSearchParams({ revision, variant, step });
-  return readContract(`/api/projects/${encodeURIComponent(project)}/step-trials?${query}`, 'StudioStepTrials', { signal });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/step-trials?${query}`, 'StudioStepTrials', signal);
 }
 
 /** What the Service did with a Run: its answer, or the refusal for which it admitted nothing. */
@@ -115,7 +122,7 @@ async function runAnswer<T>(read: Promise<T>): Promise<RunAnswer<T>> {
 }
 
 export function runSavedTrain(project: string, input: StudioSavedTrainRunRequest) {
-  return runAnswer(readContract(savedTrainRunsPath(project), 'StudioJobSubmission', undefined,
+  return runAnswer(writeContract(savedTrainRunsPath(project), 'StudioJobSubmission',
     { contract: 'StudioSavedTrainRunRequest', body: input }));
 }
 
@@ -135,50 +142,50 @@ export function sideRunRefusal(error: unknown): Refusal | undefined {
 }
 
 /** The side runs of `step`, with the status of each one's latest attempt. */
-export function fetchSideRuns(project: string, step: string, signal?: AbortSignal) {
-  return readContract(`${sideRunsPath(project)}?${new URLSearchParams({ step })}`, 'StudioSideRuns', { signal });
+export function fetchSideRuns(project: string, step: string, signal: AbortSignal) {
+  return readContract(`${sideRunsPath(project)}?${new URLSearchParams({ step })}`, 'StudioSideRuns', signal);
 }
 
 /** Launches a side run: one run of a step with changes, recorded beside the step's runs. */
 export function launchSideRun(project: string, body: StudioSideRunLaunch) {
-  return runAnswer(readContract(sideRunsPath(project), 'StudioSideRunLaunched', undefined,
+  return runAnswer(writeContract(sideRunsPath(project), 'StudioSideRunLaunched',
     { contract: 'StudioSideRunLaunch', body }));
 }
 
 /** Runs a side run's request again. */
 export function rerunSideRun(project: string, sideRun: string, body: StudioSideRunRerun) {
-  return runAnswer(readContract(`${sideRunsPath(project, sideRun)}/rerun`, 'StudioSideRunLaunched', undefined,
+  return runAnswer(writeContract(`${sideRunsPath(project, sideRun)}/rerun`, 'StudioSideRunLaunched',
     { contract: 'StudioSideRunRerun', body }));
 }
 
 /** Makes a side run a copy of the run it was launched from, writing the project. */
 /** Saves the side run as a copy of its run, against `revision`, the revision the window holds. */
-export function promoteSideRun(project: string, sideRun: string, revision: string, signal?: AbortSignal) {
+export function promoteSideRun(project: string, sideRun: string, revision: string) {
   const query = new URLSearchParams({ revision });
-  return readContract(`${sideRunsPath(project, sideRun)}/promote?${query}`, 'StudioSideRunPromoted', { method: 'POST', signal });
+  return writeContract(`${sideRunsPath(project, sideRun)}/promote?${query}`, 'StudioSideRunPromoted');
 }
 
 /** Removes a side run from the list; its result stays under its request. */
 export async function dismissSideRun(project: string, sideRun: string) {
   const path = sideRunsPath(project, sideRun);
-  await requestDone(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
+  await requestDone(path, { method: 'DELETE', writes: true }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
-export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
+export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal: AbortSignal) {
   const query = new URLSearchParams(kinds.map((kind) => ['kind', kind]));
-  return readContract(`/api/orchestration/targets?${query}`, 'ExecutionTargets', { signal });
+  return readContract(`/api/orchestration/targets?${query}`, 'ExecutionTargets', signal);
 }
 
 /** The memory runs on This Mac may use, with its default and the machine's memory. */
-export function fetchRunMemory(signal?: AbortSignal) {
-  return readContract('/api/run-memory', 'RunMemory', { signal });
+export function fetchRunMemory(signal: AbortSignal) {
+  return readContract('/api/run-memory', 'RunMemory', signal);
 }
 
 /** Sets the memory runs on This Mac may use, in bytes; null returns it to the default. */
 export async function changeRunMemory(limit: number | null): Promise<RunMemory> {
   const path = '/api/run-memory';
   try {
-    const reply = await requestJson(path, { method: 'PUT', body: sentBody('RunMemoryChange', { limit }, path, 'PUT') });
+    const reply = await requestJson(path, { method: 'PUT', writes: true, body: sentBody('RunMemoryChange', { limit }, path, 'PUT') });
     return parseContract('RunMemory', reply);
   } catch (error) {
     throw asApiRequestError(error, path);
@@ -186,12 +193,12 @@ export async function changeRunMemory(limit: number | null): Promise<RunMemory> 
 }
 
 export function quoteSavedRun(project: string, input: StudioSavedMachineQuoteRequest) {
-  return readContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote', undefined,
+  return writeContract(`${savedTrainRunsPath(project)}/quote`, 'StudioMachineQuote',
     { contract: 'StudioSavedMachineQuoteRequest', body: input });
 }
 
 export function approveSavedRun(project: string, input: StudioMachineApproval) {
-  return readContract(`${savedTrainRunsPath(project)}/approve`, 'StudioMachineApprovalReceipt', undefined, { contract: 'StudioMachineApproval', body: input });
+  return writeContract(`${savedTrainRunsPath(project)}/approve`, 'StudioMachineApprovalReceipt', { contract: 'StudioMachineApproval', body: input });
 }
 
 /** Trial records as the readers use them: each one whole. */
@@ -241,19 +248,19 @@ export function composedDrawn<Drawn extends { kind: string }>(drawn: Drawn): Com
 /** A replay reply as its readers use it, its trial records composed. */
 export type TrialReplay = Omit<StudioTrialReplayResponse, 'drawn'> & { readonly drawn: Composed<StudioTrialReplayResponse['drawn']> };
 
-export async function fetchSavedEvaluationReplay(project: string, input: StudioSavedEvaluationReplayRequest, signal?: AbortSignal): Promise<TrialReplay> {
-  const reply = await readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-replay`, 'StudioTrialReplayResponse', { signal }, { contract: 'StudioSavedEvaluationReplayRequest', body: input });
+export async function fetchSavedEvaluationReplay(project: string, input: StudioSavedEvaluationReplayRequest, signal: AbortSignal): Promise<TrialReplay> {
+  const reply = await readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-replay`, 'StudioTrialReplayResponse', signal, { contract: 'StudioSavedEvaluationReplayRequest', body: input });
   return { ...reply, drawn: composedDrawn(reply.drawn) };
 }
 
-export function fetchSavedEvaluationObjective(project: string, input: StudioSavedEvaluationRead, signal?: AbortSignal) {
-  return readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-objective`, 'StudioEvaluationObjectiveSeries', { signal },
+export function fetchSavedEvaluationObjective(project: string, input: StudioSavedEvaluationRead, signal: AbortSignal) {
+  return readContract(`/api/projects/${encodeURIComponent(project)}/evaluate-objective`, 'StudioEvaluationObjectiveSeries', signal,
     { contract: 'StudioSavedEvaluationRead', body: input });
 }
 
-export function fetchTrainMetricHistory(project: string, jobId: string, intervals: number, signal?: AbortSignal) {
+export function fetchTrainMetricHistory(project: string, jobId: string, intervals: number, signal: AbortSignal) {
   const query = new URLSearchParams({ project, intervals: String(intervals) });
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', { signal });
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/training-metrics?${query}`, 'StudioTrainMetricHistory', signal);
 }
 
 /**
@@ -261,31 +268,31 @@ export function fetchTrainMetricHistory(project: string, jobId: string, interval
  * them to be written.
  */
 export function fetchStudioJobLog(
-  jobId: string, { start, limit, wait }: { start?: number; limit?: number; wait?: number }, signal?: AbortSignal,
+  jobId: string, { start, limit, wait }: { start?: number; limit?: number; wait?: number }, signal: AbortSignal,
 ) {
   const query = new URLSearchParams();
   if (start !== undefined) query.set('start', String(start));
   if (limit !== undefined) query.set('limit', String(limit));
   if (wait !== undefined) query.set('wait', String(wait));
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/log?${query}`, 'StudioJobLog', { signal });
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/log?${query}`, 'StudioJobLog', signal);
 }
 
 /** A Train attempt's latest frame, or that of the nearest attempt it continues; none before the first. */
-export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });
+export function fetchStudioJobFrame(jobId: string, signal: AbortSignal) {
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', signal);
 }
 
 /** The Activity of this Mac, and with `machines` that of the machines, read only while a window shows them. */
-export function fetchStudioJobs(signal?: AbortSignal, machines = false) {
-  return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', { signal });
+export function fetchStudioJobs(signal: AbortSignal, machines = false) {
+  return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', signal);
 }
 
 export async function warmStudioWorkers() {
-  await requestDone('/api/jobs/warm', { method: 'POST' });
+  await requestDone('/api/jobs/warm', { method: 'POST', writes: true });
 }
 
 export async function closeStudioMachine(id: string) {
-  await requestDone(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
+  await requestDone(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST', writes: true });
 }
 
 /** Changes how machine spending is approved; the backend asks the owner for Touch ID first. */
@@ -294,14 +301,14 @@ export async function changeStudioMachineSpending(change: StudioSpendingEveryRun
   const body = change.mode === 'budget'
     ? sentBody('StudioSpendingBudget', change, path, 'PUT')
     : sentBody('StudioSpendingEveryRun', change, path, 'PUT');
-  await requestDone(path, { method: 'PUT', body });
+  await requestDone(path, { method: 'PUT', writes: true, body });
 }
 
 /** Asks RunPod to email a sign-in code; the service holds the attempt until its code is checked. */
 export async function sendRunPodEmailCode(email: string) {
   const path = '/api/runpod-account/email-code';
   try {
-    const reply = await requestJson(path, { method: 'POST', body: sentBody('RunPodEmailCode', { email }, path) });
+    const reply = await requestJson(path, { method: 'POST', writes: true, body: sentBody('RunPodEmailCode', { email }, path) });
     return typeof reply === 'object' && reply !== null && 'attempt' in reply
       ? parseContract('RunPodEmailCodeSent', reply)
       : parseContract('RunPodAccountProblem', reply);
@@ -315,7 +322,7 @@ export async function checkRunPodAccount(method: RunPodKeyMethod | RunPodEmailCo
   const path = '/api/runpod-account/check';
   try {
     // The key or code is not echoed into an error: the body is checked by the service, not by `sentBody`.
-    const reply = await requestJson(path, { method: 'POST', body: JSON.stringify(method) });
+    const reply = await requestJson(path, { method: 'POST', writes: true, body: JSON.stringify(method) });
     return typeof reply === 'object' && reply !== null && 'candidate' in reply
       ? parseContract('RunPodAccountCandidate', reply)
       : parseContract('RunPodAccountProblem', reply);
@@ -325,18 +332,18 @@ export async function checkRunPodAccount(method: RunPodKeyMethod | RunPodEmailCo
 }
 
 export function connectRunPodAccount(candidate: string) {
-  return readContract('/api/runpod-account/connect', 'RunPodAccountOutcome', undefined, {
+  return writeContract('/api/runpod-account/connect', 'RunPodAccountOutcome', {
     contract: 'RunPodAccountConnect', body: { candidate },
   });
 }
 
 export function disconnectRunPodAccount() {
-  return readContract('/api/runpod-account/disconnect', 'RunPodAccountOutcome', { method: 'POST' });
+  return writeContract('/api/runpod-account/disconnect', 'RunPodAccountOutcome');
 }
 
 /** The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now. */
 /** The GPU types RunPod offers for a machine, or `no_account` when no account is connected to read them from. */
-export async function fetchRunPodMachineOffers(signal?: AbortSignal) {
+export async function fetchRunPodMachineOffers(signal: AbortSignal) {
   const path = '/api/runpod-machines/offers';
   try {
     const reply = await requestJson(path, { cache: 'no-store', signal });
@@ -349,19 +356,19 @@ export async function fetchRunPodMachineOffers(signal?: AbortSignal) {
 }
 
 export function addRunPodMachine(machine: RunPodMachine) {
-  return readContract('/api/runpod-machines', 'RunPodMachineAdded', undefined, { contract: 'RunPodMachine', body: machine });
+  return writeContract('/api/runpod-machines', 'RunPodMachineAdded', { contract: 'RunPodMachine', body: machine });
 }
 
 /** One run's events, with the backend's cursor taken before they were read. */
-export function fetchStudioRunEvents(jobId: string, signal?: AbortSignal) {
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/events`, 'StudioRunEvents', { signal });
+export function fetchStudioRunEvents(jobId: string, signal: AbortSignal) {
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/events`, 'StudioRunEvents', signal);
 }
 
 export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'force') {
   const path = '/api/jobs/stop';
   try {
     const body = sentBody('StudioJobStopRequest', { job_ids: jobIds, mode }, path);
-    const result = await requestJson(path, { method: 'POST', body });
+    const result = await requestJson(path, { method: 'POST', writes: true, body });
     if (!Array.isArray(result)) throw new Error('Stop results must be a list');
     return result.map((item) => parseContract('StudioJobStopItem', item));
   } catch (error) {
@@ -371,7 +378,7 @@ export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'for
 
 /** Resume a stopped Train attempt of `project`'s saved row `run`, to update `until` when given, else to its end. */
 export function resumeStudioJob(project: string, jobId: string, run: StudioSavedTrainKey, token: string, until?: number) {
-  return readContract(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
+  return writeContract(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', {
     contract: 'StudioJobResumeRequest', body: { run, token, ...until !== undefined && { until } },
   });
 }
@@ -380,12 +387,10 @@ export function resumeStudioJob(project: string, jobId: string, run: StudioSaved
 export async function dismissFailedOpening(project: string, run: StudioSavedTrainKey) {
   const path = `/api/projects/${encodeURIComponent(project)}/runs/dismiss`;
   await requestDone(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
+    method: 'POST', writes: true, body: JSON.stringify(run),
   }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function acknowledgeStudioJob(jobId: string) {
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/seen`, 'StudioActivityJob', {
-    method: 'POST',
-  });
+  return writeContract(`/api/jobs/${encodeURIComponent(jobId)}/seen`, 'StudioActivityJob');
 }

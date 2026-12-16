@@ -36,7 +36,7 @@ async function open(page: Page, id: string) {
   await page.evaluate(async (projectId) => {
     const entry = '/src/features/projectFolder/openProjectEditor.ts';
     const folder = await import(entry) as { openProjectEditor: typeof openProjectEditor };
-    (window as typeof window & Probe).folderEditor = await folder.openProjectEditor(projectId);
+    (window as typeof window & Probe).folderEditor = await folder.openProjectEditor(projectId, new AbortController().signal);
   }, id);
 }
 
@@ -200,11 +200,11 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   const blank = await page.evaluate(async () => {
     const entry = '/src/features/projectFolder/openProjectEditor.ts';
     const folder = await import(entry) as typeof import('../../src/features/projectFolder/openProjectEditor');
-    const session = await folder.newProjectEditor('managed-commands');
+    const session = await folder.newProjectEditor('managed-commands', new AbortController().signal);
     const original = session.editor.getSnapshot();
     const renamed = await session.editor.rename('blank-name');
     session.close();
-    const reopened = await folder.openProjectEditor(original.saved.project_id);
+    const reopened = await folder.openProjectEditor(original.saved.project_id, new AbortController().signal);
     const after = reopened.editor.getSnapshot();
     reopened.close();
     return {
@@ -343,7 +343,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   const id: string = await page.evaluate(async (file) => {
     const entry = '/src/features/projectFolder/openProjectEditor.ts';
     const folder = await import(entry) as typeof import('../../src/features/projectFolder/openProjectEditor');
-    const session = await folder.newProjectEditor('named-train');
+    const session = await folder.newProjectEditor('named-train', new AbortController().signal);
     (window as typeof window & Probe).folderEditor = session;
     const result = { snapshot: await session.editor.createFiles('New Step', [file as NamedFileCreation], session.editor.getSnapshot().saved.revision) };
     return result.snapshot.project_id;

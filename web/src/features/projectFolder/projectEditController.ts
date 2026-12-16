@@ -47,19 +47,19 @@ import { modelDocumentSchemaId } from '@/generated/studioContracts';
 import type { ModelChange } from '@/features/projectWindow/elementSelection';
 
 export interface ProjectEditTransport {
-  read: (id: string, signal?: AbortSignal) => Promise<StudioProjectOpened>;
-  readMembers: (id: string, body: StudioProjectMembersRead, signal?: AbortSignal) => Promise<StudioProjectMembers>;
+  read: (id: string, signal: AbortSignal) => Promise<StudioProjectOpened>;
+  readMembers: (id: string, body: StudioProjectMembersRead, signal: AbortSignal) => Promise<StudioProjectMembers>;
   readFiles: (
-    id: string, body: StudioAuthoredFilesRead, signal?: AbortSignal,
+    id: string, body: StudioAuthoredFilesRead, signal: AbortSignal,
   ) => Promise<StudioAuthoredFiles | FileRevisionUnavailable>;
-  write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  replay: (id: string, body: StudioProjectReplay, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  rename: (id: string, body: StudioProjectRename, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  create: (id: string, body: StudioProjectCreateFiles, signal?: AbortSignal) => Promise<StudioProjectMembers>;
-  memberCommand?: (id: string, body: StudioMemberCommand, signal?: AbortSignal) => Promise<StudioMemberCommandResult>;
-  nameMember?: (id: string, body: StudioMemberNameRequest, signal?: AbortSignal) => Promise<StudioMemberName>;
-  editModel?: (id: string, body: ModelEditRequest, signal?: AbortSignal) => Promise<ModelEditResponse>;
-  undoModel?: (id: string, body: ModelUndoRequest, signal?: AbortSignal) => Promise<ModelEditResponse>;
+  write: (id: string, body: StudioProjectPatch | StudioProjectPatchBatch) => Promise<StudioProjectMembers>;
+  replay: (id: string, body: StudioProjectReplay) => Promise<StudioProjectMembers>;
+  rename: (id: string, body: StudioProjectRename) => Promise<StudioProjectMembers>;
+  create: (id: string, body: StudioProjectCreateFiles) => Promise<StudioProjectMembers>;
+  memberCommand?: (id: string, body: StudioMemberCommand) => Promise<StudioMemberCommandResult>;
+  nameMember?: (id: string, body: StudioMemberNameRequest, signal: AbortSignal) => Promise<StudioMemberName>;
+  editModel?: (id: string, body: ModelEditRequest) => Promise<ModelEditResponse>;
+  undoModel?: (id: string, body: ModelUndoRequest) => Promise<ModelEditResponse>;
 }
 
 
@@ -561,7 +561,7 @@ export class ProjectEditController {
         if (!undo || this.history[direction].at(-1) !== gesture) throw new ProjectEditConflictError();
         const { result } = await undo(before.project_id, {
           revision: before.revision, presentation_revision: before.presentation_revision, token: gesture.token,
-        }, this.signal);
+        });
         if (result.status !== 'applied' || typeof result.undo_token !== 'string') throw new ProjectEditConflictError();
         const history = moveHistory(this.savedHistory, gesture, direction);
         const destination = direction === 'undo' ? 'redo' : 'undo';
@@ -586,7 +586,7 @@ export class ProjectEditController {
       if (!edit || !versionsMatch(before, reviewed)) throw new ProjectEditConflictError();
       const { result } = await edit(before.project_id, {
         revision: before.revision, presentation_revision: before.presentation_revision, document, command, ...scope,
-      }, this.signal);
+      });
       if (result.status === 'applied') {
         const latest = this.merged(before, result.members);
         // An edit that wrote more than the shown document's file has no token; its entry is the files it changed.
@@ -645,7 +645,7 @@ export class ProjectEditController {
     return this.authoredCommand(
       () => this.transport.rename(this.saved.project_id, {
         revision: this.saved.revision, name,
-      }, this.abort.signal),
+      }),
       (document) => document.configuration.project === name,
       reviewedRevision,
     );
@@ -670,7 +670,7 @@ export class ProjectEditController {
             presentation_revision: before.presentation_revision,
             created: [...created],
             files: [...edit.files],
-          }, this.signal));
+          }));
           const gesture = await this.changedFiles(name, before, latest, true);
           if (!gesture) throw new ProjectEditConflictError();
           this.adopt({ ...this.document, snapshot: latest }, moveHistory(this.savedHistory, gesture, 'edit'));
@@ -698,7 +698,7 @@ export class ProjectEditController {
       try {
         latest = this.merged(before, await this.transport.create(before.project_id, {
           revision: before.revision, files: intended,
-        }, this.signal));
+        }));
       } catch (error) {
         if (!isServiceFailure(error)) throw error;
         const observed = (await this.read().catch(() => undefined))?.snapshot;
@@ -724,7 +724,7 @@ export class ProjectEditController {
       const files = use ? await use(done) : [];
       if (files.length) {
         latest = this.merged(latest, await this.transport.write(
-          before.project_id, { revision: latest.revision, files: [...files] }, this.signal,
+          before.project_id, { revision: latest.revision, files: [...files] },
         ));
       }
       this.signal.throwIfAborted();
@@ -744,7 +744,7 @@ export class ProjectEditController {
     try {
       const members = await this.transport.replay(before.project_id, {
         revision: before.revision, files, ...(presentation ? { presentation } : {}),
-      }, this.signal);
+      });
       latest = { ...this.document, snapshot: this.merged(before, members) };
     } catch (error) {
       if (!isServiceFailure(error)) throw error;
@@ -778,7 +778,7 @@ export class ProjectEditController {
       if (!run || !versionsMatch(before, reviewed)) throw new ProjectEditConflictError();
       const result = await run(before.project_id, {
         revision: before.revision, presentation_revision: before.presentation_revision, command,
-      }, this.signal);
+      });
       const snapshot = await this.recordWithFollowing(
         name, before, this.merged(before, result.members), use && (() => use(result)),
       );
@@ -792,10 +792,10 @@ export class ProjectEditController {
    * outcome without members published nothing.
    */
   publishingCommand<T>(
-    name: string, run: (before: StudioProjectSnapshot, signal: AbortSignal) => Promise<{ outcome: T; members?: StudioProjectMembers }>,
+    name: string, run: (before: StudioProjectSnapshot) => Promise<{ outcome: T; members?: StudioProjectMembers }>,
   ): Promise<T> {
     return this.exclusiveTransaction(async (before) => {
-      const { outcome, members } = await run(before, this.signal);
+      const { outcome, members } = await run(before);
       if (members) await this.recordWithFollowing(name, before, this.merged(before, members));
       return outcome;
     });
@@ -1218,7 +1218,7 @@ export class ProjectEditController {
 
   private async savePatch(body: StudioProjectPatch | StudioProjectPatchBatch, exact: boolean) {
     try {
-      return this.merged(this.saved, await this.transport.write(this.saved.project_id, body, this.abort.signal));
+      return this.merged(this.saved, await this.transport.write(this.saved.project_id, body));
     } catch (error) {
       if (!exact || !isServiceFailure(error)) throw error;
       const observed = await this.read().catch(() => undefined);

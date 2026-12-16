@@ -411,19 +411,25 @@ export function useStudioJobLog(jobId: string, live: boolean) {
     })().catch((thrown: unknown) => { if (!signal.aborted) setError(thrown); });
     return () => controller.abort();
   }, [jobId, live, attempt, shown]);
+  const leaving = useRef<AbortController>(null);
+  useEffect(() => {
+    const controller = leaving.current = new AbortController();
+    return () => controller.abort();
+  }, []);
   const earlier = useCallback(async () => {
     const first = read.current;
     if (first === null || first.start === 0 || reading.current || exhausted.current) return;
     reading.current = true;
     const start = Math.max(0, first.start - LOG_PAGE);
+    const { signal } = leaving.current!;
     try {
-      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start });
+      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start }, signal);
       // Nothing earlier is held where the log is read from.
       if (before.text === '') exhausted.current = true;
       const current = read.current!;
       if (before.end === current.start) shown({ ...current, text: before.text + current.text, start: before.start });
     } catch (thrown) {
-      setError(thrown);
+      if (!signal.aborted) setError(thrown);
     } finally {
       reading.current = false;
     }

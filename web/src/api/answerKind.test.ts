@@ -19,7 +19,7 @@ it('classifies a failed answer by the kinds of its refusals, and a body without 
   const kinds = [];
   const concerning = [];
   for (let attempt = 0; attempt < 5; attempt++) {
-    const error = await requestJson('/api/thing').catch((failure: unknown) => failure);
+    const error = await requestJson('/api/thing', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
     kinds.push(answerKind(error));
     concerning.push(concernsProject(error));
   }

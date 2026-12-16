@@ -19,8 +19,9 @@ const filesText = ({ count, size_bytes }: StudioStoreFiles) => studioFormat('sto
  * plan only when invoked, shows what it lists, and removes it once confirmed; Restore puts back the newest removal the
  * trash holds. `perform` runs each as a window gesture; `changed` is called once the Store's results changed.
  */
-export function useStoreCollection({ project, perform, changed }: {
+export function useStoreCollection({ project, signal, perform, changed }: {
   project: string;
+  signal: AbortSignal;
   perform(work: () => Promise<void>): void;
   changed(): void;
 }) {
@@ -30,7 +31,7 @@ export function useStoreCollection({ project, perform, changed }: {
   }));
   const commands = [
     bindStudioCommand('removePastResults', () => perform(async () => {
-      const plan = await collectionPlan(project);
+      const plan = await collectionPlan(project, signal);
       if (!await ask(plan)) return;
       await applyCollection(project, plan.plan);
       changed();

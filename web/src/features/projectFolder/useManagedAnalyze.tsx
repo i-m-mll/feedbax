@@ -333,7 +333,7 @@ export function useManagedAnalyze({
     if (!run) throw new ProjectEditConflictError();
     const reviewed = await readStudioAnalyze(current.project_id, {
       revision: current.revision, key: run, change, chosen_steps: [...chosen ?? []],
-    });
+    }, editor.signal);
     if (!reviewed.files?.length && !reviewed.created?.length) return reviewed;
     const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
       reviewedRevision: current.revision,
