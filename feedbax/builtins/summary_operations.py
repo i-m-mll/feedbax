@@ -229,7 +229,9 @@ def _difference_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -
         {"difference": _quantity(fields[0], fields[0].dims, "Difference")} if parameters.variable is not None
         else {name: _quantity(field, field.dims, field.label or name) for name, field in zip(names, fields, strict=True)}
     )
-    return _DIFFERENCE.model_copy(update={**_carried(source, _union(fields)), "variables": variables})
+    dims = _union(fields)
+    sizes = {dim: size for dim, size in source.element_sizes.items() if dim in dims}
+    return _DIFFERENCE.model_copy(update={**_carried(source, dims), "variables": variables, "element_sizes": sizes})
 
 
 def _resolve(
