@@ -164,6 +164,7 @@ from feedbax.contracts.project_sweep import (
     input_target,
     model_field_target,
     sweep_patch,
+    set_field_target,
 )
 from feedbax.contracts.project_sources import (
     ExpressionSources, ValueSource, changed_sources, patch_source, place_source, pointer, source_at, source_shape,
@@ -1928,6 +1929,19 @@ def _work[K: RunKey | tuple[str, str], T](
     held[key] = _WorkEntry(stamp, tuple(dependencies.items()), result, tuple(read.items()))
     current.computed += 1
     return result
+
+
+def _row_stamp(row: ExpandedRow, composition: StepComposition) -> bytes:
+    """What lowering reads of a row itself and of its step's sweep, so that another row's edit leaves it as it was. A
+    refusal, which names the place of the refused value in the sweep, reads the whole step for that."""
+    axes = composition.sweep.axes if composition.sweep is not None else {}
+    return to_json((
+        tuple(row.patches.items()), tuple(row.patch_origins.items()), tuple(row.patch_authors.items()),
+        tuple(row.input_keys.items()), tuple(row.set_variable_labels.items()),
+        tuple(entry.model_dump(mode="json") for entry in row.task_additions),
+        # A Set in trials is refused the name of an axis.
+        tuple(path for path in row.patches if (use := set_field_target(path)) is not None and use.name in axes),
+    ))
 
 
 def _analyze_model_identity(model: PlannedInput) -> Hashable:
@@ -4041,6 +4055,9 @@ class _Compiler:
         self.subsets: _ByStep[tuple[str, str, str], PlannedSubset] = _ByStep(records, "subsets", rows=False)
         self.model_sources: _ByStep[RunKey, _ModelSource] = _ByStep(records, "model_sources", rows=True)
         self.analyze_sources: _ByStep[RunKey, DatasetStepSource] = _ByStep(records, "analyze_sources", rows=True)
+        self.step_labels: dict[tuple[str, str], LabelName] = {}
+        """The name of each step an Analyze row reads a run of, read before the row is compiled: the row reads no more
+        of that step's file."""
         self.definition_rows: _ByStep[RunKey, _DefinitionInputs] = _ByStep(records, "definition_rows", rows=True)
         self.definitions: _ByStep[RunKey, SelectedRunDefinition | None] = _ByStep(records, "definitions", rows=True)
         self.definition_templates: _ByStep[tuple[str, str], StepComposition | ProjectDiagnostic] = _ByStep(
@@ -5004,7 +5021,7 @@ class _Compiler:
             variant_sources=self.variant_sources.get(key.variant),
             read_document=reader, training_methods=self.registries.training_methods,
         ).resolve(
-            row, include_sources=sources, partial_figures=project.steps[key.step].kind == "analyze",
+            row, include_sources=sources, partial_figures=composition.kind == "analyze",
             trial_resolution=trial_resolution, check_requires=check_requires,
         )
         if not row.task_additions or isinstance(resolved, ProjectDiagnostic):
@@ -5384,10 +5401,9 @@ class _Compiler:
             "rows",
             (key.variant, key.step),
             key,
-            (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
+            (kind, basis, _row_stamp(row, composition), tuple(sorted(inputs.items())), source_stamp,
              printed_names, tuple(sorted(repeated.items())), tuple(sorted((role, tuple(names.items())) for role, names in repeat_names.items())),
              to_json(dict(sorted(composition.inputs.items()))),
-             to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
              to_json({name: value.model_dump(mode="json") for name, value in step_fields.items()})),
             self.authored_inputs[key.variant],
             lower,
@@ -5731,14 +5747,10 @@ class _Compiler:
                 key,
                 (
                     template.row_basis,
+                    _row_stamp(row, template),
                     to_json((
                         dict(template.inputs),
-                        tuple(row.patches.items()),
-                        tuple(row.patch_origins.items()),
-                        tuple(row.patch_authors.items()),
                         tuple(row.coordinates.items()),
-                        tuple(row.input_keys.items()),
-                        tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                         {name: value.model_dump(mode="json")
                          for name, value in self.set_fields(key.variant, key.step).items()},
                     )),
@@ -7950,14 +7962,14 @@ class _Compiler:
             )}
         else:
             ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
-        step = self.variants[row.key.variant].steps[row.key.step]
+        if (step := self.step_labels.get((producer.variant, producer.step))) is None:
+            step = step_label_name(self.variants[producer.variant].steps[producer.step], producer.step)
         name = LabelName(row.key.row, row.label, kind="row")
         if isinstance(spec, DocumentTrainingRequestSpec):
             printed = step.label if row.key.row == DEFAULT_SWEEP_ROW else f"{step.label} · {row.label or 'Run'}"
-            name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
+            name = LabelName(row.key.row, printed, kind="row", group=step.group)
         source = self.analyze_sources[producer] = DatasetStepSource(
-            spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
-            step_label_name(step, row.key.step), row.field_items,
+            spec, name, ports, step_text(step.group, step.label or ""), step, row.field_items,
             self.rollout_condition(spec) if isinstance(spec, EvaluationRequestSpec)
             and spec.evaluation_type == ROLLOUT_TYPE else None,
         )
@@ -8030,12 +8042,14 @@ class _Compiler:
         self, template: StepComposition, key: RunKey, inputs: Mapping[str, tuple[PlannedInput, ...]],
         resolved: SelectedRunDefinition | ResolvedStep, *, objective_bound: bool,
     ) -> _LoweredAnalyzeRow:
+        project = self.variants[key.variant]
+        keep = step_keep(project.steps, key.step)
+
         def lower(read_document, _previous=None):
             return self.lower_analyze_row(
-                template, key, inputs, resolved, read_document, objective_bound=objective_bound,
+                template, key, inputs, resolved, read_document, objective_bound=objective_bound, keep=keep,
             )
 
-        project = self.variants[key.variant]
         if self.previous is None:
             return lower(project.documents.get)
         upstream = []
@@ -8050,15 +8064,16 @@ class _Compiler:
                 else:
                     producer = cast(PlannedRun, self.rows[binding.producer])
                     model = self.model_sources.get(binding.producer)
+                    step = producer.key.step
+                    named = self.step_labels[key.variant, step] = step_label_name(project.steps[step], step)
                     upstream.append((
-                        producer.dataset_port, producer.label,
-                        member_name(project.steps, producer.key.step),
+                        producer.dataset_port, producer.label, named,
                         model.evaluation_stamp if model is not None else None,
                     ))
         return self.kept_work(
             "analyze_rows", (key.variant, key.step), key,
             (
-                self.rows[key], objective_bound, step_keep(project.steps, key.step), tuple(inputs.items()),
+                self.rows[key], objective_bound, keep, tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -8074,6 +8089,7 @@ class _Compiler:
         read_document: Callable[[str], Document | None],
         *,
         objective_bound: bool,
+        keep: bool,
     ) -> _LoweredAnalyzeRow:
         from feedbax.compiler.model_document import inspect_model_signals, lower_model_document
         from feedbax.compiler.model_ports import ModelRegistryPorts
@@ -8199,7 +8215,7 @@ class _Compiler:
             self.regions,
             figure_templates=self.registries.figure_templates,
             objective_bound=objective_bound,
-            keep=step_keep(self.variants[key.variant].steps, key.step),
+            keep=keep,
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,

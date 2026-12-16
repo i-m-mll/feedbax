@@ -8,11 +8,12 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
-from functools import partial, wraps
+from functools import partial, reduce, wraps
 import gc
 import io
 import json
 import logging
+from operator import getitem
 import os
 import pickle
 import re
@@ -39,6 +40,7 @@ from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
+from feedbax.contracts.identity import content_digest
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import Project
@@ -3134,6 +3136,22 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     return projects
 
 
+def _kept_contents(cache: Path) -> dict[tuple[str, object], str]:
+    """The content of each entry kept in ``cache``, as a new process reads it, by its step and key. A value of the
+    registries is told by its key there."""
+    from ast import literal_eval
+
+    from feedbax.kept_values import KeptValues
+
+    (folder,) = cache.glob("*/*")
+    kept = KeptValues(folder)
+    return {
+        (family, key): content_digest((entry.stamp, entry.documents, entry.result, entry.reads))
+        for family in kept_groups(cache)
+        for key, entry in kept.read(literal_eval(family), lambda key: key).items()
+    }
+
+
 def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and the steps composed for it."""
     folders = ProjectFolder(projects, application_registries(), compile_cache=cache)
@@ -3227,6 +3245,30 @@ def test_kept_work_is_that_of_the_revision_written_however_many_edits_came_befor
         folders.close()
         _kept_read(kept_code, tmp_path / f"once-{edits}")
         assert kept_groups(cache) == kept_groups(tmp_path / f"once-{edits}")
+
+
+def test_kept_work_after_edits_holds_what_a_compile_from_nothing_does(kept_code, tmp_path):
+    """Caught: a value an edit changed in place is kept under the name of what it was, or a row is kept though
+    something it reads changed, so a later process compiles from a wrong entry."""
+    from tests.support.compile_projects import edited_project
+
+    project, edits = edited_project(2, 1, 2, 2)
+    folders = ProjectFolder(kept_code, application_registries(), compile_cache=tmp_path / "edited")
+    save_project(kept_code / "edited", project)
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in (1, 2):
+        for name, at in edits.values():
+            path = kept_code / "edited" / name
+            content = json.loads(path.read_text())
+            held = reduce(getitem, at[:-1], content)
+            held[at[-1]] += number
+            with changing(path):
+                path.write_text(json.dumps(content))
+            folders.read_plan("edited", revision=folders.read("edited").revision)
+    folders.close()
+    _kept_misses(kept_code, tmp_path / "whole", application_registries(), "edited")
+    edited, whole = (_kept_contents(tmp_path / cache) for cache in ("edited", "whole"))
+    assert edited == whole
 
 
 def test_a_start_that_computes_nothing_writes_nothing_whatever_the_projects_size(kept_code, tmp_path, monkeypatch):
@@ -4989,6 +5031,75 @@ def _save_steps(folder: Path, project: Project) -> None:
         for path in ended:
             path.unlink()
     save_project(folder, project)
+
+
+@pytest.mark.parametrize(("sizes", "changed"), [
+    ({}, 2), ({"seeds": 4}, 4), ({"masses": 4}, 2), ({"steps": 3}, 2), ({"revisions": 2}, 2),
+], ids=["base", "asked", "rows", "project", "history"])
+def test_an_edit_of_a_swept_value_lowers_only_the_rows_that_read_it(tmp_path, sizes, changed):
+    """Caught: an edit of one value of a sweep lowers every row of its step, or every row of an Analyze that reads it."""
+    from tests.support.compile_projects import many_models
+
+    sizes = {"steps": 1, "seeds": 2, "masses": 2, "revisions": 0} | sizes
+    save_project(tmp_path / "edited", many_models(sizes["steps"], 1, sizes["seeds"], sizes["masses"]))
+    folders = ProjectFolder(tmp_path, application_registries())
+    file = tmp_path / "edited" / "steps" / "evaluate-0.json"
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in range(sizes["revisions"] + 1):
+        content = json.loads(file.read_text())
+        content["sweep"]["axes"]["mass"]["values"][0] += 1 / 1024
+        with changing(file):
+            file.write_text(json.dumps(content))
+        computed = folders.read_plan("edited", revision=folders.read("edited").revision).computed
+    folders.close()
+    # Each step's composition and sweep, where they changed, and its rows.
+    assert {step: count for (_, step), count in computed.items() if count} == {
+        "evaluate-0": 2 + changed, "velocity-0": 1 + changed,
+    }
+
+
+def _authored_rows(rows: dict) -> dict:
+    return {"sweep": {"rows": rows}}
+
+
+def _task_sweep(*values: float) -> dict:
+    """A sweep of a member that the Task document does not have, whose every value is refused at its place."""
+    return {"sweep": {"axes": {"missing": {"path": "trial_documents.task.missing.member", "values": list(values)}}}}
+
+
+@pytest.mark.parametrize(("step", "before", "after"), [
+    pytest.param("train", _task_sweep(1.5, 2.5), _task_sweep(3.5, 1.5, 2.5), id="a refused value moves"),
+    pytest.param(
+        "evaluate", {"inputs": {"subject": {"step": "train", "checkpoint": "last"}}},
+        {"inputs": {"subject": {"step": "train-b", "checkpoint": "last"}}}, id="the input changes",
+    ),
+    pytest.param(
+        "evaluate", _authored_rows({"one": {"patches": {"params.seed": {"value": 1}}}, "two": {"patches": {"params.seed": {"value": 2}}}}),
+        _authored_rows({"one": {"patches": {"params.seed": {"value": 2}}}, "two": {"patches": {"params.seed": {"value": 1}}}}),
+        id="authored rows swap values",
+    ),
+    pytest.param("evaluate", {"label": "Evaluate"}, {"label": "Evaluate again", "group": ["Moved"]}, id="the step is renamed"),
+    pytest.param("train", {"label": "Train"}, {"label": "Train again"}, id="the Train is renamed"),
+])
+def test_a_plan_after_an_edit_of_a_step_is_that_of_a_compile_from_nothing(tmp_path, step, before, after):
+    """Caught: a row is used again though something it reads of its step, or of the step it reads, changed."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    for change in (before, after):
+        raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["steps"][step] |= deepcopy(change)
+        _save_steps(tmp_path / project, Project.model_validate(raw))
+        plan = folders.read_plan(project, revision=folders.read(project).revision).plan
+        whole = ProjectFolder(tmp_path, application_registries())
+        fresh = whole.read_plan(project, revision=None).plan
+        whole.close()
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics)
+        assert {row.key: content_digest(row) for row in plan.rows} == {row.key: content_digest(row) for row in fresh.rows}
+    folders.close()
+    if step == "train" and "sweep" in after:
+        places = {problem.authored_path for problem in plan.diagnostics if problem.authored_path is not None}
+        assert places == {f"/sweep/axes/missing/values/{index}" for index in range(3)}
 
 
 def test_a_step_compiles_again_when_the_card_that_holds_its_element_changes(tmp_path):
