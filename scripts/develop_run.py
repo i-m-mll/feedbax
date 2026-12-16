@@ -25,8 +25,8 @@ Each run drops the findings whose issues were closed. From each finding but an i
 that passed in a finished group; from an intermittent one, the tests that failed in none of the last `KEPT_RUNS`
 finished runs of their group, which the run records say, or are no longer collected. It closes the issues left with
 none. A failing test that a merge or unexplained finding knows is not rerun. Every other one is, as `settle` says,
-whatever else knows it: all of a group together, without the rest of the suite, and a timed test only while the
-machine is quiet. A test belongs to the finding its last failure gave it.
+whatever else knows it: all of a group together, without the rest of the suite. A test belongs to the finding its last
+failure gave it.
 An intermittent failure is commented on at the open issue whose title names the test, if there is one, and then files
 nothing. A merge or unexplained finding is filed whatever names its tests, and that issue gets a comment too. Issues
 carry the load and the swap in use at the start and end of each run they rest on.
@@ -75,14 +75,12 @@ from scripts.full_suite import (
     write_green_memo,
     xdist_args,
 )
-from scripts.post_merge import Job, Run, Wake
+from scripts.post_merge import Job, Run
 
 WALK_LIMIT = 30
 REPEATS = 3
 """Runs without the rest of the suite on each side of a merge before it is blamed. A test that fails with a fixed
 chance p on both sides fails three times and then passes three times with chance p³(1-p)³, at most 1 in 64."""
-QUIET_SECONDS = 30
-"""How often a run that waits to repeat a timed test reads the load again."""
 KEPT_RUNS = 30
 """Folders kept, newest first, of runs that tested their commit, and as many of runs that did not: about two days of
 merges. An intermittent finding ends when its test failed in none of as many finished runs."""
@@ -368,11 +366,6 @@ class Checkout:
             self.prepared = sha, self.prepare(self.path)
         return self.prepared[1]
 
-    def say(self, text: str) -> None:
-        print(text, flush=True)
-        with self.log.open("a", encoding="utf-8") as log:
-            log.write(f"\n{text}\n")
-
     def pytest(self, sha: str, group: Group, roots: Sequence[str], wanted: set[str] | None) -> pytest_watch.Result:
         """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given."""
         python = self.at(sha)
@@ -522,8 +515,6 @@ class RunRecord:
     """The tests whose reruns had mixed results."""
     blamed: dict[str, list[Failure]] = field(default_factory=dict)
     unattributed: list[Failure] = field(default_factory=list)
-    unsettled: list[Failure] = field(default_factory=list)
-    """Timed tests left to the next run, which was requested while this one waited for the machine to be quiet."""
     filed: list[str] = field(default_factory=list)
     commented: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
@@ -546,7 +537,7 @@ class Past:
         def tests(items: Iterable[dict]) -> frozenset[Failure]:
             return frozenset(Failure(item["group"], item["nodeid"]) for item in items)
 
-        lists = [data.get(name, []) for name in ("known", "not_reproduced", "intermittent", "unattributed", "unsettled")]
+        lists = [data.get(name, []) for name in ("known", "not_reproduced", "intermittent", "unattributed")]
         return cls(
             frozenset(group for group, code in data["group_exit_codes"].items() if code in pytest_watch.FINISHED),
             tests(item for items in (*lists, *data.get("blamed", {}).values()) for item in items),
@@ -682,16 +673,8 @@ def develop_run(
         _follow_up(findings, ledger, record)
         unknown = failures - findings.known()
         record.known = sorted(failures - unknown)
-        timed = {failure for failure in unknown if failure.group == "timed"}
-        if unknown - timed:
-            attribute(record, history, green, unknown - timed, checkout.failing, past, findings, ledger)
-        if timed:
-            try:
-                quiet = when_quiet(run, checkout.failing, checkout.say)
-                attribute(record, history, green, timed, quiet, past, findings, ledger)
-            except LaterMerge:
-                record.unsettled = sorted(timed)
-                checkout.say("Left the timed failures to the run a later merge has requested.")
+        if unknown:
+            attribute(record, history, green, unknown, checkout.failing, past, findings, ledger)
         file_one_run(record, past, findings, ledger)
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
@@ -706,27 +689,6 @@ def _reads_nothing_new(checkout: Path, green: Commit) -> bool:
 
 Repeat = Callable[[str, set[Failure]], set[Failure]]
 """Runs tests at a commit, without the rest of the suite; which of them failed."""
-
-
-class LaterMerge(Exception):
-    """A later merge requested a run while this one waited for the machine to be quiet."""
-
-
-def when_quiet(
-    run: Run, repeat: Repeat, say: Callable[[str], None], load: Callable[[], float] = lambda: os.getloadavg()[0]
-) -> Repeat:
-    """`repeat`, each time only once the one-minute load average is below half the machine's cores."""
-    limit = (os.cpu_count() or 1) / 2
-
-    def repeat_when_quiet(sha: str, tests: set[Failure]) -> set[Failure]:
-        if (now := load()) >= limit:
-            say(f"Waiting to repeat {len(tests)} timed tests until the load average, {now:.1f}, is below {limit:.1f}.")
-            while load() >= limit:
-                if run.wait(QUIET_SECONDS) is Wake.REQUEST:
-                    raise LaterMerge
-        return repeat(sha, tests)
-
-    return repeat_when_quiet
 
 
 def new_run_folder(runs: Path, name: str) -> Path:
