@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from math import prod
 from typing import Annotated, Literal
@@ -75,6 +76,9 @@ class FieldDescriptor(SharedModel):
     inline_values: tuple[JsonValue, ...] | None = None
     stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
     """The role of a coordinate on a planned stack port."""
+    levels: tuple[StrictStr, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The values a text coordinate may take, in their order. A reader that orders the coordinate's values follows it,
+    where the coordinate states it, and otherwise sorts them. A value outside it is refused."""
     step: StepLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     """The step label whose numbers the field holds. Its values are then renumbered for each request that reads them,
     checked against that request's inputs, and shown by name. An operation that copies them into a field that does not
@@ -84,6 +88,18 @@ class FieldDescriptor(SharedModel):
     def _step_holds_numbers(self) -> FieldDescriptor:
         if self.step is not None and (self.dtype != "int" or self.units is not None):
             raise ValueError(_STEP_VALUES)
+        return self
+
+    @model_validator(mode="after")
+    def _levels_order_text(self) -> FieldDescriptor:
+        if self.levels is None:
+            return self
+        if self.dtype not in (None, "text") or len(set(self.levels)) != len(self.levels):
+            raise ValueError("Levels are the distinct values of a text coordinate.")
+        if self.inline_values is not None and (
+            outside := {value for value in self.inline_values if value is not None and value not in self.levels}
+        ):
+            raise ValueError(f"Values outside the levels: {sorted(map(str, outside))}")
         return self
 
     @field_validator("inline_values", mode="before")
@@ -131,6 +147,14 @@ def without_stack_kind(variables: dict[str, FieldDescriptor]) -> dict[str, Field
 def element_axes(key: str, shape: tuple[int, ...]) -> tuple[str, ...]:
     """The element dimensions of the field ``key`` holding values of ``shape``: ``{key}:axis{i}`` for each axis."""
     return tuple(f"{key}:axis{index}" for index in range(len(shape)))
+
+
+def is_element_dimension(dim: str) -> bool:
+    """Whether ``dim`` indexes the elements of one value, as ``xy`` and a field's own ``{key}:axis{i}`` do."""
+    return dim == "xy" or _ELEMENT_AXIS.search(dim) is not None
+
+
+_ELEMENT_AXIS = re.compile(r":axis\d+$")
 
 
 def replicate_axis_index(dims: tuple[str, ...], after: str | None) -> int:

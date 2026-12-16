@@ -47,8 +47,9 @@ class DatasetPort(SharedModel):
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
     element_sizes: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """The size of each dimension that indexes a field's elements, such as ``xy`` and ``{key}:axis{i}``, where Plan
-    knows it."""
+    """The size of a dimension where it is known: a planned port knows those that index a field's elements, such as
+    ``xy`` and ``{key}:axis{i}``, and an operation's output keeps those of its inputs that it does not read across;
+    the port of a bound dataset knows every dimension's."""
 
     @field_validator("coordinates")
     @classmethod
@@ -183,7 +184,7 @@ class CoordinateValues(SharedModel):
 
 
 type DirectDatasetSelector = Literal[
-    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "task_variable", "task_variables",
+    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "field", "task_variable", "task_variables",
 ]
 type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
 
@@ -198,7 +199,7 @@ class DependentDatasetSelector(SharedModel):
 
 type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
-one of its values, values of one fixed coordinate, or one or several Task variables by the ids their Task document
+one of its values, values of one fixed coordinate, one variable or coordinate, or one or several Task variables by the ids their Task document
 gives them, whether the dataset holds each as a coordinate or a variable."""
 
 
@@ -233,9 +234,28 @@ class DatasetInputPort(DatasetPort):
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
+    every_variable: tuple[SelectorSetting, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Settings of ``selected_variables`` that, when absent, choose every variable of the input that meets their
+    requirement."""
+
+    def chosen_names(self, setting: str, value: str | None, available: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
+        """The variables of ``available`` that ``setting`` chooses: the one it names, or, when it is absent and listed
+        in ``every_variable``, each whose type, units and frame meet the setting's requirement."""
+        if value is not None:
+            return (value,)
+        if setting not in self.every_variable:
+            return ()
+        required = self.selected_variables[setting]
+        return tuple(
+            name for name, field in available.items()
+            if (required.dtype is None or field.dtype == required.dtype)
+            and all(getattr(required, attr) in (None, getattr(field, attr)) for attr in ("units", "frame"))
+        )
 
     @model_validator(mode="after")
     def _one_reading(self) -> "DatasetInputPort":
+        if unknown := set(self.every_variable) - self.selected_variables.keys():
+            raise ValueError(f"Every-variable settings that select no variable of this input: {sorted(unknown)}")
         if self.reads_across is not None:
             if self.takes != "all" or self.replicates != "map":
                 raise ValueError("An input that states what it reads across is not fed by takes or replicates.")

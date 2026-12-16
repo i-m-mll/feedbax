@@ -24,7 +24,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef, FieldDescriptor, OutputNotKept
 from feedbax.contracts.refusal import Refused
-from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
+from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, Selection, success_content_ref,
 )
@@ -164,7 +164,7 @@ def _dataset_inputs(
     request: DecodedRequest,
     bindings: Bindings,
     stack: ExitStack,
-    readers: Mapping[str, DatasetReader] = MappingProxyType({}),
+    readers: Mapping[str, DatasetReader | None] = MappingProxyType({}),
     input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
     *,
     held: ImmutableArtifactBlobProvider | None = None,
@@ -409,7 +409,7 @@ def run_job(
     made = {step.request.id: _made_in_job(step, ids) for step in steps}
     order = _depth_first({step.request.id: step for step in steps}, made)
     failed: dict[RequestId, dict[str, Any]] = {}
-    read: dict[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]] = {}
+    read: dict[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]] = {}
     with ExitStack() as stack:
         edge: dict[_Edge, Dataset] = {}
         for step in order:
@@ -497,7 +497,7 @@ def _operation(step: JobStep) -> ResolvedDeclaration[RegisteredOperation]:
     return cast("ResolvedDeclaration[RegisteredOperation]", step.operation)
 
 
-def _readers(step: JobStep) -> tuple[BaseModel | None, dict[str, DatasetReader]]:
+def _readers(step: JobStep) -> tuple[BaseModel | None, dict[str, DatasetReader | None]]:
     """The settings of a step's operation, and each role it reads as a dataset with its reader."""
     spec = step.request.spec
     if isinstance(spec, AnalysisRequestSpec):
@@ -509,8 +509,8 @@ def _readers(step: JobStep) -> tuple[BaseModel | None, dict[str, DatasetReader]]
         if isinstance(ports, tuple):
             raise OperationParametersInvalid(ports)
         return parameters, {
-            name: OperationReads(port, parameters, operation.value.setting_paths)
-            for name, port in ports.items() if isinstance(port, DatasetInputPort)
+            name: operation.value.reader(name, parameters) for name, port in ports.items()
+            if isinstance(port, DatasetInputPort)
         }
     if isinstance(spec, RenderRequestSpec):
         document = spec.document
@@ -521,7 +521,7 @@ def _readers(step: JobStep) -> tuple[BaseModel | None, dict[str, DatasetReader]]
 
 
 def _open_edge(
-    store: ImmutableArtifactBlobProvider, step: JobStep, readers: Mapping[str, DatasetReader],
+    store: ImmutableArtifactBlobProvider, step: JobStep, readers: Mapping[str, DatasetReader | None],
     made: Mapping[tuple[str, str], _Value], stack: ExitStack, held: ImmutableArtifactBlobProvider | None,
 ) -> dict[_Edge, Dataset]:
     """Each member a step reads at the job's edge, opened lazily from the Store, or from `held` where it is not
@@ -534,7 +534,7 @@ def _open_edge(
 
 def _run(
     store: ImmutableArtifactBlobProvider, order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
-    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]], edge: Mapping[_Edge, Dataset],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: dict[RequestId, dict[str, Any]], made_now: Callable[[JobStep, Mapping[str, _Output]], None],
     admission: Admission,
 ) -> None:
@@ -659,7 +659,7 @@ def _size(dataset: Dataset) -> tuple[int, int]:
 
 def _blocks(
     order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
-    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]], edge: Mapping[_Edge, Dataset],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: Mapping[RequestId, object], admission: Admission,
 ) -> Sequence[range | None] | memory.Refused | memory.Stopped:
     """Claim the job's predicted peak, and the blocks of replicates it runs in: one block, unless the grant is less
@@ -713,7 +713,7 @@ def _blocks(
     return tuple(range(start, min(start + size, replicates)) for start in range(0, replicates, size))
 
 
-def _maps_replicates(step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader]) -> bool:
+def _maps_replicates(step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader | None]) -> bool:
     """Whether a step is a map along the replicates of every input: an operation whose every input is a dataset, and
     which reads across the replicates of none."""
     if not isinstance(step.request.spec, AnalysisRequestSpec) or parameters is None:

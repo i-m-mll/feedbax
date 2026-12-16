@@ -1,7 +1,7 @@
 """Unit spellings and canonical magnitudes for authored expressions."""
 
 from dataclasses import dataclass
-from math import pi
+from math import isclose, pi
 import re
 from types import MappingProxyType
 
@@ -86,3 +86,22 @@ def unit_of(text: str) -> Unit | None:
         power = sign * int(match[2] or 1)
         dimensions, scale = dimensions.combine(symbol.dimensions, power), scale * symbol.scale**power
     return Unit(dimensions, scale)
+
+
+def combined_unit(first: str | None, second: str | None, *, divide: bool = False) -> str | None:
+    """The unit of the product, or with ``divide`` the quotient, of two fields' units, as the numbers are stored; None
+    when it cannot be stated truly, which is never dimensionless. Both read at scale 1, it is ``canonical_unit`` of
+    the combined dimensions. Otherwise it is the two spellings joined, when ``unit_of`` reads that text back with the
+    dimensions and scale of the combination. A unit that is not read gives None."""
+    if first is None or second is None or (left := unit_of(first)) is None or (right := unit_of(second)) is None:
+        return None
+    sign = -1 if divide else 1
+    dimensions = left.dimensions.combine(right.dimensions, sign)
+    scale = left.scale * right.scale**sign
+    if left.scale == 1 and right.scale == 1:
+        return canonical_unit(dimensions)
+    text = f"{first}{'/' if divide else '*'}{second}"
+    joined = unit_of(text)
+    if joined is None or joined.dimensions != dimensions or not isclose(joined.scale, scale, rel_tol=1e-12):
+        return None
+    return text

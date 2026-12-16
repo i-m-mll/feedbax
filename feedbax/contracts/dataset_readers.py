@@ -18,6 +18,8 @@ class OperationReads:
     port: DatasetInputPort
     parameters: BaseModel
     setting_paths: Mapping[str, SettingPath]
+    settings_read: frozenset[str] = frozenset()
+    """Fields the settings read that no port or selector names, such as the variables a formula names."""
 
 
 type DatasetReader = OperationReads | FigureDocument | TableDocument
@@ -49,6 +51,7 @@ def reader_fields(reader: DatasetReader, role: str, dimensions: Collection[str])
                 port, reader.parameters.model_dump(mode="json", by_alias=True), reader.setting_paths,
             )
         )
+        yield from (("params", name) for name in sorted(reader.settings_read))
     elif isinstance(reader, FigureDocument):
         for layer in reader.layers:
             if layer.role != role:

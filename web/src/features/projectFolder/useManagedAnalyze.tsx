@@ -4,7 +4,8 @@ import type { ShownPlan } from './shownPlan';
 import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayload';
-import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
+import { compositeInterior, elementsOfKind, isComposite, isOperation } from './analysisElements';
+import { Boxes, ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readAnalyzeValues, readStudioAnalyze } from '@/api/studioAnalyze';
@@ -230,7 +231,11 @@ export function useManagedAnalyze({
   const placed = placing?.scope === scope ? placing : undefined;
   const placedAs = (kind: Placing['kind']) => placed?.kind === kind && !analysis?.[kind]?.[placed.id]
     ? { [placed.id]: placed.value } : undefined;
-  const operations: NonNullable<AnalysisDocument['operations']> = { ...analysis?.operations, ...placedAs('operations') as AnalysisDocument['operations'] };
+  const elements: NonNullable<AnalysisDocument['operations']> = { ...analysis?.operations, ...placedAs('operations') as AnalysisDocument['operations'] };
+  const operations = elementsOfKind(elements, isOperation);
+  /** The Analyses placed as elements, each drawn as one closed card. */
+  const composites = elementsOfKind(elements, isComposite);
+  const interior = (name: string) => compositeInterior(composites[name], draft.documents, saved.composed);
   const views: NonNullable<AnalysisDocument['views']> = { ...analysis?.views, ...placedAs('views') as AnalysisDocument['views'] };
   const figures = Object.fromEntries(Object.entries(views).filter(([, view]) => !isTable(view))) as Record<string, FigureView>;
   const tables = Object.fromEntries(Object.entries(views).filter(([, view]) => isTable(view))) as Record<string, TableView>;
@@ -277,7 +282,7 @@ export function useManagedAnalyze({
   }
   /** The other Analyze cards' operation outputs, which a dataset role can be bound to. */
   const cardOutputs = () => steps.filter((other) => other.kind === 'analyze' && other.id !== key?.step).flatMap((card) =>
-    Object.entries(cardAnalysis(card.id)?.operations ?? {}).flatMap(([element, value]) =>
+    Object.entries(elementsOfKind(cardAnalysis(card.id)?.operations ?? {}, isOperation)).flatMap(([element, value]) =>
       products(value.operation).map(({ product, label }) => ({
         step: card.id, element, product, name: outputName(card.label, value.label, label),
       }))));
@@ -471,7 +476,8 @@ export function useManagedAnalyze({
     if (selected) void perform((current) => save(current, studioName('modelRemove'), { kind: 'remove', element: selected }));
   }, { enabled: editApplies && !!(operation || figure || table) });
 
-  const shown = (name: string) => labelOf(name in operations ? operations : views, name);
+  const shown = (name: string) => name in composites ? composites[name].label ?? interior(name).type
+    : labelOf(name in operations ? operations : views, name);
   const nameApplies = bindApplies && !!analysis && !!document;
   const canName = nameApplies;
   const namingNow = naming?.scope === scope ? naming : undefined;
@@ -558,6 +564,13 @@ export function useManagedAnalyze({
   }
   const items: CanvasNode[] = [
     ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: followedName(name) ?? inputName(name), glyph: <Database />, source: true })),
+    ...Object.keys(composites).map((name): CanvasNode => ({
+      id: name, selectionId: name, name: shown(name), glyph: <Boxes />, problem: problemOf(name),
+      ports: [
+        ...interior(name).inputs.map((id) => ({ id, name: humanizeLabel(id), direction: 'input' as const })),
+        ...interior(name).outputs.map((id) => ({ id, name: humanizeLabel(id), direction: 'output' as const })),
+      ],
+    })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.has(name) ? planned.get(name)!.status ?? null : undefined,
@@ -569,7 +582,7 @@ export function useManagedAnalyze({
   ];
   /** The source a wire dragged from `from` reads: a declared input, or an operation's product. */
   const draggedSource = ({ node, handle }: PortEnd): Source | undefined => node in declarations ? { input: node }
-    : operations[node] && handle !== null ? { element: node, product: handle } : undefined;
+    : (operations[node] || composites[node]) && handle !== null ? { element: node, product: handle } : undefined;
   const connect = canEdit && catalog?.document === document ? {
     verdict: (from: PortEnd, to: PortEnd): Verdict => {
       const source = draggedSource(from);
@@ -609,8 +622,8 @@ export function useManagedAnalyze({
     if (placing?.stored && !placedAt) setPlacing(undefined);
   }, [placing, placedAt]);
   const viewport = canvasViewportCommands(() => canvas.current, !!document);
-  const connections = [...Object.entries(operations), ...Object.entries(views)].flatMap(([target, value]) =>
-    Object.entries(value.inputs).map(([role, source]) => ({
+  const connections = [...Object.entries(elements), ...Object.entries(views)].flatMap(([target, value]) =>
+    Object.entries(value.inputs ?? {}).map(([role, source]) => ({
       id: JSON.stringify([target, role]), target, targetHandle: role,
       ...'input' in source ? { source: source.input } : { source: source.element, sourceHandle: source.product },
     })));
@@ -683,7 +696,8 @@ export function useManagedAnalyze({
     return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
   }
   /** The selected operation's settings as the catalog was read for them. */
-  const catalogParams = selected && catalogReady ? catalogAnalysis?.operations?.[selected]?.params : undefined;
+  const catalogOperation = selected && catalogReady ? catalogAnalysis?.operations?.[selected] : undefined;
+  const catalogParams = catalogOperation && isOperation(catalogOperation) ? catalogOperation.params : undefined;
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -795,7 +809,12 @@ export function useManagedAnalyze({
       },
     };
   }
-  const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
+  const composite = selected ? composites[selected] : undefined;
+  const compositeInspector = selected && composite && <Inspector name={shown(selected)}
+    type={<span {...helpAttributes('composite')}>{interior(selected).type}</span>}>
+    {selectedProblems.map((problem) => <ProblemRow key={JSON.stringify(problem)} problem={problem} />)}
+  </Inspector>;
+  const inspector = compositeInspector || selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
     type={operation ? <span {...helpAttributes(declarationHelpId(operation.operation))}>{definition?.label ?? operation.operation}</span>
       : figure ? <StudioName id="figures" /> : table ? <StudioName id="table" />
       : selectedInput!.kind === 'definition' ? <StudioName id="definitionRole" /> : humanizeLabel(selectedInput!.kind ?? 'dataset')}

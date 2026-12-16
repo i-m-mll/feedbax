@@ -1,14 +1,17 @@
 """Reductions and paired differences over named dataset dimensions."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 from math import prod
 from typing import Annotated
 
 import numpy as np
 from pydantic import BaseModel, Field
 
-from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port, selected_variable_failures
-from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
+from feedbax.analysis.operation_inputs import (
+    OperationParametersInvalid, candidate_variables, dataset_port, selected_variable_failures,
+)
+from feedbax.analysis.operations import DatasetOutput, OutputResolver, Resolved, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
@@ -16,6 +19,9 @@ from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
 
 
+VARIABLE_DIM = "variable"
+"""The leading dimension of a summary of several variables, whose coordinate names them."""
+_VARIABLE_COORDINATE = FieldDescriptor(dims=(VARIABLE_DIM,), dtype="text", label="Variable")
 _STATIC = {"feedbax": {"static": True}}
 _STATISTICS = {
     "mean": "Mean", "standard_deviation": "Standard deviation", "standard_error": "Standard error",
@@ -40,9 +46,9 @@ _DIFFERENCE = DatasetPort(
     variables={"difference": FieldDescriptor(dims=(), dtype="float", label="Difference")},
 )
 _VARIABLE = {"variable": FieldDescriptor(dims=(), dtype="float")}
-_DATASET = DatasetInputPort(label="Dataset", schema_ids="any", selected_variables=_VARIABLE)
+_INPUT = DatasetInputPort(label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",))
 _SUMMARY_INPUT = DatasetInputPort(
-    label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
+    label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",),
     selectors={"over": "dimensions", "by": "coordinates"}, reads_across=ReadsAcross(settings=("over",)),
 )
 _PEAK_INPUT = DatasetInputPort(
@@ -50,7 +56,7 @@ _PEAK_INPUT = DatasetInputPort(
     selectors={"over": "dimension"}, reads_across=ReadsAcross(settings=("over",)),
 )
 _DIFFERENCE_INPUT = DatasetInputPort(
-    label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
+    label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",),
     selectors={"baseline": "coordinate_value", "pair_by": "coordinates"},
     reads_across=ReadsAcross(settings=("baseline", "pair_by")),
 )
@@ -60,7 +66,14 @@ class VariableParameters(StrictModel):
     variable: Name = Field(description="Variable to read.", json_schema_extra=_STATIC)
 
 
-class SummaryParameters(VariableParameters):
+class EveryVariableParameters(StrictModel):
+    variable: Name | None = Field(
+        default=None, description="Variable to read. Without one, every float variable of the dataset.",
+        json_schema_extra=_STATIC,
+    )
+
+
+class SummaryParameters(EveryVariableParameters):
     over: tuple[Name, ...] = Field(min_length=1, description="Dimensions to reduce.", json_schema_extra=_STATIC)
     by: tuple[Name, ...] = Field(default=(), description="Coordinates to keep as groups.", json_schema_extra=_STATIC)
     ddof: int = Field(strict=True, ge=0, description="Degrees of freedom deducted from the observation count.")
@@ -79,7 +92,7 @@ class BaselineMember(StrictModel):
     value: CoordinateScalar
 
 
-class DifferenceParameters(VariableParameters):
+class DifferenceParameters(EveryVariableParameters):
     baseline: BaselineMember = Field(description="Coordinate and value that identify baseline members.", json_schema_extra=_STATIC)
     pair_by: tuple[Name, ...] = Field(
         default=(), description="Coordinates shared by a member and its baseline.", json_schema_extra=_STATIC,
@@ -97,6 +110,31 @@ def _quantity(field: FieldDescriptor, dims: tuple[str, ...], label: str) -> Fiel
     )
 
 
+def _shared(fields: tuple[FieldDescriptor, ...]) -> FieldDescriptor:
+    """The units, frame, quantity and time that every one of ``fields`` states alike."""
+    first = fields[0]
+    return first.model_copy(update={
+        attr: None for attr in ("units", "frame", "quantity", "trial_time")
+        if any(getattr(field, attr) != getattr(first, attr) for field in fields)
+    })
+
+
+def _union(fields: tuple[FieldDescriptor, ...]) -> tuple[str, ...]:
+    """Each dimension of ``fields`` once, in order of first appearance."""
+    return tuple(dict.fromkeys(dim for field in fields for dim in field.dims))
+
+
+def _chosen(
+    source: DatasetPort, parameters: EveryVariableParameters, fits: Callable[[FieldDescriptor], bool],
+) -> tuple[str, ...]:
+    """The variable a request names, or, without one, each float variable of the input that ``fits``."""
+    if parameters.variable is not None:
+        return (parameters.variable,)
+    return tuple(
+        name for name in _INPUT.chosen_names("variable", None, source.variables) if fits(source.variables[name])
+    )
+
+
 def _carried(source: DatasetPort, dimensions: tuple[str, ...]) -> dict:
     return {
         "coordinates": carried_coordinates(source.coordinates, frozenset(dimensions)),
@@ -107,17 +145,25 @@ def _carried(source: DatasetPort, dimensions: tuple[str, ...]) -> dict:
 def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> DatasetPort | tuple[ValidationFailure, ...]:
     assert isinstance(parameters, SummaryParameters)
     source = inputs["dataset"]
-    field = source.variables[parameters.variable]
     over, by = parameters.over, parameters.by
-    if len(set(over)) != len(over) or set(over) - set(field.dims):
+    names = _chosen(source, parameters, lambda field: set(over) <= set(field.dims))
+    if not names:
+        return _problem("over", "Choose dimensions of a float variable.")
+    fields = tuple(source.variables[name] for name in names)
+    several = parameters.variable is None and len(names) > 1
+    if several and VARIABLE_DIM in {*source.variables, *source.coordinates, *source.dimensions}:
+        return _problem("variable", f"The input already has a field or dimension named {VARIABLE_DIM}. Choose a variable.")
+    field = _shared(fields)
+    if len(set(over)) != len(over) or any(set(over) - set(each.dims) for each in fields):
         return _problem("over", "Choose distinct dimensions of the variable.")
-    remaining = tuple(dim for dim in field.dims if dim not in over)
+    dims_of = _union(fields)
+    remaining = tuple(dim for dim in dims_of if dim not in over)
     if len(set(by)) != len(by) or set(by).intersection(remaining):
         return _problem("by", "Choose distinct grouping coordinates with names outside the remaining dimensions.")
     groups = {}
     for name in by:
         coordinate = source.coordinates.get(name)
-        if coordinate is None or set(coordinate.dims) - set(field.dims) or coordinate.dtype == "complex":
+        if coordinate is None or set(coordinate.dims) - set(dims_of) or coordinate.dtype == "complex":
             return _problem("by", "Choose scalar coordinates along dimensions of the variable.")
         if coordinate.inline_values is not None and any(
             type(value) not in (str, int, float, bool, type(None)) for value in coordinate.inline_values
@@ -128,18 +174,19 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             if is_listed_set_family_key(name) and None in known:
                 return _problem("by", _missing(field=coordinate, name=name))
             values = np.asarray(known, dtype={"float": np.float64, "int": None, "bool": np.bool_}.get(coordinate.dtype, object))
-            distinct, _ = _distinct_labels(values)
+            distinct, _ = _distinct_labels(values, coordinate.levels)
             known = tuple(distinct.tolist())
-        groups[name] = coordinate.model_copy(update={"dims": (name,), "inline_values": known})
-    dims = (*remaining, *by)
+        groups[name] = grouped_field(coordinate, name, known)
+    dims = (*((VARIABLE_DIM,) if several else ()), *remaining, *by)
     carry = _carried(source, remaining)
+    named = {VARIABLE_DIM: _VARIABLE_COORDINATE.model_copy(update={"inline_values": names})} if several else {}
     return _SUMMARY.model_copy(update={
         **carry,
         "variables": {
             **{name: _quantity(field, dims, label) for name, label in _STATISTICS.items()},
             "count": _SUMMARY.variables["count"].model_copy(update={"dims": dims}),
         },
-        "coordinates": carry["coordinates"] | groups,
+        "coordinates": carry["coordinates"] | named | groups,
     })
 
 
@@ -165,31 +212,41 @@ def _peak_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Data
 def _difference_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> DatasetPort | tuple[ValidationFailure, ...]:
     assert isinstance(parameters, DifferenceParameters)
     source = inputs["dataset"]
-    field = source.variables[parameters.variable]
     coordinate = source.coordinates.get(parameters.baseline.coordinate)
-    if coordinate is None or set(coordinate.dims) - set(field.dims) or coordinate.dtype == "complex":
+    if coordinate is None or coordinate.dtype == "complex":
         return _problem("baseline", "Choose a scalar coordinate of the variable and a member of that coordinate.")
+    names = _chosen(source, parameters, lambda field: set(coordinate.dims) <= set(field.dims))
+    if not names or any(set(coordinate.dims) - set(source.variables[name].dims) for name in names):
+        return _problem("baseline", "Choose a scalar coordinate of the variable and a member of that coordinate.")
+    fields = tuple(source.variables[name] for name in names)
     if len(set(parameters.pair_by)) != len(parameters.pair_by) or parameters.baseline.coordinate in parameters.pair_by:
         return _problem("pair_by", "Choose distinct pairing coordinates other than the baseline coordinate.")
     for name in parameters.pair_by:
         other = source.coordinates.get(name)
         if other is None or other.dims != coordinate.dims or other.dtype == "complex":
             return _problem("pair_by", "Choose scalar coordinates with the same dimensions as the baseline coordinate.")
-    return _DIFFERENCE.model_copy(update={
-        **_carried(source, field.dims), "variables": {"difference": _quantity(field, field.dims, "Difference")},
-    })
+    variables = (
+        {"difference": _quantity(fields[0], fields[0].dims, "Difference")} if parameters.variable is not None
+        else {name: _quantity(field, field.dims, field.label or name) for name, field in zip(names, fields, strict=True)}
+    )
+    return _DIFFERENCE.model_copy(update={**_carried(source, _union(fields)), "variables": variables})
 
 
 def _resolve(
-    resolve: OutputResolver, dataset: Dataset, parameters: VariableParameters, *, selected_coordinates: tuple[str, ...] = (),
-) -> DatasetPort:
-    source = dataset_port(dataset, selected=(parameters.variable,), selected_coordinates=selected_coordinates)
-    if failures := selected_variable_failures(_DATASET, source, parameters):
+    resolve: OutputResolver, dataset: Dataset, parameters: BaseModel, port: DatasetInputPort,
+    *, selected_coordinates: tuple[str, ...] = (),
+) -> tuple[DatasetPort, DatasetPort]:
+    """The input's port as this dataset has it, and the output's port under ``parameters``."""
+    source = dataset_port(
+        dataset, selected=candidate_variables(port, parameters, dataset.descriptor.variables),
+        selected_coordinates=selected_coordinates,
+    )
+    if failures := selected_variable_failures(port, source, parameters):
         raise OperationParametersInvalid(failures)
     output = resolve({"dataset": source}, parameters)
     if isinstance(output, tuple):
         raise OperationParametersInvalid(output)
-    return output
+    return source, output
 
 
 def _result(
@@ -246,10 +303,32 @@ def _group_labels(
             labels = first.squeeze(axis)
             dims.pop(axis)
     flat = np.broadcast_to(_along(labels, tuple(dims), over), shape).reshape(-1)
-    return _distinct_labels(flat)
+    return _distinct_labels(flat, field.levels)
 
 
-def _distinct_labels(flat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def grouped_field(
+    coordinate: FieldDescriptor, name: str, members: tuple | None,
+) -> FieldDescriptor:
+    """The coordinate of the groups of ``coordinate``'s values: along ``name`` alone, listing ``members`` where known,
+    and stating those of its levels that are present."""
+    levels = coordinate.levels if members is None or coordinate.levels is None else tuple(
+        level for level in coordinate.levels if level in members
+    )
+    return coordinate.model_copy(update={"dims": (name,), "inline_values": members, "levels": levels})
+
+
+def _distinct_labels(flat: np.ndarray, levels: tuple[str, ...] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The distinct values of ``flat`` in order, and each one's position in them: in the order of ``levels`` where
+    stated, otherwise sorted."""
+    if levels is not None:
+        position = {level: index for index, level in enumerate(levels)}
+        unknown = {value for value in flat.tolist() if value is not None and value not in position}
+        if unknown:
+            raise ValueError(f"Values outside the levels: {sorted(map(str, unknown))}")
+        rank = np.fromiter((len(levels) if value is None else position[value] for value in flat.tolist()), dtype=np.intp, count=flat.size)
+        present, inverse = np.unique(rank, return_inverse=True)
+        names = [None if index == len(levels) else levels[index] for index in present.tolist()]
+        return np.asarray(names, dtype=object if None in names or flat.dtype.kind == "O" else None), inverse
     if flat.dtype.kind == "O":
         known = {(type(value), value): value for value in flat}
         distinct = sorted(known.values(), key=lambda value: (value is None, type(value).__name__, value))
@@ -278,41 +357,64 @@ def _moments(values: np.ndarray, *, ddof: int, scale: float) -> dict[str, np.nda
     }
 
 
+def _statistics(
+    data: np.ndarray, params: SummaryParameters, inverse: tuple[np.ndarray, ...], group_shape: tuple[int, ...],
+) -> dict[str, np.ndarray]:
+    """One variable's statistics, from its members along the last axis, by group when the request has any."""
+    moments = partial(_moments, ddof=params.ddof, scale=params.bounds_scale)
+    if not params.by:
+        return moments(data)
+    result_shape = (*data.shape[:-1], *group_shape)
+    statistics = {name: np.full(result_shape, np.nan) for name in _STATISTICS}
+    statistics["count"] = np.zeros(result_shape, dtype=np.int64)
+    if not data.shape[-1]:
+        return statistics
+    cells = np.ravel_multi_index(inverse, group_shape)
+    order = np.argsort(cells, kind="stable")
+    present, starts = np.unique(cells[order], return_index=True)
+    for cell, start, stop in zip(present, starts, (*starts[1:], len(order)), strict=True):
+        index = (Ellipsis, *np.unravel_index(cell, group_shape))
+        for name, array in moments(data[..., order[start:stop]]).items():
+            statistics[name][index] = array
+    return statistics
+
+
 @operation(settings=SummaryParameters, label="Summarize")
 def summarize(
     dataset: Annotated[Dataset, _SUMMARY_INPUT],
     params: SummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Summary", carries="dataset", resolve=_summary_port)]:
-    """Summarize a float variable over named dimensions, excluding NaN samples from each group."""
-    port = _resolve(_summary_port, dataset, params)
-    dims = dataset.descriptor.variables[params.variable].dims
-    remaining = tuple(dim for dim in dims if dim not in params.over)
+    """Summarize each float variable, or the one named, over named dimensions, excluding NaN samples from each group.
+    Several variables are stacked along a leading ``variable`` dimension."""
+    source, port = _resolve(_summary_port, dataset, params, _SUMMARY_INPUT)
+    names = _chosen(source, params, lambda field: set(params.over) <= set(field.dims))
     shape = dataset.descriptor.dimensions
     reduced = tuple(shape[dim] for dim in params.over)
-    retained = tuple(shape[dim] for dim in remaining)
-    values = np.asarray(dataset.data(params.variable))
-    data = _along(values, dims, (*remaining, *params.over)).reshape((*retained, prod(reduced)))
-    if not params.by:
-        return _result(dataset, port, _moments(data, ddof=params.ddof, scale=params.bounds_scale), {})
-
     groups, inverse = {}, []
     for name in params.by:
         groups[name], indices = _group_labels(dataset, name, params.over, reduced)
         inverse.append(indices)
     group_shape = tuple(len(labels) for labels in groups.values())
-    result_shape = (*retained, *group_shape)
-    statistics = {name: np.full(result_shape, np.nan) for name in _STATISTICS}
-    statistics["count"] = np.zeros(result_shape, dtype=np.int64)
-    if not prod(reduced):
-        return _result(dataset, port, statistics, groups)
-    cells = np.ravel_multi_index(tuple(inverse), group_shape)
-    order = np.argsort(cells, kind="stable")
-    present, starts = np.unique(cells[order], return_index=True)
-    for cell, start, stop in zip(present, starts, (*starts[1:], len(order)), strict=True):
-        index = (Ellipsis, *np.unravel_index(cell, group_shape))
-        for name, array in _moments(data[..., order[start:stop]], ddof=params.ddof, scale=params.bounds_scale).items():
-            statistics[name][index] = array
-    return _result(dataset, port, statistics, groups)
+    results, remaining = [], []
+    for name in names:
+        dims = dataset.descriptor.variables[name].dims
+        remaining.append(tuple(dim for dim in dims if dim not in params.over))
+        values = np.asarray(dataset.data(name))
+        data = _along(values, dims, (*remaining[-1], *params.over)).reshape((*(shape[dim] for dim in remaining[-1]), prod(reduced)))
+        results.append(_statistics(data, params, tuple(inverse), group_shape))
+    if VARIABLE_DIM not in port.coordinates:
+        return _result(dataset, port, results[0], groups)
+    union = tuple(dict.fromkeys(dim for dims in remaining for dim in dims))
+    return _result(dataset, port, {
+        stat: np.stack([
+            np.broadcast_to(
+                _along(result[stat], (*dims, *params.by), (*union, *params.by)),
+                (*(shape[dim] for dim in union), *group_shape),
+            )
+            for result, dims in zip(results, remaining, strict=True)
+        ])
+        for stat in results[0]
+    }, {**groups, VARIABLE_DIM: np.asarray(names)})
 
 
 @operation(settings=PeakParameters, label="Peak")
@@ -323,7 +425,7 @@ def peak(
     "peak", _PEAK, label="Peak", carries="dataset", resolve=_peak_port, resolved_dtypes=frozenset({"peak_at"}),
 )]:
     """Take each maximum and the coordinate of its first occurrence along a dimension."""
-    port = _resolve(_peak_port, dataset, params, selected_coordinates=(params.over,))
+    _, port = _resolve(_peak_port, dataset, params, _PEAK_INPUT, selected_coordinates=(params.over,))
     dims = dataset.descriptor.variables[params.variable].dims
     axis = dims.index(params.over)
     values = np.asarray(dataset.data(params.variable))
@@ -365,15 +467,22 @@ def _pair_positions(dataset: Dataset, params: DifferenceParameters) -> np.ndarra
 def difference(
     dataset: Annotated[Dataset, _DIFFERENCE_INPUT],
     params: DifferenceParameters,
-) -> Annotated[Dataset, DatasetOutput("difference", _DIFFERENCE, label="Difference", carries="dataset", resolve=_difference_port)]:
-    """Subtract the matching baseline from each member, pairing other dimensions with themselves."""
-    port = _resolve(_difference_port, dataset, params)
-    dims = dataset.descriptor.variables[params.variable].dims
+) -> Annotated[Dataset, DatasetOutput(
+    "difference", Resolved(_DIFFERENCE.schema_ids[0]), label="Difference", carries="dataset", resolve=_difference_port,
+)]:
+    """Subtract the matching baseline from each member of each float variable, or of the one named, pairing other
+    dimensions with themselves."""
+    source, port = _resolve(_difference_port, dataset, params, _DIFFERENCE_INPUT)
     paired = dataset.descriptor.coords[params.baseline.coordinate].dims
-    remaining = tuple(dim for dim in dims if dim not in paired)
-    values = np.asarray(dataset.data(params.variable))
+    names = _chosen(source, params, lambda field: set(paired) <= set(field.dims))
+    positions = _pair_positions(dataset, params)
     shape = tuple(dataset.descriptor.dimensions[dim] for dim in paired)
-    moved = _along(values, dims, (*remaining, *paired))
-    flat = moved.reshape((*moved.shape[:len(remaining)], prod(shape)))
-    differences = (flat - np.take(flat, _pair_positions(dataset, params), axis=-1)).reshape(moved.shape)
-    return _result(dataset, port, {"difference": _along(differences, (*remaining, *paired), dims)}, {})
+    arrays = {}
+    for name in names:
+        dims = dataset.descriptor.variables[name].dims
+        remaining = tuple(dim for dim in dims if dim not in paired)
+        moved = _along(np.asarray(dataset.data(name)), dims, (*remaining, *paired))
+        flat = moved.reshape((*moved.shape[:len(remaining)], prod(shape)))
+        differences = (flat - np.take(flat, positions, axis=-1)).reshape(moved.shape)
+        arrays["difference" if params.variable is not None else name] = _along(differences, (*remaining, *paired), dims)
+    return _result(dataset, port, arrays, {})

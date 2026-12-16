@@ -3,6 +3,22 @@
     "dt": 0.01,
     "domain": "translational"
   },
+  "feedbax.builtins.arrange_operation.ArrangeParameters": {
+    "dimension": "trial",
+    "variables": null
+  },
+  "feedbax.builtins.bin_operation.BinParameters": {
+    "other": null,
+    "variables": null
+  },
+  "feedbax.builtins.bin_operation.BinRange": {},
+  "feedbax.builtins.compute_operation.ComputeParameters": {
+    "names": {},
+    "shape": []
+  },
+  "feedbax.builtins.compute_operation.NameSource": {
+    "input": null
+  },
   "feedbax.builtins.control.continuous._DerivativeConfig": {
     "dt": 0.01,
     "n_dims": 1,
@@ -91,6 +107,7 @@
     "centering": "mean",
     "normalization": "none"
   },
+  "feedbax.builtins.fit_operation.FitParameters": {},
   "feedbax.builtins.linear_operations.InducedGainParameters": {
     "tolerance": 1e-08,
     "max_iterations": 10000
@@ -404,10 +421,12 @@
   "feedbax.builtins.select_operation.ValueSelection": {},
   "feedbax.builtins.summary_operations.BaselineMember": {},
   "feedbax.builtins.summary_operations.DifferenceParameters": {
+    "variable": null,
     "pair_by": []
   },
   "feedbax.builtins.summary_operations.PeakParameters": {},
   "feedbax.builtins.summary_operations.SummaryParameters": {
+    "variable": null,
     "by": [],
     "bounds_scale": 1.0
   },
@@ -533,9 +552,16 @@
     },
     "grad_clip": 1.0
   },
+  "feedbax.builtins.window_operation.WindowParameters": {
+    "measured_in": null,
+    "first": 0,
+    "name": "offset",
+    "variables": null
+  },
   "feedbax.contracts.analysis_document.AnalysisPayload[Union[StoredFigureDocument, FigureTemplateRef, DocumentReference]]": {
     "inputs": {},
     "operations": {},
+    "outputs": {},
     "views": {}
   },
   "feedbax.contracts.analysis_document.AnalyzeDatasetInput": {
@@ -544,7 +570,14 @@
   "feedbax.contracts.analysis_document.AnalyzeDefinitionInput": {},
   "feedbax.contracts.analysis_document.AnalyzeModelInput": {},
   "feedbax.contracts.analysis_document.AnalyzeTaskInput": {},
+  "feedbax.contracts.analysis_document.CompositeElement": {
+    "differences": {},
+    "inputs": {},
+    "label": null,
+    "keep": null
+  },
   "feedbax.contracts.analysis_document.FigureElement[Union[StoredFigureDocument, FigureTemplateRef, DocumentReference]]": {},
+  "feedbax.contracts.analysis_document.InlineAnalysis": {},
   "feedbax.contracts.analysis_document.OperationDataset": {
     "unresolved": null
   },

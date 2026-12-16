@@ -259,3 +259,18 @@ def test_a_resolved_output_takes_its_fields_from_its_resolver_and_the_run_is_hel
     np.testing.assert_array_equal(run(params).data("pace"), [0.0, 1.0, 2.0])
     with pytest.raises(ValueError, match="pace"):
         run(params.model_copy(update={"misnamed": True}))
+
+
+def test_an_output_keeps_the_sizes_of_the_dimensions_its_operation_does_not_read_across():
+    """Caught: a formula after a Select cannot be typed at Plan because the Select's output loses the size of xy, or a
+    Select along xy keeps the size it changed."""
+    port = DatasetPort(
+        schema_ids=("tests.velocity",),
+        variables={"velocity": FieldDescriptor(dims=("trial", "xy"), dtype="float")},
+        coordinates={"xy": FieldDescriptor(dims=("xy",), dtype="text")},
+        element_sizes={"xy": 2},
+    )
+    select = _operation("feedbax.select")
+    along = {"kind": "position", "from": 1}
+    assert select.resolve_output({"dataset": port}, _params("feedbax.select", dimension="trial", selection=along)).element_sizes == {"xy": 2}
+    assert select.resolve_output({"dataset": port}, _params("feedbax.select", dimension="xy", selection=along)).element_sizes == {}
