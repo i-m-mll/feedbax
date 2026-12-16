@@ -1,163 +1,128 @@
-import { expect, it } from 'vitest';
-import type { PlanStepView } from '@/features/pipeline/planView';
-import { layoutPipelineMap, mapAnchor, mapCardWidth } from './pipelineMapLayout';
-import { everyGroup, mapGroupId, mapGroups, mapScene } from './mapGroups';
+import { describe, expect, it } from 'vitest';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { mapEdgePath, mapPlacer, type MapBox, type MapCardFrame } from './pipelineMapPlacement';
-import { placePipelineMap } from './pipelineMapWorker';
+import type { PlanStepView } from '@/features/pipeline/planView';
+import { layoutPipelineMap, mapAnchor, type MapPoint } from './pipelineMapLayout';
+import { mapGroupId, mapGroups, mapScene } from './mapGroups';
+import { mapPlacer, type MapCardFrame, type MapPlacement, type MapWireStyle } from './pipelineMapPlacement';
+import everyGroupOpen from './fixtures/map-every-group-open.json';
+import inputRows from './fixtures/map-input-rows.json';
 
-function step(id: string, ...sources: string[]): PlanStepView {
-  return {
-    id, label: id, kind: 'evaluate', sweeps: [], runs: [],
-    inputs: sources.map((source, index) => ({ id: `in-${index}`, sourceStepId: source, sourceLabel: source })),
-  };
+/** A map captured from rlrmp3: its steps in the author's order, the groups drawn closed, and each card's drawn frame. */
+interface Capture {
+  steps: { id: string; group: string[]; inputs: { id: string; source: string; terms?: string[] }[] }[];
+  collapsed: string[][];
+  frames: Record<string, { width: number; height: number; anchors: Record<string, number[]> }>;
 }
 
-function frames(steps: readonly PlanStepView[]) {
-  return new Map<string, MapCardFrame>(steps.map(({ id }) => [id, {
-    width: mapCardWidth, height: 80,
-    anchors: new Map([[mapAnchor(id, 'in'), { x: 0, y: 20 }], [mapAnchor(id, 'out'), { x: mapCardWidth, y: 20 }]]),
+function loaded(capture: Capture, without?: string) {
+  const steps: PlanStepView[] = capture.steps.filter(({ id }) => id !== without).map(({ id, group, inputs }) => ({
+    id, label: id, kind: 'analyze', sweeps: [], runs: [], ...group.length && { group },
+    inputs: inputs.map(({ id: input, source, terms }) => ({ id: input, sourceStepId: source, sourceLabel: source, ...terms && { subset: { terms } } })),
+  }));
+  const stored = capture.collapsed.map((path) => {
+    if (path.length !== 1) throw new Error('a fixture closes only top-level groups');
+    return { name: path[0], collapsed: true as const };
+  });
+  const scene = mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps, stored));
+  const frames = new Map<string, MapCardFrame>(Object.entries(capture.frames).map(([id, { width, height, anchors }]) => [id, {
+    width, height, anchors: new Map(Object.entries(anchors).map(([anchor, [x, y]]) => [anchor, { x, y }])),
   }]));
+  return { steps, scene, frames };
 }
 
-async function place(steps: PlanStepView[]) {
-  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), []), frames(steps));
-  return placement.cards;
-}
+const elk = new ELK();
+const captures = { 'every group open': everyGroupOpen, 'input rows and closed groups': inputRows } as Record<string, Capture>;
+const styles: MapWireStyle[] = ['group', 'each'];
 
-it('puts a step that reads no other step in the column before the step that reads it', async () => {
-  const steps = [step('train'), step('evaluate', 'train'), step('analyse', 'evaluate'), step('figure'),
-    step('report', 'analyse', 'figure')];
-  const cards = await place(steps);
-  expect(cards.get('figure')!.x).toBe(cards.get('analyse')!.x);
-  expect(cards.get('figure')!.x).toBeGreaterThan(cards.get('train')!.x);
+type Box = MapPoint & { width: number; height: number };
+const boxes = ({ cards }: MapPlacement, frames: ReadonlyMap<string, MapCardFrame>) =>
+  new Map([...cards].map(([id, at]): [string, Box] => [id, { ...at, width: frames.get(id)!.width, height: frames.get(id)!.height }]));
+const near = (a: MapPoint, b: MapPoint) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1;
+
+describe.each(Object.entries(captures))('%s', (_, capture) => {
+  describe.each(styles)('wires by %s', (style) => {
+    const placed = (async () => {
+      const { scene, frames } = loaded(capture);
+      return { scene, frames, placement: await mapPlacer(() => elk)(scene, frames, style) };
+    })();
+
+    // Catches: a wire routed through a card, or routes read in a frame's coordinates rather than the map's.
+    it('routes every wire from its source\'s port to its reader\'s, through no other card', async () => {
+      const { frames, placement } = await placed;
+      const cards = boxes(placement, frames);
+      for (const wire of placement.wires.values()) {
+        const { points } = wire;
+        expect(points.length, wire.id).toBeGreaterThan(1);
+        const port = (card: string, anchor: string) => {
+          const at = cards.get(card)!, offset = frames.get(card)!.anchors.get(anchor)!;
+          return { x: at.x + offset.x, y: at.y + offset.y };
+        };
+        if (cards.has(wire.from)) expect(near(points[0], port(wire.from, mapAnchor(wire.from, 'out'))), wire.id).toBe(true);
+        if (cards.has(wire.to)) expect(near(points.at(-1)!, port(wire.to, mapAnchor(wire.to, 'in', wire.row ?? undefined))), wire.id).toBe(true);
+        for (const [id, box] of cards) {
+          if (id === wire.from || id === wire.to) continue;
+          for (let index = 1; index < points.length; index += 1) {
+            const a = points[index - 1], b = points[index];
+            const through = Math.max(a.x, b.x) > box.x + 1 && Math.min(a.x, b.x) < box.x + box.width - 1 &&
+              Math.max(a.y, b.y) > box.y + 1 && Math.min(a.y, b.y) < box.y + box.height - 1;
+            expect(through, `${wire.id} through ${id}`).toBe(false);
+          }
+        }
+      }
+    });
+
+    it('overlaps no two cards', async () => {
+      const { frames, placement } = await placed;
+      const cards = [...boxes(placement, frames)];
+      for (const [index, [a, p]] of cards.entries()) {
+        for (const [b, q] of cards.slice(index + 1)) {
+          expect(p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height && q.y < p.y + p.height, `${a} and ${b}`).toBe(false);
+        }
+      }
+    });
+
+    it('puts a step in a later column than every step it reads in its group', async () => {
+      const { scene, placement } = await placed;
+      const group = new Map(capture.steps.map(({ id, group }) => [id, JSON.stringify(group)]));
+      const inGroup = scene.edges.filter(({ from, to }) => group.has(from) && group.get(from) === group.get(to));
+      expect(inGroup.length).toBeGreaterThan(0);
+      for (const { from, to } of inGroup) expect(placement.cards.get(to)!.x, `${from} to ${to}`).toBeGreaterThan(placement.cards.get(from)!.x);
+    });
+  });
 });
 
-it('draws unconnected chains apart, though the author interleaved them', async () => {
-  const steps = [step('a1'), step('b1'), step('a2', 'a1'), step('b2', 'b1'), step('a3', 'a2'), step('b3', 'b2')];
-  const cards = await place(steps);
-  const box = (ids: string[]) => {
-    const xs = ids.map((id) => cards.get(id)!.x);
-    const ys = ids.map((id) => cards.get(id)!.y);
-    return { left: Math.min(...xs), right: Math.max(...xs) + mapCardWidth, top: Math.min(...ys), bottom: Math.max(...ys) + 80 };
-  };
-  const a = box(['a1', 'a2', 'a3']);
-  const b = box(['b1', 'b2', 'b3']);
-  const overlap = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-  expect(overlap).toBe(false);
-});
-
-it('keeps every column in its place as cards grow taller', async () => {
-  const steps = [step('train'), step('train_b'), step('conditions', 'train'), step('conditions_b', 'train'), step('analyze', 'conditions')];
-  const scene = mapScene(layoutPipelineMap({ steps, edges: [] }), []);
-  const columns = async (height: (id: string) => number) => {
-    const sized = new Map([...frames(steps)].map(([id, frame]) => [id, { ...frame, height: height(id) }]));
-    const { cards } = await placePipelineMap(scene, sized);
-    return steps.map(({ id }) => cards.get(id)!.x);
-  };
-  const short = await columns(() => 36);
-  const tall = await columns((id) => id === 'train' ? 68 : 89);
-  tall.forEach((x, index) => expect(x).toBeCloseTo(short[index], 3));
-});
-
-it('keeps the author order between steps nothing else orders', async () => {
-  const above = async (first: string, second: string) => {
-    const cards = await place([step(first), step(second), step('compare', 'one', 'two')]);
-    return cards.get(first)!.y < cards.get(second)!.y;
-  };
-  expect(await above('one', 'two')).toBe(true);
-  expect(await above('two', 'one')).toBe(true);
-});
-
-it('ends an edge into an input with a row at that row, and others at the card', async () => {
-  const reader = step('evaluate', 'train');
-  const subset = { ...reader, inputs: [{ ...reader.inputs[0], subset: { terms: ['seed 1'] } }] };
-  const steps = [step('train'), subset];
-  const layout = layoutPipelineMap({ steps, edges: [] });
-  const [edge] = layout.edges;
-  const drawn = frames(steps);
-  const row = { x: 0, y: 64 };
-  const card = drawn.get('evaluate')!;
-  const withRow = new Map(drawn).set('evaluate', { ...card, anchors: new Map([...card.anchors, [mapAnchor('evaluate', 'in', edge.row!), row]]) });
-  const cards = (await placePipelineMap(mapScene(layout, []), withRow)).cards;
-  const end = (shown: typeof edge) => mapEdgePath(shown, cards, withRow)!.split(' ').slice(-2).map(Number);
-  const target = cards.get('evaluate')!;
-  expect(end(edge)).toEqual([target.x + row.x, target.y + row.y]);
-  expect(end({ ...edge, row: null })).toEqual([target.x, target.y + 20]);
-});
-
-it('draws a group\'s cards inside its frame, apart from the cards of the other chain it is laid out with', async () => {
-  const grouped = (id: string, group: string, ...sources: string[]) => ({ ...step(id, ...sources), group: [group] });
-  const steps = [step('a1'), step('b1'), grouped('a2', 'Imported', 'a1'), step('b2', 'b1', 'a2'), grouped('a3', 'Imported', 'b1')];
-  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps)), frames(steps));
-  const frame = placement.frames.get(mapGroupId(['Imported']))!;
-  const inside = (id: string) => {
-    const { x, y } = placement.cards.get(id)!;
-    return x >= frame.x && y >= frame.y && x + mapCardWidth <= frame.x + frame.width && y + 80 <= frame.y + frame.height;
-  };
-  expect(['a2', 'a3'].every(inside)).toBe(true);
-  expect(['a1', 'b1', 'b2'].some(inside)).toBe(false);
-});
-
-// Catches: a group of unconnected chains drawn as one tall column of cards.
-it('packs a group\'s unconnected chains into rows, its chains still reading left to right', async () => {
-  const grouped = (id: string, ...sources: string[]) => ({ ...step(id, ...sources), group: ['Imported'] });
-  const pairs = Array.from({ length: 9 }, (_, index) => [grouped(`a${index}`, 'load'), grouped(`b${index}`, `a${index}`)]).flat();
-  const steps = [step('load'), ...pairs, step('report', ...pairs.filter(({ id }) => id.startsWith('b')).map(({ id }) => id))];
-  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps)), frames(steps));
-  const frame = placement.frames.get(mapGroupId(['Imported']))!;
-  expect(frame.width).toBeGreaterThan(frame.height);
-  const x = (id: string) => placement.cards.get(id)!.x;
-  expect(x('load')).toBeLessThan(frame.x);
-  expect(x('report')).toBeGreaterThan(frame.x + frame.width - 1);
-  for (let index = 0; index < 9; index += 1) expect(x(`a${index}`)).toBeLessThan(x(`b${index}`));
-});
-
-/** A study of three levels: two packed child groups, one of which holds a packed group of its own, beside a group on a cycle. */
-function nestedStudy() {
-  const at = (group: string[]) => (id: string, ...sources: string[]) => ({ ...step(id, ...sources), group });
-  const bank = at(['Pilot', 'Bank']), responses = at(['Pilot', 'Bank', 'Responses']), refs = at(['Pilot', 'References']);
-  const cycle = at(['Cycle']);
-  return [
-    step('load'), bank('probe', 'load'), responses('score', 'probe'), responses('push', 'probe'), refs('nominal', 'load'),
-    refs('window', 'nominal'), cycle('in', 'load'), step('middle', 'in'), cycle('out', 'middle'), step('report', 'score', 'push', 'window', 'out'),
-  ];
-}
-
-const within = (inner: MapBox | { x: number; y: number; width: number; height: number }, outer: MapBox) =>
-  inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
-const overlap = (a: MapBox, b: MapBox) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-
-// Catches: a nested frame drawn outside its parent's, a card outside its own group's frame, or sibling frames overlapping.
-it('draws each child frame inside its parent\'s, each card inside its own group\'s frame, and siblings apart', async () => {
-  const steps = nestedStudy();
-  const groups = mapGroups(steps);
-  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), groups), frames(steps));
-  const frame = (path: string[]) => placement.frames.get(mapGroupId(path))!;
-  for (const group of everyGroup(groups)) {
-    const box = frame([...group.path]);
-    expect(box, group.path.join('/')).toBeDefined();
-    if (group.path.length > 1) expect(within(box, frame(group.path.slice(0, -1)))).toBe(true);
-    for (const { id } of group.steps) expect(within({ ...placement.cards.get(id)!, width: mapCardWidth, height: 80 }, box), id).toBe(true);
-    for (const [index, child] of group.groups.entries()) {
-      for (const other of group.groups.slice(index + 1)) expect(overlap(frame([...child.path]), frame([...other.path]))).toBe(false);
+// Catches: the author's order lost to crossing minimisation, so that removing one step shuffles cards elsewhere.
+it('reorders no card within its column when a step that nothing reads is removed', async () => {
+  const capture = inputRows as Capture;
+  const place = mapPlacer(() => elk);
+  const columns = (placement: MapPlacement) => [...placement.cards];
+  const { scene, frames } = loaded(capture);
+  const before = new Map(columns(await place(scene, frames)));
+  const read = new Set(capture.steps.flatMap(({ inputs }) => inputs.map(({ source }) => source)));
+  const leaves = capture.steps.filter(({ id, inputs }) => !read.has(id) && inputs.length).filter((_, index) => index % 6 === 0);
+  expect(leaves.length).toBe(7);
+  for (const leaf of leaves) {
+    const removed = loaded(capture, leaf.id);
+    const after = columns(await place(removed.scene, removed.frames));
+    for (const [a, p] of after) {
+      for (const [b, q] of after) {
+        const was = [before.get(a)!, before.get(b)!];
+        const column = Math.abs(was[0].x - was[1].x) < 2 && Math.abs(p.x - q.x) < 2;
+        if (column) expect((was[0].y - was[1].y) * (p.y - q.y) >= 0, `${a} and ${b} without ${leaf.id}`).toBe(true);
+      }
     }
   }
-  expect(overlap(frame(['Pilot']), frame(['Cycle']))).toBe(false);
 });
 
-// Catches: a change inside one packed group laying out again groups it does not hold.
-it('lays out again only the runs that hold a packed group toggled', async () => {
-  const steps = nestedStudy();
-  const elk = new ELK();
-  const laid: string[] = [];
-  const place = mapPlacer(() => ({ layout: (graph) => { laid.push(graph.id); return elk.layout(graph); } }));
-  const layout = layoutPipelineMap({ steps, edges: [] });
-  const sizes = frames(steps);
-  await place(mapScene(layout, mapGroups(steps)), sizes);
-  expect(laid.sort()).toEqual(['map', mapGroupId(['Pilot']), mapGroupId(['Pilot', 'Bank']), mapGroupId(['Pilot', 'Bank', 'Responses']),
-    mapGroupId(['Pilot', 'References'])].sort());
-  laid.length = 0;
-  await place(mapScene(layout, mapGroups(steps, [{ name: 'Pilot', groups: [{ name: 'Bank', groups: [{ name: 'Responses', collapsed: true }] }] }])), sizes);
-  expect(laid.sort()).toEqual(['map', mapGroupId(['Pilot']), mapGroupId(['Pilot', 'Bank'])].sort());
+// Catches: a layout that depends on more than its input, or an input seen again laid out again.
+it('places the same input the same way, laying it out once', async () => {
+  let calls = 0;
+  const place = mapPlacer(() => ({ layout: (graph) => { calls += 1; return elk.layout(graph); } }));
+  const first = loaded(inputRows as Capture), second = loaded(inputRows as Capture);
+  const a = await place(first.scene, first.frames);
+  const b = await place(second.scene, second.frames);
+  expect(calls).toBe(1);
+  expect(await mapPlacer(() => new ELK())(second.scene, second.frames)).toEqual(a);
+  expect(b).toBe(a);
+  expect(a.frames.has(mapGroupId(['Hold pilot']))).toBe(true);
 });
