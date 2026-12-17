@@ -35,7 +35,7 @@ from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support import external_method_witness
-from tests.support.checked_runs import checked_train_runs
+from tests.support.checked_runs import checked_train_runs, window_request
 from tests.support.git_fixtures import git_repository
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import until_exists, wait_until
@@ -157,7 +157,7 @@ def _project_backend(
 
         def checked(revision: str) -> dict:
             return checked_train_runs(
-                lambda path: browser.open(Request(f"{origin}/api{path}", headers={"Origin": origin}), timeout=HANG_SECONDS),
+                lambda path, body=None: browser.open(window_request(f"{origin}/api{path}", body, origin), timeout=HANG_SECONDS),
                 location.project_id, revision,
             )
 

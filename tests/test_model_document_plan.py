@@ -1054,7 +1054,7 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
             assert resolved.payload["settings"]["optimizer"]["learning_rate"]["value"] == pytest.approx(expected)
             assert resolved.sources["/payload" + field_path].kind == "sweep_value"
 
-        body = {"revision": reopened["revision"]}
+        body = {"step": "train", "revision": reopened["revision"]}
         def edit(text):
             return client.post(endpoint, json=body | {"field": field_path, "edit": {"kind": "text", "text": text}}).json()
 
