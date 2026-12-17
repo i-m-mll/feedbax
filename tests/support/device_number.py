@@ -79,4 +79,50 @@ def boot(monkeypatch: pytest.MonkeyPatch, *volumes: Path, device: int = FIRST_BO
         return renumbered(info) if inside(_descriptor_path(descriptor)) else info
 
     monkeypatch.setattr(os, "fstat", fstat)
+    original_scandir = os.scandir
+
+    def scandir(path=".") -> _Entries:
+        return _Entries(original_scandir(path), _stat_path(path, None), renumbered, inside)
+
+    monkeypatch.setattr(os, "scandir", scandir)
     return current
+
+
+class _Entry:
+    """A directory entry whose `stat` reports the boot's device number, as `os.stat` of its path does."""
+
+    def __init__(self, entry: os.DirEntry, path: str, renumbered, inside) -> None:
+        self._entry, self._path, self._renumbered, self._inside = entry, path, renumbered, inside
+
+    def __getattr__(self, name: str):
+        return getattr(self._entry, name)
+
+    def __fspath__(self) -> str:
+        return os.fspath(self._entry)
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        info = self._entry.stat(follow_symlinks=follow_symlinks)
+        return self._renumbered(info) if self._inside(self._path) else info
+
+
+class _Entries:
+    """`os.scandir` of a directory, yielding `_Entry`s."""
+
+    def __init__(self, entries, directory: str, renumbered, inside) -> None:
+        self._entries, self._directory, self._renumbered, self._inside = entries, directory, renumbered, inside
+
+    def __iter__(self) -> "_Entries":
+        return self
+
+    def __next__(self) -> _Entry:
+        entry = next(self._entries)
+        return _Entry(entry, os.path.join(self._directory, entry.name), self._renumbered, self._inside)
+
+    def __enter__(self) -> "_Entries":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._entries.close()
+
+    def close(self) -> None:
+        self._entries.close()

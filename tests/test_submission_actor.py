@@ -3,6 +3,7 @@
 from dataclasses import asdict, replace
 
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.feeds import Cursor
 from feedbax.contracts.studio_project import StudioProjectPatch
@@ -24,6 +25,8 @@ def stored(inline_host, submission_id):
     return _project_submission(inline_host.submissions(id=submission_id)[0])
 
 
+# The Host restarts under a running inline worker, which then finds the files the restart deleted.
+@pytest.mark.thread_raises(error=FileNotFoundError)
 def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
