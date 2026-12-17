@@ -25,7 +25,6 @@ import argparse
 import sqlite3
 import sys
 
-import feedbax.contracts.jobs  # noqa: F401 -- declares the refusals a job's failure records
 from feedbax.contracts.refusal import declared_refusals
 
 DEFAULT = Path.home() / ".feedbax" / "host" / "host.sqlite"

@@ -8,6 +8,7 @@ label where Python prints its key.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 import secrets
@@ -429,9 +430,20 @@ def invalid_values(error: ValidationError, at: Place = _NOWHERE) -> tuple[Refusa
     return tuple(refusals)
 
 
+DECLARING_MODULES = (
+    "feedbax.contracts.dataset",
+    "feedbax.contracts.jobs",
+    "feedbax.contracts.project_resolution",
+    "feedbax.contracts.studio_project",
+)
+"""The modules besides this one that declare refusals. Every declaring module is in ``feedbax.contracts``."""
+
+
 def declared_refusals() -> Mapping[str, type[Refusal]]:
-    """Each declared code's record class, in the order of the codes, which does not depend on the order in which
-    the modules that declare them were imported."""
+    """Each declared code's record class, in the order of the codes. The modules that declare codes are imported
+    here, so the answer does not depend on what the caller has imported."""
+    for module in DECLARING_MODULES:
+        importlib.import_module(module)
     return dict(sorted(_DECLARED.items()))
 
 
