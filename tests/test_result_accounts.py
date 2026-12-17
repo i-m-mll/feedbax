@@ -255,13 +255,13 @@ def _activity(reports: _SavedReports, job: dict):
     from feedbax.jobs import JobService
 
     row = job | {
-        "submitted_at_ms": 1, "ended_at_ms": 2, "continued": False, "outcome": job["outcome"] | {"outcome": "succeeded"},
+        "submitted_at_ms": 1, "ended_at_ms": 2, "seen_at_ms": None, "continued": False, "outcome": job["outcome"] | {"outcome": "succeeded"},
     } | {"data": job["data"] | {
         "run_key": "default/report/default", "stage_id": "report", "scenario_id": "default", "label": "Report",
         "coordinates": {},
     }}
     host = SimpleNamespace(
-        jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
+        activity=lambda **_: {"cursor": {"instance": "one", "position": 1}, "jobs": [row], "after": None},
         record_get_many=lambda keys: {}, address_requests=lambda keys: {},
     )
     (activity,) = JobService(host, new_application_registry_bundle()).activity(None).rows

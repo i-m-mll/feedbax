@@ -34,7 +34,7 @@ def _short_waits(monkeypatch):
 def _job_event(journal: Journal, position: int, *, kind: str = "log", project: str = "training-project") -> Cursor:
     """Append one Host event at Host ``position`` to the journal, and return the journal's cursor after it."""
     event = {
-        "cursor": position, "job_id": "job", "project": project, "request": "request", "kind": kind,
+        "cursor": position, "job_id": "job", "project": project, "requests": ["request"], "kind": kind,
         "data": {"line": f"update {position}"}, "time": 0.0,
     }
     return journal.append(("job:job",), {"job:job": HostEvent(_HOST, ActivityEntry(event, None))})

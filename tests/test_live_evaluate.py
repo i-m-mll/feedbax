@@ -198,7 +198,7 @@ _Events.append = append
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {row.job_id: row for row in jobs.activity_snapshot().rows}[evaluation].placement == "live"
+    assert {row.job_id: row for row in jobs.activity(plan.project_id).rows}[evaluation].placement == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)
@@ -223,9 +223,10 @@ _Events.append = append
     assert [checkpoint["pointer"]["run_id"] for checkpoint in bound["held"]["checkpoints"]] == [
         producer, producer, producer, resumed.job_id,
     ]
-    assert [point["checkpoint"]["completed_updates"] for point in points(evaluation)] == [2, 4, 8]
-    assert bound["live_evaluation_points"] == points(evaluation)
-    assert points(ordinary) == []
+    accepted_points = bound["live_evaluation_points"]
+    assert [point["checkpoint"]["completed_updates"] for point in accepted_points] == [2, 4, 8]
+    # The Host keeps a live Evaluate's points only while it is queued; its binding holds them after.
+    assert points(evaluation) == points(ordinary) == []
 
     delegated = [
         event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
@@ -264,7 +265,6 @@ _Events.append = append
     assert isinstance(prefix, EvaluatePrefix)
     assert [output.slot for output in prefix.outputs] == [f"/{update}/block/trial:0-28" for update in (2, 4, 6, 8)]
     assert second_evidence.trace.computation.prefix == prefix
-    accepted_points = points(evaluation)
     assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points
     ]
