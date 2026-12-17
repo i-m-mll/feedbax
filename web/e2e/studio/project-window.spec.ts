@@ -595,7 +595,9 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await expect(tab(page, 'runs')).toHaveAttribute('aria-selected', 'true');
   await expect(inspector.getByText(missingTraining, { exact: true })).toBeVisible();
   await expect(inspector.locator(':focus')).toHaveCount(1);
-  await expect(broken.locator('.studio-map-run-mark')).toHaveAttribute('aria-pressed', 'true');
+  // Selecting moves no card, so the selected run is read in Runs; the card says only that runs of it are selected.
+  await expect(broken).toHaveAttribute('data-map-selection', 'rows');
+  await expect(page.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('row', { selected: true })).toHaveText(/Broken/);
 
   const rowless = mapCard(page, 'rowless');
   await rowless.getByRole('button', { name: studioRunStatus('cannot_run'), exact: true }).click();
@@ -611,7 +613,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   const empty = page.getByRole('tabpanel', { name: studioName('model'), exact: true }).filter({ has: emptyReason });
   await expect(empty.locator(':scope > header')).toContainText('Empty Model');
   await expect(emptyReason).toBeFocused();
-  await expect(mapCard(page, 'empty').locator('.studio-map-run-mark')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mapCard(page, 'empty')).toHaveAttribute('data-map-selection', 'rows');
 
   await page.setViewportSize({ width: 520, height: 860 });
   await problemButton.click();

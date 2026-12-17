@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
-import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { editsSaved, openView, palette, windowInspector } from './fixtures/page';
 import { activate, activateMenuItem } from './fixtures/studioKeyboard';
@@ -75,8 +75,12 @@ test('an Analyze reads its runs\' budgets and settings from the runs they came f
   expect(params(await follow())).toEqual({ scale: { of: 'adversary', value: 'settings.grad_clip' } });
 
   // An input bound with one run selected binds that run alone.
-  await open('replay', page);
-  await mapCard(page, 'replay').getByRole('button', { name: /^Select Calibration high · a-high/ }).click();
+  // Selecting moves no card, so the run is chosen in Runs, not on the map's card.
+  await mapStep(page, 'replay').click();
+  await openView(page, 'runs');
+  await page.getByRole('table', { name: studioName('runs'), exact: true }).getByRole('rowheader')
+    .getByRole('button', { name: /Calibration high · a-high/ }).click();
+  await openView(page, 'analysis');
   await analysis.getByRole('group', { name: 'Select From Adversary\'s run', exact: true }).click();
   const bound = await edit(() => pick(inspector.getByRole('combobox', { name: studioName('budget'), exact: true }), 'Calibration low · Crossing · Budget'));
   expect(storedValue(bound, { kind: 'step', id: 'replay' }, '/inputs/budget')).toEqual({ of: 'adversary', input: 'budget' });
