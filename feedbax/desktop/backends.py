@@ -31,7 +31,7 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.desktop.backend_operations import Unused
 from feedbax.desktop.control import (
-    CONTROL_ROUTE, Endpoint, _LocalConnection, bind_studio, call_operation, call_ticket, forward,
+    Endpoint, _LocalConnection, bind_studio, call_operation, call_ticket, forward,
 )
 from feedbax.desktop.last_use import LastUses, UsedProject
 from feedbax.desktop.release import AppPaths, ServiceRuntime
@@ -40,7 +40,7 @@ from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.phases import waiting
 from feedbax.process_state import IDLE_SECONDS
-from feedbax.host.source import HostSource
+from feedbax.contracts.service import HostSource
 from feedbax.orchestration.session import RecordsBehind, now_ms, recorded_live_sessions
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, UvProject, environment_root,
@@ -405,7 +405,7 @@ class Backends:
         connection = _LocalConnection(backend.control, timeout=None)
         try:
             connection.request(
-                "POST", f"{CONTROL_ROUTE}/read-again",
+                "POST", f"{CONTROL_ROOT}/read-again",
                 body=json.dumps({"project_id": location.project_id, "ticket": ticket}),
                 headers={"Content-Type": "application/json"},
             )

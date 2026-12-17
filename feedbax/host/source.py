@@ -3,14 +3,9 @@
 from hashlib import sha256
 from pathlib import Path
 import stat
-from typing import TypedDict
 
+from feedbax.contracts.service import HostSource
 from feedbax.validity.occurrence import stamped_sha256
-
-
-class HostSource(TypedDict):
-    package: str
-    sha256: str
 
 
 BUILD_WRITTEN = frozenset({"_distribution_provenance.json"})
