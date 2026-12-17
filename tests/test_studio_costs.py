@@ -6264,3 +6264,76 @@ def test_a_trial_service_read_compiles_the_steps_it_returns_once_and_nothing_whe
     for name, cold, warm in _trial_service_reads(tmp_path, steps, monkeypatch):
         assert cold.keys() <= returned[name] and set(cold.values()) <= {1}, (name, cold)
         assert not warm, (name, warm)
+
+
+_SERVICE_SIZES = (110, 330)
+"""The project sizes, in steps, at which an authoring read is counted: a read that waits for the rest of the project
+compiles three times as many steps at the larger."""
+
+
+@pytest.fixture(scope="module")
+def _swept_folders(tmp_path_factory) -> dict[int, Path]:
+    """The swept project at each of `_SERVICE_SIZES`, saved once; every read is answered from a new home."""
+    from tests.support.populated_project import swept_project
+
+    folders = {}
+    for steps in _SERVICE_SIZES:
+        root = tmp_path_factory.mktemp(f"swept-{steps}")
+        save_project(root / NAME, swept_project(steps, 3))
+        folders[steps] = root
+    return folders
+
+
+def _first_row(root: Path, step: str) -> dict:
+    """A run of ``step``, read by a folder of its own, which shares no compile with the Studio counted."""
+    folders = ProjectFolder(root, application_registries())
+    plan = folders.read_plan(NAME, revision=folders.read(NAME).revision, steps={("default", step)}).plan
+    folders.close()
+    return {"variant": "default", "step": step, "row": plan.parts[("default", step)].rows[0].key.row}
+
+
+def _service_reads(root: Path) -> dict[str, tuple[str, dict, int, frozenset[str]]]:
+    """Each authoring read of the services that name their steps: its route, its body, the status it answers and the
+    steps it returns and reads. A saved result's read reads its run's plan before it asks the Host, which is absent."""
+    train, evaluate = _first_row(root, "train-0"), _first_row(root, "evaluate-0")
+    job = "0" * 32
+    return {
+        "run-rule": ("authoring/run-rule", {"variant": "default", "step": "train-0", "rule": "first 1"}, 200,
+                     frozenset({"train-0"})),
+        "duplicate-run": ("op/prepareSetEdit", {"command": {"kind": "duplicate_run", "run": train, "rows": []}}, 200,
+                          frozenset({"train-0"})),
+        "evaluate-replay": ("evaluate-replay", {"key": evaluate, "job_id": job, "show": {"kind": "trials"}}, 503,
+                            frozenset({"train-0", "evaluate-0"})),
+        "evaluate-objective": ("evaluate-objective", {"key": evaluate, "job_id": job}, 503,
+                               frozenset({"train-0", "evaluate-0"})),
+    }
+
+
+@pytest.mark.parametrize("read", ("run-rule", "duplicate-run", "evaluate-replay", "evaluate-objective"))
+def test_an_authoring_read_compiles_the_steps_it_returns_cold_and_none_warm_at_either_size(
+    read, _swept_folders, tmp_path, monkeypatch,
+):
+    """Caught: an authoring service reads the plan with no steps, so a cold read waits for every step of the project
+    and its count grows with the rest of the project."""
+    from feedbax.planner.compile_session import CompileSession
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"])
+    compiled = {}
+    for steps, root in _swept_folders.items():
+        route, body, status, returned = _service_reads(root)[read]
+        monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / f"home-{steps}"))
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            revision = client.get(URL).json()["revision"]
+            counts = []
+            for _ in ("cold", "warm"):
+                with counting(by_step) as work:
+                    answer = client.post(f"{URL}/{route}", json=body | {"revision": revision})
+                assert answer.status_code == status, answer.text
+                counts.append(dict(work["CompileSession._step"].inputs))
+        cold, warm = counts
+        assert {step for _, step in cold} <= returned and set(cold.values()) <= {1}, (steps, cold)
+        assert not warm, (steps, warm)
+        compiled[steps] = cold
+    assert len(set(map(len, compiled.values()))) == 1, compiled
