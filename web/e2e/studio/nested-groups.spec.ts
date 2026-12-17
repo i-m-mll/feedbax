@@ -34,10 +34,11 @@ test('nested groups draw as frames in frames, collapse to one card, keep their s
   await expect(frame(page, study)).toBeVisible();
   await expect(collapsedCard(page, bank)).toBeVisible();
 
-  const writes: string[] = [];
-  page.on('request', (sent) => {
-    if (sent.method() !== 'GET' && new URL(sent.url()).pathname.startsWith('/api/projects/')) writes.push(sent.url());
-  });
+  const revisions = async () => {
+    const { revision, presentation_revision } = await saved();
+    return { revision, presentation_revision };
+  };
+  const before = await revisions();
   await toggle('Expand Study / Test bank').click();
   await expect(frame(page, bank)).toBeVisible();
   const outer = await box(page, study), inner = await box(page, bank);
@@ -54,7 +55,7 @@ test('nested groups draw as frames in frames, collapse to one card, keep their s
   for (const step of ['train', 'baseline', 'conditions']) await expect(mapStep(page, step)).toHaveCount(0);
   await expect(mapStep(page, 'finite')).toBeVisible();
   // Opening and closing groups is kept by the window: the project is not written.
-  expect(writes).toEqual([]);
+  expect(await revisions()).toEqual(before);
 
   await toggle('Expand Study').click();
   await expect(frame(page, study)).toBeVisible();
