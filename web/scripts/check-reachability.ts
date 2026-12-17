@@ -13,6 +13,9 @@ const modules = fileNames.filter((path) =>
   path.startsWith(src) && !path.startsWith(src + 'test/') && !/\.test\.[jt]sx?$|\.d\.ts$/.test(path),
 );
 
+/** Modules built before the component that imports them, which the lane that adds that component takes off this list. */
+const awaitingConsumer = ['src/project/projectState.ts'].map((path) => resolve(web, path));
+
 const program = ts.createProgram(fileNames, options);
 const checker = program.getTypeChecker();
 const resolutionCache = ts.createModuleResolutionCache(web, (path) => path, options);
@@ -37,7 +40,7 @@ const scripts = pages.flatMap((page) => [...readFileSync(resolve(web, page), 'ut
   .matchAll(/<script type="module" src="\/([^"]+)"/g)].map(([, entry]) => entry));
 if (scripts.length !== pages.length) throw new Error(`Each page needs one module script: ${pages.join(', ')}`);
 for (const entry of [...scripts, appearanceBootEntry]) visitModule(resolve(web, entry));
-const unreachable = modules.filter((path) => {
+const unreachable = modules.filter((path) => !awaitingConsumer.includes(path)).filter((path) => {
   const source = program.getSourceFile(path);
   return !source || !seen.has(source);
 });
