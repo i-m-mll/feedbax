@@ -384,6 +384,7 @@ INSERT INTO "memory_limit"(singleton, bytes) VALUES(1, 8589934592);
 INSERT INTO "memory_claims"(asked, job, delivery, claim, need, least, device_limit, granted) VALUES(1, 't4', 2, 1, 766446480, 766446480, NULL, 766446480);
 INSERT INTO "live_evaluations"(evaluation, producer, delivery) VALUES('e6', 't4', 2);
 INSERT INTO "evaluation_points"(evaluation, publication_cursor, data) VALUES('e1', 1, '{"completed_updates":2}');
+INSERT INTO "completion_rejections"(job, anchor, candidate, stage, error) VALUES('c1', 't2', 't2-candidate', 'completion', 'The checkpoint has no manifest.');
 INSERT INTO "completion_rejections"(job, anchor, candidate, stage, error) VALUES('e6', 't2', 't2-candidate', 'completion', 'The checkpoint has no manifest.');
 INSERT INTO "deferred_reuses"(job, attempt, receipt, policy, threshold_seconds, roots, confirmed) VALUES('d1', 'e1b', '{"manifest_id":"feedbax-evaluate-attempt:e1b","manifest_sha256":"6f4af631fd101e5841bb382a433b3e8098bfb39860040ca586f566f67963a4ad"}', 'selected', 30.0, '["/fixture/a/results"]', 0);
 INSERT INTO "deferred_reuses"(job, attempt, receipt, policy, threshold_seconds, roots, confirmed) VALUES('d2', 'e2', '{"manifest_id":"feedbax-evaluate-attempt:e1b","manifest_sha256":"6f4af631fd101e5841bb382a433b3e8098bfb39860040ca586f566f67963a4ad"}', 'automatic', 5.0, '["/fixture/b/results"]', 1);
@@ -426,5 +427,7 @@ CREATE INDEX job_event_cursor ON events(job, cursor);
 CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
 CREATE INDEX job_reads_by_request ON job_reads(request, job);
 CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
+CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
+    WHERE state IN ('queued','assigned','running','stopping');
 COMMIT;
 PRAGMA user_version=18;
