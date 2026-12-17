@@ -17,3 +17,8 @@ commands.allow = ["open_project_folder"]
 identifier = "allow-save-studio-file"
 description = "Save a file the registered Studio project webview hands over, where the user chooses."
 commands.allow = ["save_studio_file"]
+
+[[permission]]
+identifier = "allow-capture-studio-region"
+description = "Take a picture of a region of the registered Studio project webview."
+commands.allow = ["capture_studio_region"]

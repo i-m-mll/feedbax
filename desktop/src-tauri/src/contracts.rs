@@ -13,8 +13,19 @@ pub mod operation {
     pub const ACKNOWLEDGE_ACTIVITY_OPEN: &str = "/_desktop/op/acknowledgeActivityOpen";
 }
 
+/// The command of each operation of the desktop shell, as a window's page invokes it.
+pub mod shell_operation {
+    pub const CAPTURE_REGION: &str = "capture_studio_region";
+}
+
 /// The protocol of the Service and of the release manifest.
 pub const SERVICE_PROTOCOL: u64 = 3;
+
+/// The most pixels a picture of a window has.
+pub const PICTURE_MAX_PIXELS: u64 = 4194304;
+
+/// The largest PNG a picture of a window may be.
+pub const PICTURE_MAX_BYTES: u64 = 6291456;
 
 /// A Studio run that succeeded or failed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -61,6 +72,22 @@ pub struct ActivitySnapshot {
 pub struct ActivityWindow {
     pub pid: u64,
     pub project: Option<String>,
+}
+
+/// Why a region gave no picture: none of it is in the viewport or it has no area (``region_not_visible``), its PNG
+/// is over `PICTURE_MAX_BYTES` (``picture_too_large``), or WebKit took none (``capture_failed``).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct CaptureRefused {
+    pub code: CaptureRefusedCode,
+}
+
+/// A region of a window's viewport in CSS pixels, as ``getBoundingClientRect()`` gives it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct CaptureRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -268,6 +295,16 @@ pub struct WindowReport {
     pub pid: u64,
     pub project: Option<String>,
     pub ready: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum CaptureRefusedCode {
+    #[serde(rename = "region_not_visible")]
+    RegionNotVisible,
+    #[serde(rename = "picture_too_large")]
+    PictureTooLarge,
+    #[serde(rename = "capture_failed")]
+    CaptureFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
