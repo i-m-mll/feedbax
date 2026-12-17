@@ -35,7 +35,6 @@ from feedbax._secure_fs import (
 )
 from feedbax.contracts.authored_arrays import AuthoredArrayBudgetError, check_authored_array_budget
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
-from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.matrix_core import apply_value_patch_in_place
 from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.refusal import (
@@ -1047,33 +1046,6 @@ def _saved_state(
 
     return settle, memo.state((*settle.key, text.revision), settle, files, open, steps)
 
-
-def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
-    figures = {
-        name: compose_document(project.documents.get, name, regions=regions) for name, document in project.documents.items()
-        if document.schema_id == STORED_FIGURE_DOCUMENT_SCHEMA_ID
-    }
-    if any(
-        not isinstance(document, ProjectDiagnostic) and is_figure_document_pin(document.payload)
-        for document in figures.values()
-    ):
-        return True
-    if (sweep := project.sweep) is None:
-        return False
-
-    def affects_figures(path: str) -> bool:
-        family, *parts = path.split(".")
-        return family == "documents" or bool(figures) and family == "steps" and len(parts) == 1
-
-    patches = [
-        *sweep.rows.values(), *sweep.exceptions.values(),
-        *(value for axis in sweep.axes.values() if isinstance(axis, NamedAxis) for value in axis.values.values()),
-    ]
-    return any(
-        affects_figures(path) for value in patches if value is not None for path in value.patches
-    ) or any(
-        isinstance(axis, GeneratedAxis) and affects_figures(axis.path) for axis in sweep.axes.values()
-    )
 
 def _regular(path: Path) -> os.stat_result:
     info = path.lstat()
@@ -2261,8 +2233,6 @@ class ProjectFolder:
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         files = ProjectFiles(text.root, text.store_path, authority=self.root)
-        if not _may_read_figure_pin(text.project, self.regions):
-            return BaseReaders(stored_regions=self.regions, files=files)
         return BaseReaders(
             figure_external=TextProjectExternalInputs(text, authority=self.root).read, stored_regions=self.regions,
             files=files,
