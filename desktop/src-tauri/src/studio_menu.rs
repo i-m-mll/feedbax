@@ -1,5 +1,6 @@
 use crate::interface_notes::MountOutcome;
 use crate::window_session::{RecentProject, RecentProjects};
+use feedbax_studio::contracts::shell_operation;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Mutex};
 use tauri::{
@@ -403,17 +404,22 @@ pub fn attach(app: &AppHandle, label: &str, url: &Url, route: Route) -> tauri::R
     let origin = url.origin().ascii_serialization();
     app.add_capability(capability(label, &origin, &route))?;
     let host = match route {
-        Route::Project(_) => "Object.defineProperty(window, '__FEEDBAX_STUDIO_MENU__', {\
-             value: Object.freeze({publish: snapshot =>\
-               window.__TAURI_INTERNALS__.invoke('publish_studio_menu', {snapshot}),\
-               windowAction: action => window.__TAURI_INTERNALS__.invoke('studio_window_action', {action}),\
-               saveFile: (name, bytes) => window.__TAURI_INTERNALS__.invoke('save_studio_file', bytes,\
-                 {headers: {'Studio-File-Name': encodeURIComponent(name)}})})\
-           });",
+        Route::Project(_) => format!(
+            "Object.defineProperty(window, '__FEEDBAX_STUDIO_MENU__', {{\
+               value: Object.freeze({{publish: snapshot =>\
+                 window.__TAURI_INTERNALS__.invoke('publish_studio_menu', {{snapshot}}),\
+                 windowAction: action => window.__TAURI_INTERNALS__.invoke('studio_window_action', {{action}}),\
+                 saveFile: (name, bytes) => window.__TAURI_INTERNALS__.invoke('save_studio_file', bytes,\
+                   {{headers: {{'Studio-File-Name': encodeURIComponent(name)}}}}),\
+                 capture: rect => window.__TAURI_INTERNALS__.invoke('{capture}', {{rect}})}})\
+             }});",
+            capture = shell_operation::CAPTURE_REGION,
+        ),
         Route::Start => "Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {\
              value: Object.freeze({openFolder: () =>\
                window.__TAURI_INTERNALS__.invoke('open_project_folder')})\
-           });",
+           });"
+            .to_owned(),
     };
     app.state::<StudioMenu>()
         .routing
@@ -441,7 +447,8 @@ fn capability(label: &str, origin: &str, route: &Route) -> CapabilityBuilder {
         Route::Project(_) => capability
             .permission("allow-publish-studio-menu")
             .permission("allow-studio-window-action")
-            .permission("allow-save-studio-file"),
+            .permission("allow-save-studio-file")
+            .permission("allow-capture-studio-region"),
         Route::Start => capability.permission("allow-open-project-folder"),
     }
 }
@@ -526,7 +533,7 @@ pub fn require_project_window(window: &WebviewWindow) -> Result<(), String> {
         .get(window.label())
         .filter(|target| target.project_id().is_some() && target.permits(&url))
         .map(|_| ())
-        .ok_or_else(|| "Saving a file requires a registered Studio project window".into())
+        .ok_or_else(|| "This requires a registered Studio project window".into())
 }
 
 #[tauri::command]
@@ -672,7 +679,8 @@ mod tests {
             [
                 "allow-publish-studio-menu",
                 "allow-studio-window-action",
-                "allow-save-studio-file"
+                "allow-save-studio-file",
+                "allow-capture-studio-region"
             ]
         );
         let [pattern]: [String; 1] = permission.remote.unwrap().urls.try_into().unwrap();
