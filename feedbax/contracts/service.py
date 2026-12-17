@@ -5,13 +5,19 @@ lines of a ticket stream, and a represented project's declaration. The shell's R
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, TypedDict, get_args
 
 from pydantic import ConfigDict, Field
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.host.source import HostSource
+
+class HostSource(TypedDict):
+    """The Feedbax package a process loaded, identified by its path and the digest of its source."""
+
+    package: str
+    sha256: str
+
 
 type TicketFault = Literal[
     "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",

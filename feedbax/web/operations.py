@@ -23,7 +23,6 @@ from pydantic import BaseModel
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.refusal import ProjectFileUnavailable, Refusal, Refused
-from feedbax.desktop.control import CONTROL_ROUTE
 
 if TYPE_CHECKING:
     from starlette.datastructures import State
@@ -32,7 +31,7 @@ type Backend = State
 """The process an operation runs in, as its handler reads it."""
 
 PAGE_ROOT = "/api"
-CONTROL_ROOT = CONTROL_ROUTE
+CONTROL_ROOT = "/_desktop"
 """The root of the operations served on a control socket, which a window's transport refuses to a page."""
 
 
