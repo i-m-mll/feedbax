@@ -7,15 +7,19 @@ it.
 
 - The **first pass** runs at every head: the in-process quick tier with the count tests and the tests the merges it
   covers changed (`scripts.test_costs`, as `make test` chooses them), then the Studio iteration tier.
-- The **whole pass** runs every Python group whole, then the whole Studio browser suite. It starts when develop has
-  had no merge for `QUIET_SECONDS`, or `COVER_SECONDS` after the oldest merge that no whole pass has covered, at the
-  head of the process that is waiting for it. The timed group runs only once the machine is quiet
-  (`wait_for_quiet`); otherwise it is recorded as not run, and the next whole pass runs it.
+- The **whole pass** runs every Python group whole, then the whole Studio browser suite. A merge never starts one. It
+  runs at most once a night, in `WHOLE_WINDOW` local time, once no agent has been active for `IDLE_SECONDS`
+  (`agents_active`), at the head of the process that is waiting for it, and only when a test reads something that
+  changed since the last one. While an agent is active it is held between suites and before each rerun; what has not
+  started when the window closes is recorded as not run. The timed group also waits for a quiet machine
+  (`wait_for_quiet`). A merge that lands during a whole pass gets its first pass after it. A night that closes with
+  merges no whole pass covered is recorded as not run, and the run keeps one issue open for such nights until a whole
+  pass finishes. `python -m scripts.develop_run whole` asks for one whole pass now, at any hour and whoever is active.
 
 A pass covers the merges since the last pass of its kind. Each pass tests one commit, its run's commit. A commit whose
-tree already has a green memo of a whole pass is skipped, and so is one that differs from its nearest green
-first-parent ancestor only in files that neither a Python test nor the Studio interface tests read, as
-`scripts.affected_tests` answers for `make test`; it stands on that ancestor's result. Every suite runs in the job's
+tree already has a green memo of a whole pass is skipped, and so is one that differs from the last pass of its kind
+only in files that no test reads, as `scripts.affected_tests.reads_nothing_new` answers; it stands on that pass's
+result, green or not, and leaves the findings as they are. Every suite runs in the job's
 private checkout, so no merge moves the tree under it, and without bytecode caches, so an edit that keeps a file's
 size and second cannot run stale code. Each pytest runs under `scripts.pytest_watch`, which ends one that has stopped:
 a test that was running then did not finish, which is a failure like any other, and the tests that had not started
@@ -52,15 +56,16 @@ A merge finding is sent to the session that answers for the merge's request. A s
 nobody answers for: no request, a message that reached no session or is still undelivered at a later run, or a
 flaky test that failed again.
 
-Run it as `python -m scripts.develop_run trigger|serve` from the repository; see `main`.
+Run it as `python -m scripts.develop_run trigger|serve|whole` from the repository; see `main`.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time as clock_time, timedelta
+import functools
 import json
 import os
 from pathlib import Path
@@ -78,7 +83,7 @@ import psutil
 from ruamel.yaml import YAML
 
 from scripts import changed_names, post_merge, pytest_watch, test_costs
-from scripts.affected_tests import interface_changed, python_gate
+from scripts.affected_tests import reads_nothing_new
 from scripts.full_suite import (
     ADMIT_REFUSED,
     GROUPS,
@@ -95,10 +100,17 @@ from scripts.full_suite import (
 )
 from scripts.post_merge import Job, Run, Wake
 
-QUIET_SECONDS = 10 * 60
-"""A whole pass starts when develop has had no merge for this long, ..."""
-COVER_SECONDS = 2 * 60 * 60
-"""... or this long after the oldest merge that no whole pass has covered, whichever comes first."""
+WHOLE_WINDOW = (clock_time(1), clock_time(9))
+"""The local hours in which a whole pass starts and runs, at most one a night: the owner's rule."""
+IDLE_SECONDS = 15 * 60
+"""An agent is active when it wrote to its transcript this recently, or while `admit` holds work of its."""
+IDLE_POLL_SECONDS = 60
+TRANSCRIPTS = tuple(
+    Path.home() / folder for folder in (".claude/projects", ".codex/sessions", ".gemini/antigravity/conversations")
+)
+"""The folders where Claude, Codex and Antigravity sessions append at every message and tool call."""
+ADMIT_LEASES = Path(os.environ.get("ADMIT_DIR") or Path.home() / ".cache" / "admit") / "leases.v3.json"
+"""`admit`'s ledger of leases and waiters, which it replaces whole on every change."""
 QUIET_LOAD_PER_CORE = 0.4
 """The timed group starts once the one-minute load is under this much per core: 5.6 on the 14 cores of the develop
 run's machine. Of the timed groups the develop run recorded from 15 to 16 December, every one that failed started at a
@@ -577,9 +589,15 @@ class Unmarked:
     JavaScript, and that are marked neither `real_process` nor `timed`."""
 
 
-Cause = Merge | Unexplained | Flaky | OneRun | Unmarked
+@dataclass(frozen=True)
+class Uncovered:
+    """Nights that closed with merges that no whole pass covered."""
+
+
+Cause = Merge | Unexplained | Flaky | OneRun | Unmarked | Uncovered
 CAUSES: dict[str, type[Cause]] = {
     "merge": Merge, "unexplained": Unexplained, "flaky": Flaky, "run": OneRun, "unmarked": Unmarked,
+    "uncovered": Uncovered,
 }
 
 
@@ -664,7 +682,7 @@ class RunRecord:
     unmarked: dict[str, float] = field(default_factory=dict)
     """The in-process tests with processor seconds in a process that runs Python or JavaScript, and those seconds."""
     stands_on: str | None = None
-    """The green ancestor whose result a skipped run takes."""
+    """The last pass of this kind, whose result a skipped run takes."""
     last_green: str | None = None
     group_exit_codes: dict[str, int | None] = field(default_factory=dict)
     known: list[Failure] = field(default_factory=list)
@@ -772,29 +790,119 @@ def machine_load() -> float:
     return os.getloadavg()[0]
 
 
-def wait_for_quiet(run: Run) -> str | None:
-    """Wait until the load is under `QUIET_LOAD_PER_CORE` per core, for at most `QUIET_WAIT_SECONDS` and only while
-    no merge is waiting; why the machine is not quiet, or None when it is."""
+def wait_for_quiet() -> str | None:
+    """Wait until the load is under `QUIET_LOAD_PER_CORE` per core, for at most `QUIET_WAIT_SECONDS`; why the machine
+    is not quiet, or None when it is."""
     limit = round(QUIET_LOAD_PER_CORE * (os.cpu_count() or 1), 1)
     deadline = time.monotonic() + QUIET_WAIT_SECONDS
     while (load := machine_load()) >= limit:
         left = deadline - time.monotonic()
         if left <= 0:
             return f"the load stayed at {limit} or over for {QUIET_WAIT_SECONDS // 60} minutes; it was {load:.1f}"
-        if run.wait(min(left, QUIET_POLL_SECONDS)) is Wake.REQUEST:
-            return f"a merge arrived while the load was {load:.1f}, over {limit}"
+        time.sleep(min(left, QUIET_POLL_SECONDS))
     return None
 
 
-def last_heads(runs: Path) -> dict[Pass, str]:
-    """The head of the newest recorded pass of each kind."""
-    heads: dict[Pass, str] = {}
+def agents_active(
+    moment: float, transcripts: Iterable[Path] = TRANSCRIPTS, leases: Path = ADMIT_LEASES,
+    own: Collection[int] | None = None,
+) -> bool:
+    """Whether an agent has been active at `moment`: a session wrote to its transcript in the last `IDLE_SECONDS`, or
+    `admit` holds a lease or a waiter for a live process that is not one of `own`, by default this process's
+    descendants, which are the run's own suites."""
+    return _written_since(transcripts, moment - IDLE_SECONDS) or _foreign_admissions(leases, own)
+
+
+def _written_since(roots: Iterable[Path], since: float) -> bool:
+    folders = [str(root) for root in roots]
+    while folders:
+        try:
+            entries = os.scandir(folders.pop())
+        except FileNotFoundError:
+            continue
+        with entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.path)
+                elif entry.stat(follow_symlinks=False).st_mtime >= since:
+                    return True
+    return False
+
+
+def _foreign_admissions(leases: Path, own: Collection[int] | None) -> bool:
+    if not leases.exists():
+        if others := sorted(leases.parent.glob("leases.v*.json")):
+            raise RuntimeError(f"admit keeps its ledger in {others[-1]}, and the develop run reads {leases.name}")
+        return False
+    data = json.loads(leases.read_text(encoding="utf-8"))
+    mine = {child.pid for child in psutil.Process().children(recursive=True)} if own is None else set(own)
+    return any(
+        holder["pid"] not in mine and psutil.pid_exists(holder["pid"]) for holder in (*data["leases"], *data["waiters"])
+    )
+
+
+def _at(day: date, hour: clock_time) -> float:
+    return datetime.combine(day, hour).timestamp()
+
+
+def window_at(moment: float) -> tuple[float, float] | None:
+    """The opening and close of the whole pass's window that holds `moment`, if one does."""
+    day = datetime.fromtimestamp(moment).date()
+    opens, closes = (_at(day, hour) for hour in WHOLE_WINDOW)
+    return (opens, closes) if opens <= moment < closes else None
+
+
+def last_closed_window(moment: float) -> tuple[float, float]:
+    """The opening and close of the newest window that closed by `moment`."""
+    day = datetime.fromtimestamp(moment).date()
+    if moment < _at(day, WHOLE_WINDOW[1]):
+        day -= timedelta(days=1)
+    return _at(day, WHOLE_WINDOW[0]), _at(day, WHOLE_WINDOW[1])
+
+
+def whole_pass_due(last_start: float | None, moment: float) -> float:
+    """When a whole pass that a test needs is due, given when the last one started: `moment` within a window in which
+    none has started, or else the next window's opening."""
+    window = window_at(moment)
+    if window is not None and (last_start is None or last_start < window[0]):
+        return moment
+    day = datetime.fromtimestamp(moment).date()
+    opens = _at(day, WHOLE_WINDOW[0])
+    return opens if moment < opens else _at(day + timedelta(days=1), WHOLE_WINDOW[0])
+
+
+STAMP = "%Y%m%dT%H%M%SZ"
+
+
+def _stamp(moment: float) -> str:
+    return datetime.fromtimestamp(moment, UTC).strftime(STAMP)
+
+
+def _records(runs: Path) -> Iterator[dict]:
+    """The kept run records, newest first."""
     for path in sorted(runs.glob("*/record.json"), reverse=True):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        heads.setdefault(data.get("pass_kind", "whole"), data["head"])
+        yield json.loads(path.read_text(encoding="utf-8"))
+
+
+def _kind(record: dict) -> Pass:
+    return record.get("pass_kind", "whole")
+
+
+def last_heads(runs: Path) -> dict[Pass, str]:
+    """The head of the newest recorded pass of each kind; a night recorded as not run is no pass."""
+    heads: dict[Pass, str] = {}
+    for record in _records(runs):
+        if record["outcome"] != "not run":
+            heads.setdefault(_kind(record), record["head"])
         if len(heads) == len(SUITES):
             break
     return heads
+
+
+def last_whole_start(runs: Path) -> float | None:
+    """When the newest whole pass started; a night recorded as not run counts as its window's opening."""
+    started = next((record["started_at"] for record in _records(runs) if _kind(record) == "whole"), None)
+    return None if started is None else datetime.strptime(started, STAMP).replace(tzinfo=UTC).timestamp()
 
 
 def uncovered(history: Sequence[Commit], since: str | None) -> list[Commit]:
@@ -806,14 +914,9 @@ def uncovered(history: Sequence[Commit], since: str | None) -> list[Commit]:
     return list(history[: shas.index(since)]) if since in shas else list(history)
 
 
-def whole_pass_due(history: Sequence[Commit], whole: str | None) -> float | None:
-    """When a whole pass at `history`'s head is due, given the head `whole` of the last one: `QUIET_SECONDS` after
-    the newest merge it would cover, or `COVER_SECONDS` after the oldest, whichever is sooner; None when it would
-    cover nothing."""
-    pending = uncovered(history, whole)
-    if not pending:
-        return None
-    return min(pending[0].time + QUIET_SECONDS, pending[-1].time + COVER_SECONDS)
+def whole_asked(job: Job) -> Path:
+    """The mark `python -m scripts.develop_run whole` leaves for the next process of the run."""
+    return job.state / "whole"
 
 
 def follow(
@@ -824,23 +927,109 @@ def follow(
     prepare: Prepare = declared_environment,
     now: Callable[[], float] = time.time,
     wait: Callable[[float], Wake] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    active: Callable[[float], bool] = agents_active,
 ) -> list[RunRecord]:
-    """The passes of `run`'s commit: its first pass, unless a pass has run there, then a whole pass when one is due,
-    waiting for it until a later merge's request arrives."""
+    """The passes of `run`'s commit: its first pass, unless a pass has run there, then a whole pass when one was asked
+    for, or when a test reads what changed since the last one and it is due. Until the pass starts, a later merge's
+    request ends the wait; once it has started, the pass waits out active agents with `sleep` and finishes."""
     wait = run.wait if wait is None else wait
-    heads = last_heads(run.job.state / "runs")
-    history = first_parent_history(run.root, run.commit, WALK_LIMIT + 1)
+    passes = functools.partial(develop_run, run, ledger=ledger, memo_dir=memo_dir, prepare=prepare, now=now)
+    runs = run.job.state / "runs"
+    heads = last_heads(runs)
     records = []
     if run.commit not in heads.values():
-        records.append(develop_run(run, "first", ledger=ledger, memo_dir=memo_dir, prepare=prepare))
-    while (due := whole_pass_due(history, heads.get("whole"))) is not None:
+        records.append(passes("first"))
+    asked = whole_asked(run.job)
+    if asked.exists():
+        asked.unlink()
+        records.append(passes("whole"))
+        return records
+    whole = heads.get("whole")
+    if not _reads_new(run, run.commit, whole):
+        return records
+    history = first_parent_history(run.root, run.commit, WALK_LIMIT + 1)
+
+    def hold() -> str | None:
+        while (window := window_at(now())) is not None:
+            if not active(now()):
+                return None
+            sleep(min(IDLE_POLL_SECONDS, window[1] - now()))
+        return f"it had not started when the window closed at {WHOLE_WINDOW[1]:%H:%M}"
+
+    while True:
+        _record_missed_night(run, history, whole, ledger, now())
+        due = whole_pass_due(last_whole_start(runs), now())
         if (left := due - now()) > 0:
             if wait(left) is Wake.REQUEST:
-                break
+                return records
             continue
-        records.append(develop_run(run, "whole", ledger=ledger, memo_dir=memo_dir, prepare=prepare))
-        break
-    return records
+        if active(now()):
+            window = window_at(now())
+            assert window is not None, "a whole pass is due only within its window"
+            if wait(min(IDLE_POLL_SECONDS, window[1] - now())) is Wake.REQUEST:
+                return records
+            continue
+        records.append(passes("whole", hold=hold))
+        return records
+
+
+def _reads_new(run: Run, sha: str, base: str | None) -> bool:
+    """Whether a test reads something that differs between the pass at `base` and the commit `sha`."""
+    if base is None:
+        return True
+    return not reads_nothing_new(replace(run, commit=sha).checkout(run.job.state / "checkout"), base)
+
+
+def _record_missed_night(run: Run, history: Sequence[Commit], whole: str | None, ledger: Ledger, moment: float) -> None:
+    """Record the newest closed window as not run when no whole pass started in it although merges that a test reads
+    had landed before it closed, and keep one issue open for such nights."""
+    runs = run.job.state / "runs"
+    opens, closes = last_closed_window(moment)
+    started = last_whole_start(runs)
+    if started is not None and started >= opens:
+        return
+    waiting = [commit for commit in uncovered(history, whole) if commit.time < closes]
+    if not waiting or not _reads_new(run, waiting[0].sha, whole):
+        return
+    night = datetime.fromtimestamp(opens).date()
+    record = RunRecord(
+        head=waiting[0].sha, outcome="not run", started_at=_stamp(opens), pass_kind="whole",
+        covers=[commit.sha for commit in waiting],
+        not_run={"whole": "no whole pass started in the window: an agent was active throughout, or no develop run waited"},
+    )
+    folder = new_run_folder(runs, f"{record.started_at}-{record.head[:9]}-whole")
+    (folder / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
+    wholes = [past for past in _records(runs) if _kind(past) == "whole"]
+    nights = next((index for index, past in enumerate(wholes) if past["outcome"] != "not run"), len(wholes))
+    since = (
+        datetime.strptime(wholes[nights]["started_at"], STAMP).replace(tzinfo=UTC).astimezone().date()
+        if nights < len(wholes) else datetime.fromtimestamp(waiting[-1].time).date()
+    )
+    findings = Findings.load(run.job.state / "findings.json")
+    findings.open = [finding for finding in findings.open if ledger.is_open(finding.issue)]
+    said = (
+        f"No whole pass ran on the night of {_day(night)}: {len(waiting)} merges since the last whole pass are not "
+        f"covered, the newest {waiting[0].short}, over {nights} night{'s'[: nights > 1]}."
+    )
+    existing = next((finding for finding in findings.open if isinstance(finding.cause, Uncovered)), None)
+    if existing is not None:
+        ledger.comment(existing.issue, said)
+    else:
+        issue = ledger.file_issue(
+            f"No whole pass has covered develop since {_day(since)}",
+            f"{said}\n\nA whole pass runs only between {WHOLE_WINDOW[0]:%H:%M} and {WHOLE_WINDOW[1]:%H:%M} while no agent is "
+            "active. The develop run comments here after each night like it, and closes this issue when a whole pass "
+            "finishes. `python -m scripts.develop_run whole` runs one now.",
+            "high",
+            (),
+        )
+        findings.open.append(Finding(Uncovered(), issue, []))
+    findings.save()
+
+
+def _day(day: date) -> str:
+    return f"{day.day} {day:%B}"
 
 
 def _processor_seconds() -> float:
@@ -855,9 +1044,11 @@ def develop_run(
     ledger: Ledger,
     memo_dir: Path | None = None,
     prepare: Prepare = declared_environment,
+    now: Callable[[], float] = time.time,
+    hold: Callable[[], str | None] | None = None,
 ) -> RunRecord:
     """Run the pass `pass_kind` at `run`'s commit, and reconcile the findings with what it observed, as the module
-    says.
+    says. `hold` is asked before each suite and each rerun, and returns once they may start, or why they may not.
 
     State (the checkout, logs, run records, the findings) lives in the job's state directory; green memos are
     full_suite's, and only a whole pass that ran every suite and passed writes one.
@@ -868,11 +1059,12 @@ def develop_run(
     memo_dir = memo_dir or Path(
         os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(shared_cache_root(repo) / "full_suite_memo"))
     )
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = _stamp(now())
     runs = state_dir / "runs"
     past = past_runs(runs)
     history = first_parent_history(repo, head_sha, WALK_LIMIT + 1)
-    covers = uncovered(history, last_heads(runs).get(pass_kind))
+    last = last_heads(runs).get(pass_kind)
+    covers = uncovered(history, last)
     run_dir = new_run_folder(runs, f"{stamp}-{head_sha[:9]}-{pass_kind}")
     record = RunRecord(
         head=head_sha, outcome="green", started_at=stamp, pass_kind=pass_kind, covers=[commit.sha for commit in covers],
@@ -898,15 +1090,19 @@ def develop_run(
     if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
         ran = dict.fromkeys(SUITES["whole"])
-    elif green is not None and _reads_nothing_new(checkout.path, history[green]):
-        record.outcome, record.stands_on = "skipped", history[green].sha
-        ran = dict.fromkeys(SUITES["whole"])
-        if whole:
+    elif last is not None and reads_nothing_new(checkout.path, last):
+        record.outcome, record.stands_on = "skipped", last
+        ran = {}
+        stood = next((commit for commit in history if commit.sha == last), None)
+        if whole and stood is not None and has_green_memo(memo_dir, at_tree(fingerprint, stood.tree)):
             write_green_memo(memo_dir, fingerprint, [])
     else:
         ran = {}
         for suite in SUITES[pass_kind]:
-            if suite == "timed" and (reason := wait_for_quiet(run)) is not None:
+            if hold is not None and (reason := hold()) is not None:
+                record.not_run[suite] = reason
+                continue
+            if suite == "timed" and (reason := wait_for_quiet()) is not None:
                 record.not_run[suite] = reason
                 continue
             if suite == "studio":
@@ -934,15 +1130,22 @@ def develop_run(
             record.outcome = "red"
         elif whole and not record.not_run and fingerprint.memo_allowed:
             write_green_memo(memo_dir, fingerprint, [])
-    _leave_passing(findings, failures, ran, head_sha, ledger, record)
-    _end_intermittent(findings, failures, past, collected, ledger, record)
+    if record.stands_on is None:
+        _leave_passing(findings, failures, ran, head_sha, ledger, record)
+        _end_intermittent(findings, failures, past, collected, ledger, record)
+    if whole and not record.not_run:
+        _close_uncovered(findings, head_sha, ledger, record)
     if failures:
         _follow_up(findings, ledger, record)
         unknown = failures - findings.known()
         record.known = sorted(failures - unknown)
-        if unknown:
-            attribute(record, history, green, unknown, checkout.failing, past, findings, ledger)
-        file_one_run(record, past, findings, ledger)
+        try:
+            if unknown:
+                attribute(record, history, green, unknown, _held(checkout.failing, hold), past, findings, ledger)
+            file_one_run(record, past, findings, ledger)
+        except Held as held:
+            record.not_run["reruns"] = held.reason
+            record.unattributed = sorted({*record.unattributed, *unknown})
     if costs is not None:
         previous, current = costs
         _tell_over_limit(repo, covers, previous, current, ledger, record)
@@ -952,6 +1155,36 @@ def develop_run(
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
+
+
+class Held(Exception):
+    """A rerun that its pass's hold did not let start."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _held(repeat: Repeat, hold: Callable[[], str | None] | None) -> Repeat:
+    """`repeat`, asking `hold` before each rerun; one it refuses ends the attribution, which files nothing until
+    every rerun is done."""
+    if hold is None:
+        return repeat
+
+    def held(sha: str, tests: set[Failure]) -> set[Failure]:
+        if (reason := hold()) is not None:
+            raise Held(reason)
+        return repeat(sha, tests)
+
+    return held
+
+
+def _close_uncovered(findings: Findings, head: str, ledger: Ledger, record: RunRecord) -> None:
+    for finding in [finding for finding in findings.open if isinstance(finding.cause, Uncovered)]:
+        ledger.close(finding.issue, f"The whole pass on {head} ran every suite.")
+        findings.open.remove(finding)
+        record.closed.append(finding.issue)
+        findings.save()
 
 
 def _quick_leave_out(repo: Path, costs: Path, covers: Sequence[Commit]) -> list[str]:
@@ -1059,13 +1292,6 @@ def _report_unmarked(profile: dict, findings: Findings, head: str, ledger: Ledge
     findings.save()
 
 
-def _reads_nothing_new(checkout: Path, green: Commit) -> bool:
-    """Whether neither a Python test nor the Studio interface tests read what changed from `green` to the commit at
-    `checkout`."""
-    gate = python_gate(checkout, green.sha)
-    return gate["scope"] == "none" and not gate["changed"] and not interface_changed(checkout, green.sha)
-
-
 Repeat = Callable[[str, set[Failure]], set[Failure]]
 """Runs tests at a commit, without the rest of the suite; which of them failed."""
 
@@ -1093,7 +1319,7 @@ def _leave_passing(
     """Remove from each finding of a merge, unexplained cause or run the tests that passed in a suite that finished
     (`ran` says which tests each ran, None for all), and close the findings left with none."""
     for finding in list(findings.open):
-        if isinstance(finding.cause, Flaky | Unmarked):
+        if isinstance(finding.cause, Flaky | Unmarked | Uncovered):
             continue
         finding.tests = [test for test in finding.tests if test in failures or not _ran(test, ran)]
         if not finding.tests:
@@ -1147,7 +1373,7 @@ def _follow_up(findings: Findings, ledger: Ledger, record: RunRecord) -> None:
     for and whose session did not start when it was filed."""
     for finding in findings.open:
         match finding.cause:
-            case Flaky() | OneRun() | Unmarked():
+            case Flaky() | OneRun() | Unmarked() | Uncovered():
                 continue
             case _ if finding.session is not None or finding.delivered:
                 pass
@@ -1475,18 +1701,26 @@ def _report(records: Sequence[RunRecord]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """`python -m scripts.develop_run trigger|serve [--project feedbax]`, from the repository.
+    """`python -m scripts.develop_run trigger|serve|whole [--project feedbax]`, from the repository.
 
     `trigger` is the post-merge entry: on the root checkout at develop it records the merge and starts `serve`.
+    `whole` asks for a whole pass at develop's head now, whatever the hour and whoever is active, and starts `serve`,
+    which runs it after the pass in progress, if any.
     `serve` runs the passes due at develop's head, printing their records; it exits 2 when pytest would not be admitted, 1 when the
     run itself failed (filed in the ledger), and 0 otherwise, red tests included, which it reconciles itself.
     """
     parser = argparse.ArgumentParser(description="Test the heads of develop in two passes and attribute failures.")
-    parser.add_argument("command", choices=("trigger", "serve"))
+    parser.add_argument("command", choices=("trigger", "serve", "whole"))
     parser.add_argument("--project", default="feedbax", help="The repository's Mandible project.")
     args = parser.parse_args(argv)
     if args.command == "trigger":
         post_merge.trigger(JOB, Path.cwd())
+        return 0
+    if args.command == "whole":
+        JOB.state.mkdir(parents=True, exist_ok=True)
+        whole_asked(JOB).touch()
+        post_merge.request(JOB, post_merge.repository(Path.cwd()))
+        print(f"develop run: a whole pass is asked for; its record will be under {JOB.state / 'runs'}")
         return 0
     if "admit_pytest" not in os.environ.get("PYTEST_PLUGINS", "") and "ADMIT_LEASE" not in os.environ:
         print(f"develop run: pytest is not admitted; start it as {shlex.join(SERVE)}", file=sys.stderr)

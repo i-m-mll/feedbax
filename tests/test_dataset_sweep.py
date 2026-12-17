@@ -23,6 +23,7 @@ from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSp
 from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
+from feedbax.host import memory
 from feedbax.host.delivery import Delivery, Pinned, delivering
 from feedbax.host.light_jobs import LightDelivery, LightOperation
 from feedbax.host.light_worker import main
@@ -261,7 +262,7 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
 
 
-def _table_of_two_sizes(tmp_path, *, gone: str | None = None) -> dict:
+def _table_of_two_sizes(tmp_path, monkeypatch, *, gone: str | None = None) -> dict:
     """Run a light job that tabulates a short and a long response, with the Store's bytes of the ``gone`` one
     deleted; the job's error."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
@@ -299,6 +300,7 @@ def _table_of_two_sizes(tmp_path, *, gone: str | None = None) -> dict:
         tmp_path / "frame.json", bound_inputs=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
     )
 
+    monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Grant(need))
     with delivering(host_delivery):
         assert main([]) == 1
     (error,) = [
@@ -307,16 +309,16 @@ def _table_of_two_sizes(tmp_path, *, gone: str | None = None) -> dict:
     return error
 
 
-def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
+def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeypatch):
     """Plan may not know a size, so only the worker can tell a reader which rows differ."""
-    error = _table_of_two_sizes(tmp_path)
+    error = _table_of_two_sizes(tmp_path, monkeypatch)
     assert error["code"] == "omitted_dataset_field"
     assert all(label in error["detail"] for label in ("Test response", "Short test row", "Long test row"))
 
 
-def test_a_light_job_whose_input_bytes_are_gone_ends_unreadable_naming_the_output(tmp_path):
+def test_a_light_job_whose_input_bytes_are_gone_ends_unreadable_naming_the_output(tmp_path, monkeypatch):
     """Caught: a light job reading an input whose bytes left the Store ends with an exception's text."""
-    error = _table_of_two_sizes(tmp_path, gone="long")
+    error = _table_of_two_sizes(tmp_path, monkeypatch, gone="long")
     assert (error["code"], error["output"]) == ("output_unreadable", "data/data")
     assert error["producer"].startswith("analyze:")
 

@@ -30,6 +30,8 @@ _STATIC = {"feedbax": {"static": True}}
 _SCHEMA = "feedbax.analysis.compute.v1"
 _DATASET = "dataset"
 _BASES = {"float": ValueBase.REAL, "int": ValueBase.INTEGER, "bool": ValueBase.BOOLEAN, "text": ValueBase.TEXT}
+_SHAPE = {"shape": "dimensions"}
+"""A dimension that is part of each value is read across."""
 _DTYPES = {ValueBase.REAL: np.float64, ValueBase.INTEGER: np.int64, ValueBase.BOOLEAN: np.bool_}
 
 
@@ -246,13 +248,15 @@ def _port(
 ) -> DatasetPort:
     source = ports[_DATASET]
     dims = frozenset(dim for formula in formulas for dim in formula.field.dims)
-    sizes = {dim: size for port in ports.values() for dim, size in port.element_sizes.items() if dim in dims}
+    coordinates = carried_coordinates(source.coordinates, dims)
+    present = dims | {dim for field in coordinates.values() for dim in field.dims}
+    sizes = {dim: size for port in ports.values() for dim, size in port.element_sizes.items() if dim in present}
     for formula in formulas:
         sizes |= formula.sizes
     return DatasetPort(
         schema_ids=(_SCHEMA,),
         variables={formula.name: formula.field for formula in formulas},
-        coordinates=carried_coordinates(source.coordinates, dims),
+        coordinates=coordinates,
         singleton_dimensions=tuple(dim for dim in source.singleton_dimensions if dim in dims),
         element_sizes=sizes,
     )
@@ -319,9 +323,11 @@ def _evaluated(datasets: Mapping[str, Dataset], formulas: tuple[_Formula, ...]) 
 
 @operation(settings=ComputeParameters, label="Compute", input_roles={"inputs": _roles}, reads=_reads)
 def compute(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids="any", reads_across=ReadsAcross())],
+    dataset: Annotated[Dataset, DatasetInputPort(
+        label="Dataset", schema_ids="any", selectors=_SHAPE, reads_across=ReadsAcross(settings=("shape",)),
+    )],
     inputs: Annotated[Mapping[str, Dataset], DatasetInputPort(
-        label="Input", schema_ids="any", family=True, reads_across=ReadsAcross(),
+        label="Input", schema_ids="any", family=True, selectors=_SHAPE, reads_across=ReadsAcross(settings=("shape",)),
     )],
     params: ComputeParameters,
 ) -> Annotated[Dataset, DatasetOutput(

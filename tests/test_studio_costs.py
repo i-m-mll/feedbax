@@ -1882,6 +1882,53 @@ def test_a_composite_placed_again_derives_its_operations_once_and_encodes_only_i
     assert four["encode_request"] - one["encode_request"] == 3 * len(interior()["operations"])
 
 
+def test_an_edit_inside_a_placement_costs_what_the_same_edit_written_flat_costs(first_compile):
+    """Caught: a difference on one placement of a composite re-reading the settings, fitting the outputs or encoding
+    the requests of the other placements beyond what the same edit to operations written flat does.
+
+    Varies the rest of the project (the other placements, or their flat operations); what is asked is one
+    placement's edit. An Analyze step is lowered whole, so its encodes follow the step's requests in both forms."""
+    from copy import deepcopy
+
+    from tests.support.project_analyze_plan import _operations
+    from tests.support.project_report_plan import _compile
+    from tests.support.composite_projects import STATES, composite_project, flat_analysis, interior
+    from tests.support.composite_projects import placed as placing
+
+    operations = _operations()
+    derived = ("feedbax.planner.project_analyze:_operation_spec", "feedbax.planner.project_analyze:_fitted_outputs")
+    ddof = {"/operations/summarize/params/ddof": {"value": 0}}
+
+    def placed(placements: int, edited: bool):
+        elements = {f"frame-{index}": {"base": {"document": "reach-frame"}, "inputs": STATES} for index in range(placements)}
+        if edited:
+            elements["frame-0"] = elements["frame-0"] | {"differences": ddof}
+        return composite_project(placing(**elements), **{"reach-frame": interior()})
+
+    def flat(placements: int, edited: bool):
+        analysis = flat_analysis()
+        operations_of = {}
+        for index in range(placements):
+            align, summarize = deepcopy(analysis["operations"]["align"]), deepcopy(analysis["operations"]["summarize"])
+            summarize["inputs"] = {"dataset": {"element": f"align-{index}", "product": "velocity"}}
+            if edited and index == 0:
+                summarize["params"]["ddof"] = 0
+            operations_of |= {f"align-{index}": align, f"summarize-{index}": summarize}
+        analysis["operations"] = operations_of
+        analysis["views"]["profile"]["inputs"] = {"summary": {"element": "summarize-0", "product": "summary"}}
+        return composite_project(analysis)
+
+    def work(form, placements: int) -> dict[str, int]:
+        first_compile()
+        assert not _compile(form(placements, False), operations).diagnostics
+        with counting(*derived, "feedbax.contracts.request_identity:encode_request") as counts:
+            assert not _compile(form(placements, True), operations).diagnostics
+        return {str(name).rsplit(":", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    for placements in (1, 4):
+        assert work(placed, placements) == work(flat, placements)
+
+
 def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_compile):
     """Caught: whether an output is kept entering a request's identity, or composing, lowering or encoding anything a
     compile without it would not; or a node or step setting not reaching its planned requests."""

@@ -6,13 +6,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.operation import ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
-from feedbax.analysis.operations import DatasetCall
+from feedbax.analysis.operations import DatasetCall, Wanted
 from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.io import append
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.contracts.operation import DatasetPort
     from feedbax.mapped_call import MappedCall
     from feedbax.contracts.effective_success import Bindings
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -78,6 +81,33 @@ class OperationRefused(Exception):
 REPLICATE = "replicate"
 
 
+def input_port(operation: RegisteredOperation, role: str, parameters: BaseModel, dataset: Dataset) -> DatasetPort:
+    """The port of ``dataset`` as the input ``role`` of ``operation`` reads it under ``parameters``: each field the
+    operation reads states its type, and each coordinate a setting names lists its values, from which
+    a resolver states the sizes its output takes from them."""
+    port = operation.port(role, parameters)
+    selected = candidate_variables(port, parameters, dataset.descriptor.variables, [
+        setting for setting in port.selected_variables
+        if port.schema_ids == "any" or setting in operation.variable_refusals
+    ])
+    choices = parameters.model_dump(mode="json", by_alias=True) if operation.setting_paths else {}
+    named = tuple(selected_coordinates(port, choices, operation.setting_paths)) if choices else ()
+    coordinates = named
+    if any(output.fields == "resolved" and output.carries == role for output in operation.definition.outputs.values()):
+        coordinates = tuple(dataset.descriptor.coords)
+    reader = operation.reader(role, parameters)
+    read = (*dataset.descriptor.variables, *dataset.descriptor.coords) if reader is None else tuple(reader.settings_read)
+    opened = dataset_port(dataset, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
+    listed = {
+        name: field.model_copy(update={"inline_values": tuple(values.ravel().tolist())})
+        for name in named if (field := opened.coordinates.get(name)) is not None
+        and field.inline_values is None
+        and (values := np.asarray(dataset.data(name))).dtype.kind in "biuf"
+        and (values.dtype.kind != "f" or np.isfinite(values).all())
+    }
+    return opened.model_copy(update={"coordinates": opened.coordinates | listed}) if listed else opened
+
+
 def run_operation(
     operation: ResolvedDeclaration[RegisteredOperation],
     parameters: BaseModel,
@@ -87,13 +117,16 @@ def run_operation(
     registry: ApplicationRegistryBundle,
     artifacts: ImmutableArtifactBlobProvider,
     admission: Admission | None = None,
+    wanted: Wanted = None,
 ) -> dict[str, Dataset]:
-    """Run an operation on every replicate of its inputs, and return each of its outputs by name.
+    """Run an operation on every replicate of its inputs, and return each of its outputs by name. An operation that
+    takes the variables `wanted` of its outputs makes only those.
 
     An operation that returns its Datasets runs once per replicate, counted. One that returns a `DatasetCall` runs as
     one mapped call over every replicate, in the blocks `admission`'s memory allows, which reports its own progress.
     """
     definition = operation.value.definition
+    takes = operation.value.takes_wanted and wanted is not None
     if numerical := definition.numerical:
         import jax
 
@@ -181,28 +214,18 @@ def run_operation(
             raise ValueError(f"Dataset input {role!r} has different replicate IDs from the operation inputs")
         mapped[role] = {key: position for position, key in enumerate(coordinates)}
 
-    choices = parameters.model_dump(mode="json", by_alias=True) if operation.value.setting_paths else {}
-
     def begin(inputs) -> tuple[Dataset | Mapping[str, Dataset] | DatasetCall, Callable[[Dataset | Mapping[str, Dataset]], dict[str, Dataset]]]:
-        ports = {}
-        for name, value in inputs.items():
-            if isinstance(value, Dataset):
-                port = operation.value.port(name, parameters)
-                selected = candidate_variables(port, parameters, value.descriptor.variables, [
-                    setting for setting in port.selected_variables
-                    if port.schema_ids == "any" or setting in operation.value.variable_refusals
-                ])
-                coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
-                if any(output.fields == "resolved" and output.carries == name for output in definition.outputs.values()):
-                    coordinates = tuple(value.descriptor.coords)
-                reader = operation.value.reader(name, parameters)
-                read = (*value.descriptor.variables, *value.descriptor.coords) if reader is None else tuple(
-                    reader.settings_read,
-                )
-                ports[name] = dataset_port(value, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
+        ports = {
+            name: input_port(operation.value, name, parameters, value)
+            for name, value in inputs.items() if isinstance(value, Dataset)
+        }
         fitted = operation.value.resolve_outputs(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
+        if takes and wanted is not None:
+            fitted = {role: port if (names := wanted.get(role)) is None else port.model_copy(update={
+                "variables": {name: field for name, field in port.variables.items() if name in names},
+            }) for role, port in fitted.items()}
         sampled = seed = None
         if prepared is not None:
             role = prepared[0]
@@ -218,7 +241,9 @@ def run_operation(
             assert pair is not None
             if pair.retained_state.opaque_owners:
                 raise ValueError("The Model has a state without a declared layout.")
-        returned: Any = operation.defining_object(params=parameters, **operation.value.arguments(inputs, parameters))
+        returned: Any = operation.defining_object(
+            params=parameters, **operation.value.arguments(inputs, parameters), **({"wanted": wanted} if takes else {}),
+        )
         if operation.value.returns_call:
             expected = isinstance(returned, DatasetCall)
         elif len(definition.outputs) == 1:
@@ -238,7 +263,6 @@ def run_operation(
         output = definition.outputs[output_role]
         if output.member_dimension is not None:
             assert sampled is not None and pair is not None
-            import numpy as np
 
             dimension = output.member_dimension
             task = pair.execution.task
@@ -269,8 +293,8 @@ def run_operation(
                     if provided[name].model_dump(exclude=properties) != field.model_dump(exclude=properties):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved port")
                     if output.fields == "input" and field.inline_values is not None and (
-                        provided[name].inline_values != field.inline_values
-                    ):
+                        provided[name].inline_values or tuple(np.asarray(result.data(name)).ravel().tolist())
+                    ) != field.inline_values:
                         raise ValueError(f"Operation output field {name!r} does not match its resolved values")
         return result
 
@@ -306,7 +330,18 @@ def run_operation(
             finished.append(complete(returned))
     if ids is None:
         return finished[0]
-    return {role: stack_replicates(ids, [each[role] for each in finished]) for role in definition.outputs}
+    return {role: _with_counts(
+        stack_replicates(ids, [each[role] for each in finished]), datasets.get(definition.outputs[role].carries or ""),
+    ) for role in definition.outputs}
+
+
+def _with_counts(result: Dataset, source: Dataset | None) -> Dataset:
+    """``result``, made one replicate at a time, with the coordinates of ``source`` that count the replicates, which
+    no replicate holds."""
+    if source is None:
+        return result
+    counts = [name for name, field in source.descriptor.coords.items() if field.counts == REPLICATE]
+    return result.inherit_coordinates(source, names=counts) if counts else result
 
 
 def _run_calls(calls: list[DatasetCall], admission: Admission) -> list[Dataset]:

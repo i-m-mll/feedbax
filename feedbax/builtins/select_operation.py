@@ -169,6 +169,9 @@ def _select_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Da
             name: _reduce_known_values(field, dimension, sizes, positions) for name, field in source.coordinates.items()
         },
         "singleton_dimensions": singleton,
+        "element_sizes": {dim: size for dim, size in source.element_sizes.items() if dim != dimension} | (
+            {} if positions is None else {dimension: len(positions)}
+        ),
     })
     return with_coordinate_value_labels(narrowed, {})
 

@@ -94,6 +94,14 @@
     "input_dtype": null,
     "output_limit": null
   },
+  "feedbax.builtins.cross_validated_operations.PairVarianceParameters": {
+    "variable": null
+  },
+  "feedbax.builtins.cross_validated_operations.ProductParameters": {
+    "variables": null,
+    "between": [],
+    "pair": null
+  },
   "feedbax.builtins.dynamics_operations.FixedPointParameters": {
     "transition": 0,
     "seed": 0,
@@ -107,7 +115,11 @@
     "centering": "mean",
     "normalization": "none"
   },
-  "feedbax.builtins.fit_operation.FitParameters": {},
+  "feedbax.builtins.fit_operation.FitParameters": {
+    "method": "line",
+    "features": null,
+    "penalty": null
+  },
   "feedbax.builtins.linear_operations.InducedGainParameters": {
     "tolerance": 1e-08,
     "max_iterations": 10000
@@ -205,6 +217,29 @@
     "target_transition": -1
   },
   "feedbax.builtins.operations.TrialSpeedParameters": {},
+  "feedbax.builtins.resampling_operations.IntervalParameters": {
+    "variable": null,
+    "over": "resample",
+    "interval": {
+      "kind": "percentile",
+      "confidence": 0.95
+    }
+  },
+  "feedbax.builtins.resampling_operations.Percentile": {
+    "confidence": 0.95
+  },
+  "feedbax.builtins.resampling_operations.ResampleParameters": {
+    "method": "bootstrap",
+    "count": null,
+    "seed": null,
+    "variables": null
+  },
+  "feedbax.builtins.resampling_operations.SplitParameters": {
+    "folds": null,
+    "strata": null,
+    "variables": null
+  },
+  "feedbax.builtins.resampling_operations.StandardError": {},
   "feedbax.builtins.runtime.affine_composer._AffineValueComposerConfig": {
     "output_block_size": 1,
     "feature_rules": [

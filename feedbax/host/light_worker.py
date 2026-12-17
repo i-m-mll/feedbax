@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
@@ -16,13 +17,15 @@ from feedbax._frozen_json import thaw_json
 from feedbax._secure_fs import directory_operation
 from feedbax.host import memory, progress
 from feedbax.host.delivery import current_delivery
-from feedbax.host.operation_runtime import OperationRefused, OperationStopped, run_operation
+from feedbax.host.operation_runtime import OperationRefused, OperationStopped, input_port, run_operation
 from feedbax.mapped_call import Admission
-from feedbax.analysis.operation_inputs import OperationParametersInvalid
+from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
 from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef, FieldDescriptor, OutputNotKept
+from feedbax.contracts.dataset import (
+    DATASET_MEDIA_TYPE, REPLICATE_DIM, Counts, DatasetDescriptor, DatasetProductRef, FieldDescriptor, OutputNotKept, counted,
+)
 from feedbax.contracts.jobs import OmittedDatasetField as OmittedFieldRefusal
 from feedbax.contracts.jobs import OperationParametersInvalid as ParametersRefusal
 from feedbax.contracts.jobs import PublicationFailed, RequestOutcome, Unanswered
@@ -36,7 +39,7 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
-from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
@@ -54,7 +57,7 @@ from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TABLE_ROLE, TableDocument
-from feedbax.dataset import Dataset
+from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.member_stack import labelled_members
 from feedbax.dataset_sweep import dataset_entries, numbered_output, renumbered, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
@@ -83,7 +86,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.job_inputs import JobInputs
     from feedbax.persistence.array_container import EncodedArrayContainer
 
-    from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.analysis.operations import RegisteredOperation, Wanted
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration
 
@@ -406,7 +409,7 @@ def run_job(
     is handed to its readers in memory and dropped after the last. Each output is encoded as it is made; one not kept
     is written to `scratch` then, and the rest is written to the Store by each outcome's `write`, under one hold of its
     lock. A job of several operations claims its predicted peak first;
-    when the grant is less, it runs in blocks of replicates, if every operation is a map along them. A failure is the
+    when the grant is less, it runs in blocks along a dimension every operation is a map along. A failure is the
     outcome of its operation's request and of every request that reads it; the rest of the job runs."""
     admission = admission or Admission()
     if any(isinstance(step.request.spec, (ReportRequestSpec, SynthesisRequestSpec)) for step in steps):
@@ -428,34 +431,40 @@ def run_job(
                 edge |= _open_edge(store, step, readers, made[step.request.id], stack, held)
             except _FAILURES as error:
                 failed[step.request.id] = failure(error)
-        blocks = _blocks(order, made, read, edge, failed, admission) if len(order) > 1 else (None,)
-        if isinstance(blocks, memory.Stopped):
+        ports = _ports(order, made, read, edge, failed)
+        wanted = _wanted(order, made, read, ports[0])
+        cut = _blocks(order, made, read, edge, failed, admission, ports)
+        if isinstance(cut, memory.Stopped):
             raise OperationStopped()
-        if isinstance(blocks, memory.Refused):
-            return {step.request.id: Failed(blocks.error()) for step in order if _answers(step)}
+        if isinstance(cut, dict):
+            return {request: Failed(error) for request, error in cut.items()}
         products: dict[RequestId, Callable[[], Products]] = {}
         collected: dict[RequestId, dict[str, list[_Output]]] = {}
 
         def made_now(step: JobStep, outputs: Mapping[str, _Output]) -> None:
-            if blocks == (None,):
+            if cut is None:
                 products[step.request.id] = _hand_out(store, step, outputs, scratch)
                 return
             for name, output in outputs.items():
                 if custody(step.produces, name) is not Custody.NOT_MADE:
                     collected.setdefault(step.request.id, {}).setdefault(name, []).append(output)
 
-        for block in blocks:
-            sliced = edge if block is None else {
-                key: _take(dataset, REPLICATE_DIM, block) if REPLICATE_DIM in dataset.descriptor.dimensions else dataset
-                for key, dataset in edge.items()
-            }
-            _run(store, order, made, read, sliced, failed, made_now, admission)
-        for request, outputs in collected.items():
-            if request not in failed:
-                step = next(step for step in order if step.request.id == request)
-                products[request] = _hand_out(store, step, {
-                    name: _concatenated(parts, REPLICATE_DIM) for name, parts in outputs.items()
-                }, scratch)
+        if cut is None:
+            _run(store, order, made, read, edge, failed, made_now, admission, wanted)
+        else:
+            dimension = cut.dimension
+            for block in cut.blocks:
+                sliced = {
+                    key: _take(dataset, dimension, block) if dimension in dataset.descriptor.dimensions else dataset
+                    for key, dataset in edge.items()
+                }
+                _run(store, order, made, read, sliced, failed, made_now, admission, wanted)
+            for request, outputs in collected.items():
+                if request not in failed:
+                    step = next(step for step in order if step.request.id == request)
+                    products[request] = _hand_out(store, step, {
+                        name: _concatenated(parts, dimension) for name, parts in outputs.items()
+                    }, scratch)
     return {
         step.request.id: Failed(failed[step.request.id]) if step.request.id in failed
         else Made(products[step.request.id], _provider(step))
@@ -546,7 +555,7 @@ def _run(
     store: ImmutableArtifactBlobProvider, order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
     read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: dict[RequestId, dict[str, Any]], made_now: Callable[[JobStep, Mapping[str, _Output]], None],
-    admission: Admission,
+    admission: Admission, wanted: Mapping[RequestId, Wanted],
 ) -> None:
     """Run `order` once over the `edge` inputs, handing each step's outputs to `made_now`."""
     last = {value: index for index, step in enumerate(order) for value in made[step.request.id].values()}
@@ -570,7 +579,7 @@ def _run(
                     }, reader, step.input_names.get(role))
                     for role, reader in readers.items()
                 }
-                outputs = _compute(store, step, parameters, datasets, admission)
+                outputs = _compute(store, step, parameters, datasets, admission, wanted.get(request))
                 made_now(step, outputs)
                 values |= {
                     (request, name): output for name, output in outputs.items()
@@ -584,7 +593,7 @@ def _run(
 
 def _compute(
     store: ImmutableArtifactBlobProvider, step: JobStep, parameters: BaseModel | None, datasets: Mapping[str, Dataset],
-    admission: Admission,
+    admission: Admission, wanted: Wanted = None,
 ) -> dict[str, _Output]:
     """A step's outputs from the datasets its roles read: an operation's datasets, or a Figure's or Table's
     document."""
@@ -596,12 +605,30 @@ def _compute(
         return {PLOTLY_FIGURE_ROLE: _draw(spec, datasets, step.input_names)}
     operation = _operation(step)
     assert parameters is not None
+    _drawn_alike(datasets)
+    gathered = {
+        role: fields for role, dataset in datasets.items()
+        if (fields := operation.value.gathered(role, parameters, dataset_port(dataset)))
+    }
+    outputs = _per_draw(gathered, datasets, lambda drawn: _operate(store, step, parameters, drawn, admission, wanted)) if gathered else (
+        _operate(store, step, parameters, datasets, admission, wanted)
+    )
+    return {role: numbered_output(output, datasets.values()) for role, output in outputs.items()}
+
+
+def _operate(
+    store: ImmutableArtifactBlobProvider, step: JobStep, parameters: BaseModel, datasets: Mapping[str, Dataset],
+    admission: Admission, wanted: Wanted = None,
+) -> Mapping[str, Dataset]:
+    """An operation's outputs from the datasets its roles read, once per saved update of a checkpoint series."""
+    operation = _operation(step)
     registry = operation_application()
     bindings = step.bindings
     series = next(((name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None), None)
     if series is None:
         outputs = run_operation(
             operation, parameters, bindings, datasets, registry=registry, artifacts=store, admission=admission,
+            wanted=wanted,
         )
     else:
         name, bound = series
@@ -611,12 +638,131 @@ def _compute(
         runs = [
             (update, run_operation(
                 operation, parameters, bindings | {name: (member,)}, datasets,
-                registry=registry, artifacts=store, admission=admission,
+                registry=registry, artifacts=store, admission=admission, wanted=wanted,
             ))
             for update, member in progress.track(members)
         ]
         outputs = {role: stack_updates([(update, each[role]) for update, each in runs]) for role in operation.value.definition.outputs}
-    return {role: numbered_output(output, datasets.values()) for role, output in outputs.items()}
+    return outputs
+
+
+def _drawn_alike(datasets: Mapping[str, Dataset]) -> None:
+    """Refuse inputs whose counts of one dimension differ: Plan knows that counts exist, not which draw made them."""
+    seen: dict[str, tuple[str, np.ndarray]] = {}
+    for role, dataset in datasets.items():
+        for name, each in counted(dataset.descriptor.coords).items():
+            counts = _along(np.asarray(dataset.data(name)), each.dims, (each.draws, each.counted))
+            first, earlier = seen.setdefault(each.counted, (role, counts))
+            if first != role and not np.array_equal(earlier, counts):
+                raise CannotRun("", (
+                    f"Inputs {first} and {role} are drawn differently over {each.counted}. "
+                    "Draw them together: wire the draw of one Resample or Split to the other."
+                ))
+
+
+def _per_draw(
+    gathered: Mapping[str, Mapping[str, Counts]], datasets: Mapping[str, Dataset],
+    run: Callable[[Mapping[str, Dataset]], Mapping[str, Dataset]],
+) -> dict[str, Dataset]:
+    """The outputs of an operation that reads across dimensions that ``gathered`` counts, by role, without weighting
+    by them: ``run`` once per draw, each input's members gathered as many times as that draw counts them, and the
+    results stacked with the draws in front. Inputs whose counts share their draws are drawn together."""
+    sizes: dict[str, int] = {}
+    for role, fields in gathered.items():
+        for counting in fields.values():
+            size = datasets[role].descriptor.dimensions[counting.draws]
+            if sizes.setdefault(counting.draws, size) != size:
+                raise CannotRun(f"/inputs/{role}", "Inputs drawn together have different numbers of draws.")
+    counts = {
+        name: _along(np.asarray(datasets[role].data(name)), each.dims, (each.draws, each.counted))
+        for role, fields in gathered.items() for name, each in fields.items()
+    }
+    parts = [
+        run({role: _drawn(role, dataset, gathered.get(role, {}), counts, dict(zip(sizes, index, strict=True)))
+             for role, dataset in datasets.items()})
+        for index in progress.track(tuple(np.ndindex(*sizes.values())))
+    ]
+    return {name: _stacked([part[name] for part in parts], sizes) for name in parts[0]}
+
+
+def _along(array: np.ndarray, source: tuple[str, ...], target: tuple[str, ...]) -> np.ndarray:
+    return array.transpose(tuple(source.index(dim) for dim in target))
+
+
+def _drawn(
+    role: str, dataset: Dataset, gathered: Mapping[str, Counts], counts: Mapping[str, np.ndarray],
+    at: Mapping[str, int],
+) -> Dataset:
+    """One draw of ``dataset``: the members of each dimension ``gathered`` counts, each as many times as the draw ``at``
+    counts it, and the member ``at`` of each draw dimension, which the draw leaves out."""
+    source = dataset.descriptor
+    positions = {
+        each.counted: np.repeat(np.arange(source.dimensions[each.counted]), counts[name][at[each.draws]])
+        for name, each in gathered.items()
+    }
+    if drawn := sorted(name for name, each in counted(source.coords).items() if name not in gathered and each.draws in at):
+        raise CannotRun(f"/inputs/{role}", f"Counts {', '.join(drawn)} are drawn with counts this operation reads across.")
+
+    def picked(name: str, field: FieldDescriptor) -> np.ndarray:
+        values = np.asarray(dataset.data(name))
+        for dim in reversed(field.dims):
+            axis = field.dims.index(dim)
+            if dim in at:
+                values = np.take(values, at[dim], axis=axis)
+            elif dim in positions:
+                values = np.take(values, positions[dim], axis=axis)
+        return values
+
+    arrays: dict[str, np.ndarray] = {}
+
+    def project(name: str, field: FieldDescriptor) -> FieldDescriptor:
+        if not set(field.dims) & (at.keys() | positions.keys()):
+            return field
+        arrays[name] = picked(name, field)
+        return field.model_copy(update={
+            "dims": tuple(dim for dim in field.dims if dim not in at),
+            "inline_values": None if field.inline_values is None else tuple(arrays[name].ravel().tolist()),
+        })
+
+    descriptor = source.model_copy(update={
+        "dimensions": {
+            dim: len(positions[dim]) if dim in positions else size for dim, size in source.dimensions.items() if dim not in at
+        },
+        "variables": {name: project(name, field) for name, field in source.variables.items()},
+        "coords": {name: project(name, field) for name, field in source.coords.items() if name not in gathered},
+    })
+    return Dataset.bind(
+        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+        load_tensor=lambda name, index: arrays[name][index] if name in arrays else dataset.data(name, index),
+    )
+
+
+def _stacked(parts: Sequence[Dataset], draws: Mapping[str, int]) -> Dataset:
+    """The results of each draw as one dataset, with the draws in front of each variable, and of each coordinate that
+    differs between draws."""
+    first = parts[0].descriptor
+
+    def bare(descriptor: DatasetDescriptor) -> tuple:
+        return tuple(
+            {name: field.model_copy(update={"inline_values": None}) for name, field in fields.items()}
+            for fields in (descriptor.variables, descriptor.coords)
+        ) + (descriptor.dimensions, descriptor.attrs, descriptor.schema_id)
+
+    if any(bare(part.descriptor) != bare(first) for part in parts[1:]):
+        raise ValueError("The draws of an operation's output differ in their fields.")
+
+    def stacked(name: str, field: FieldDescriptor, *, coordinate: bool) -> Variable:
+        values = [np.asarray(part.data(name)) for part in parts]
+        if coordinate and all(np.array_equal(values[0], other) for other in values[1:]):
+            return Variable.from_field(values[0], field, field.dims)
+        array = np.stack(values).reshape((*draws.values(), *values[0].shape))
+        return Variable.from_field(array, field, (*draws, *field.dims))
+
+    return Dataset.from_arrays(
+        {name: stacked(name, field, coordinate=False) for name, field in first.variables.items()},
+        coords={name: stacked(name, field, coordinate=True) for name, field in first.coords.items()},
+        attrs=first.attrs, schema_id=first.schema_id,
+    )
 
 
 def _hand_out(
@@ -660,52 +806,217 @@ def _write_dataset(store: ImmutableArtifactBlobProvider, name: str, encoded: Enc
     return write
 
 
-def _size(dataset: Dataset) -> tuple[int, int]:
-    """The bytes of a dataset's arrays in double precision: those that do not have the replicate dimension, and
-    those of one replicate."""
-    descriptor = dataset.descriptor
-    count = descriptor.dimensions.get(REPLICATE_DIM)
+def _arrays_size(
+    arrays: Iterable[tuple[str, ...]], sizes: Mapping[str, int], dimension: str | None,
+) -> tuple[int, int] | None:
+    """The bytes in double precision of arrays with the dimensions ``arrays``, from ``sizes``: those without
+    ``dimension``, and those of one of its members. None when a size is not stated."""
     fixed = per = 0
-    for name in descriptor.tensor_names:
-        size = math.prod(descriptor.shape(name)) * _FLOAT_BYTES
-        if count and REPLICATE_DIM in descriptor.field(name).dims:
-            per += size // count
+    for dims in arrays:
+        if any(dim not in sizes for dim in dims):
+            return None
+        size = math.prod(sizes[dim] for dim in dims) * _FLOAT_BYTES
+        if dimension is not None and dimension in dims and sizes[dimension]:
+            per += size // sizes[dimension]
         else:
             fixed += size
     return fixed, per
+
+
+def _port_size(port: DatasetPort, dimension: str | None) -> tuple[int, int] | None:
+    """The bytes of a port's arrays in double precision, from the sizes it states: those without ``dimension``, and
+    those of one of its members. None when the port does not state a size its arrays have."""
+    return _arrays_size((
+        described.dims for described in (*port.variables.values(), *port.coordinates.values())
+        if described.inline_values is None
+    ), port.element_sizes, dimension)
+
+
+def _working_size(port: DatasetPort, dimension: str | None) -> tuple[int, int]:
+    """The bytes of the arrays an operation holds while it makes the output of ``port``, as `_port_size` counts them.
+    An array whose sizes the port does not state is not counted, as for a port with some sizes unstated."""
+    sizes = (_arrays_size((dims,), port.element_sizes, dimension) for dims in port.working)
+    stated = [size for size in sizes if size is not None]
+    return sum(fixed for fixed, _ in stated), sum(per for _, per in stated)
+
+
+@dataclass(frozen=True)
+class _Cut:
+    """The blocks of members of ``dimension`` a job runs in, one after another."""
+
+    dimension: str
+    blocks: tuple[range, ...]
+
+
+def _ports(
+    order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
+    failed: dict[RequestId, dict[str, Any]],
+) -> tuple[dict[RequestId, dict[str, DatasetPort]], dict[_Value, DatasetPort]]:
+    """The port of each input of the job's operations, by request and role, and of each output, as the operation
+    resolves it from those: an input at the job's edge as it is handed over, and one made in the job as its
+    operation's port states it. An operation whose inputs or outputs are refused is added to ``failed``, and so is
+    every operation that reads it. An input that stacks outputs made in the job has no port here and is a defect:
+    Plan makes no such job until it hands every job the ports of its interior inputs."""
+    inputs: dict[RequestId, dict[str, DatasetPort]] = {}
+    outputs: dict[_Value, DatasetPort] = {}
+    for step in order:
+        request = step.request.id
+        if request not in failed and (upstream := next(
+            (failed[producer] for producer, _ in made[request].values() if producer in failed), None,
+        )) is not None:
+            failed[request] = upstream
+        if request in failed or not isinstance(step.request.spec, AnalysisRequestSpec):
+            continue
+        parameters, readers = read[request]
+        assert parameters is not None
+        operation = _operation(step)
+        ports: dict[str, DatasetPort] = {}
+        try:
+            for role, reader in readers.items():
+                members = step.request.inputs[role]
+                inner = [made[request].get((role, member.key)) for member in members]
+                if not any(inner):
+                    ports[role] = input_port(operation.value, role, parameters, hand_over(step.request, role, {
+                        member.key: edge[request, role, member.key] for member in members
+                        if (request, role, member.key) in edge
+                    }, reader, step.input_names.get(role)))
+                elif reads_alone(step.request.kind, members):
+                    ports[role] = outputs[inner[0]]
+                else:
+                    raise ValueError(
+                        f"Input {role!r} of {operation.key!r} stacks outputs made in its job, whose port the job is not given."
+                    )
+            resolved = operation.value.resolve_outputs(ports, parameters)
+            if isinstance(resolved, tuple):
+                raise OperationParametersInvalid(resolved)
+        except _FAILURES as error:
+            failed[request] = failure(error)
+            continue
+        inputs[request] = ports
+        outputs |= {(request, name): port for name, port in resolved.items()}
+    return inputs, outputs
+
+
+def _wanted(
+    order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]],
+    inputs: Mapping[RequestId, Mapping[str, DatasetPort]],
+) -> dict[RequestId, Wanted]:
+    """The variables wanted of each output of the job's operations: every variable of one the job hands out, and
+    otherwise those its readers in the job read (`RegisteredOperation.fields_read`) to make what is wanted of them. A
+    reader that is not an operation, or whose input's port is not known, reads every variable."""
+    readers: dict[_Value, list[tuple[JobStep, str]]] = {}
+    for step in order:
+        for (role, _), value in made[step.request.id].items():
+            readers.setdefault(value, []).append((step, role))
+    wanted: dict[RequestId, dict[str, frozenset[str] | None]] = {}
+    for step in reversed(order):
+        request = step.request.id
+        if not isinstance(step.request.spec, AnalysisRequestSpec) or request not in read:
+            continue
+        operation = _operation(step).value
+        outputs: dict[str, frozenset[str] | None] = {}
+        for name in operation.definition.outputs:
+            if custody(step.produces, name) is not Custody.NOT_MADE:
+                outputs[name] = None
+                continue
+            names: set[str] | None = set()
+            for reader, role in readers.get((request, name), ()):
+                port = inputs.get(reader.request.id, {}).get(role)
+                parameters = read.get(reader.request.id, (None,))[0]
+                if port is None or parameters is None or reader.request.id not in wanted:
+                    names = None
+                    break
+                fields = _operation(reader).value.fields_read(parameters, {role: port}, wanted[reader.request.id])[role]
+                if fields is None:
+                    names = None
+                    break
+                names |= fields
+            if names is None or (request, name) in readers:
+                outputs[name] = None if names is None else frozenset(names)
+        wanted[request] = outputs
+    return dict(wanted)
 
 
 def _blocks(
     order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
     read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
     failed: Mapping[RequestId, object], admission: Admission,
-) -> Sequence[range | None] | memory.Refused | memory.Stopped:
-    """Claim the job's predicted peak, and the blocks of replicates it runs in: one block, unless the grant is less
-    than the peak and every operation is a map along the replicates.
+    ports: tuple[Mapping[RequestId, Mapping[str, DatasetPort]], Mapping[_Value, DatasetPort]],
+) -> _Cut | None | memory.Stopped | dict[RequestId, dict[str, Any]]:
+    """Claim the job's predicted peak, and the blocks it runs in: whole (None), unless the grant is less than the peak
+    and its inputs have a dimension every operation is a map along. That dimension is the replicates where they are
+    one, and otherwise the largest; never the draws of counts, which an interval reads across. A job whose operation
+    returns a `DatasetCall` claims through its call. A refused job's failure, by request, states the size of each
+    output that alone exceeds what runs may use: cutting bounds the memory a job works in, not its outputs.
 
-    Each output is predicted to be no larger than the inputs it is made from. The peak is the largest sum, over the
-    order, of the values alive at a step: those made earlier and read later, the step's edge inputs and its outputs.
-    Run in blocks, every output the job hands out is also held whole until the last block."""
-    counts = {dataset.descriptor.dimensions[REPLICATE_DIM] for dataset in edge.values() if REPLICATE_DIM in dataset.descriptor.dimensions}
-    replicates = counts.pop() if len(counts) == 1 else 1
+    Every output has a port (`_ports`), resolved forward from the job's edge, and its size is the port's. A resolver
+    states every size its inputs let it (`RegisteredOperation._resolved`), so only an operation with a declared output
+    and no resolver, whose output has a dimension its inputs lack, leaves one out. Its output is then estimated, not
+    bounded: as large as the inputs it is made from, times the draws per member of each counted dimension its
+    operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
+    peak is the largest sum, over the order, of the values alive at a step: those made earlier and read later, the
+    step's edge inputs, its outputs and the working arrays their ports state. Run in blocks, every output the job
+    hands out is also held whole until the last block."""
     running = [step for step in order if step.request.id not in failed]
-    blockable = replicates > 1 and all(_maps_replicates(step, *read[step.request.id]) for step in running)
+    if any(
+        isinstance(step.request.spec, AnalysisRequestSpec) and _operation(step).value.returns_call for step in running
+    ):
+        return None
+    inputs, outputs = ports
+    members_of = {key: dataset_port(dataset) for key, dataset in edge.items()}
+    sizes: dict[str, set[int]] = {}
+    for dataset in edge.values():
+        for dim, size in dataset.descriptor.dimensions.items():
+            sizes.setdefault(dim, set()).add(size)
+    draws = {
+        each.draws for port in (*members_of.values(), *outputs.values(), *(
+            port for ports in inputs.values() for port in ports.values()
+        )) for each in counted(port.coordinates).values()
+    }
+    candidates = sorted(
+        (dim for dim, each in sizes.items() if len(each) == 1 and next(iter(each)) > 1 and dim not in draws),
+        key=lambda dim: (dim != REPLICATE_DIM, -next(iter(sizes[dim]))),
+    )
+    dimension = next((
+        dim for dim in candidates
+        if all(_maps_along(step, read[step.request.id][0], inputs.get(step.request.id, {}), dim) for step in running)
+    ), None)
+    members = next(iter(sizes[dimension])) if dimension is not None else 1
     edges: dict[RequestId, list[tuple[int, int]]] = {}
-    for (request, _, _), dataset in edge.items():
-        edges.setdefault(request, []).append(_size(dataset))
+    for (request, role, key), port in members_of.items():
+        size = _port_size(port, dimension)
+        assert size is not None
+        edges.setdefault(request, []).append(size)
     last = {value: index for index, step in enumerate(running) for value in made[step.request.id].values()}
     predicted: dict[_Value, tuple[int, int]] = {}
+    working: dict[RequestId, list[tuple[int, int]]] = defaultdict(list)
     for step in running:
-        sources = [*edges.get(step.request.id, ()), *(predicted.get(value, (0, 0)) for value in made[step.request.id].values())]
-        each = (sum(fixed for fixed, _ in sources), sum(per for _, per in sources))
-        if isinstance(step.request.spec, AnalysisRequestSpec):
-            predicted |= {(step.request.id, name): each for name in step.produces}
+        request = step.request.id
+        if not isinstance(step.request.spec, AnalysisRequestSpec):
+            continue
+        sources = [*edges.get(request, ()), *(predicted.get(value, (0, 0)) for value in made[request].values())]
+        growth = math.prod(
+            port.element_sizes[each.draws] / port.element_sizes[each.counted]
+            for role, port in inputs.get(request, {}).items() for each in counted(port.coordinates).values()
+            if each.counted in _operation(step).value.reads_across(role, read[request][0], port)
+        )
+        estimate = (
+            math.ceil(growth * sum(fixed for fixed, _ in sources)), math.ceil(growth * sum(per for _, per in sources)),
+        )
+        for name in step.produces:
+            stated = _port_size(outputs[request, name], dimension)
+            predicted[request, name] = stated if stated is not None else estimate
+            if outputs[request, name].working:
+                working[request].append(_working_size(outputs[request, name], dimension))
 
     produces = {step.request.id: step.produces for step in running}
-    handed_out = sum(
-        fixed + replicates * per for (request, name), (fixed, per) in predicted.items()
-        if custody(produces[request], name) is not Custody.NOT_MADE
-    )
+    whole = {
+        value: fixed + members * per for value, (fixed, per) in predicted.items()
+        if custody(produces[value[0]], value[1]) is not Custody.NOT_MADE
+    }
+    handed_out = sum(whole.values())
 
     def peak(block: int) -> int:
         def at(size: tuple[int, int]) -> int:
@@ -714,31 +1025,44 @@ def _blocks(
         alive: dict[_Value, tuple[int, int]] = {}
         top = 0
         for index, step in enumerate(running):
-            outputs = {value: size for value, size in predicted.items() if value[0] == step.request.id}
-            top = max(top, sum(map(at, alive.values())) + sum(map(at, edges.get(step.request.id, ()))) + sum(map(at, outputs.values())))
-            alive |= {value: size for value, size in outputs.items() if value in last}
+            made_here = {value: size for value, size in predicted.items() if value[0] == step.request.id}
+            top = max(top, sum(map(at, alive.values())) + sum(map(at, edges.get(step.request.id, ()))) + sum(
+                map(at, made_here.values())) + sum(map(at, working.get(step.request.id, ()))))
+            alive |= {value: size for value, size in made_here.items() if value in last}
             for value in [value for value in alive if last[value] == index]:
                 del alive[value]
-        return top if block == replicates else top + handed_out
+        return top if block == members else top + handed_out
 
-    need = peak(replicates)
-    granted = admission.hold(need, peak(1) if blockable else need)
-    if not isinstance(granted, int):
+    need = peak(members)
+    granted = admission.hold(need, peak(1) if dimension is not None else need)
+    if isinstance(granted, memory.Refused):
+        alone = {
+            step.request.id: sum(each for (request, _), each in whole.items() if request == step.request.id)
+            for step in running if _answers(step)
+        }
+        return {
+            request: memory.Refused(needed=size, budget=granted.budget).error() if size > granted.budget
+            else granted.error()
+            for request, size in alone.items()
+        }
+    if isinstance(granted, memory.Stopped):
         return granted
-    if not blockable or granted >= need:
-        return (None,)
-    size = max(block for block in range(1, replicates + 1) if peak(block) <= granted)
-    return tuple(range(start, min(start + size, replicates)) for start in range(0, replicates, size))
+    if dimension is None or granted >= need:
+        return None
+    size = max(block for block in range(1, members + 1) if peak(block) <= granted)
+    return _Cut(dimension, tuple(range(start, min(start + size, members)) for start in range(0, members, size)))
 
 
-def _maps_replicates(step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader | None]) -> bool:
-    """Whether a step is a map along the replicates of every input: an operation whose every input is a dataset, and
-    which reads across the replicates of none."""
+def _maps_along(
+    step: JobStep, parameters: BaseModel | None, ports: Mapping[str, DatasetPort], dimension: str,
+) -> bool:
+    """Whether a step is a map along ``dimension`` of every input: an operation whose every input is a dataset with
+    a port (`_ports`), and which reads across that dimension of none."""
     if not isinstance(step.request.spec, AnalysisRequestSpec) or parameters is None:
         return False
     operation = _operation(step)
-    return step.request.inputs.keys() == readers.keys() and all(
-        operation.value.maps_along(role, parameters, REPLICATE_DIM) for role in readers
+    return step.request.inputs.keys() == ports.keys() and all(
+        dimension not in operation.value.reads_across(role, parameters, port) for role, port in ports.items()
     )
 
 

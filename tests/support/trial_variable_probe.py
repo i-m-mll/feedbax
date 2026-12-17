@@ -33,7 +33,10 @@ def _port(inputs: Mapping[str, DatasetPort], params: BaseModel) -> DatasetPort |
     source = inputs["states"]
     if (key := trial_variable_key(params.variable)) not in source.coordinates and key not in source.variables:
         return (ValidationFailure(("variable",), f"The trials carry no {key!r}.", "value_error"),)
-    return _VALUES.for_dimensions(source.dimensions)
+    port = _VALUES.for_dimensions(source.dimensions)
+    return port.model_copy(update={"element_sizes": {
+        dim: size for dim, size in source.element_sizes.items() if dim in port.dimensions
+    }})
 
 
 def _values(states: Dataset, params: TrialVariableSettings) -> Dataset:

@@ -511,7 +511,8 @@ def configure_analysis_parser(parser: argparse.ArgumentParser) -> None:
         command.add_argument("step", help="The Analyze step.")
         command.add_argument(
             element, nargs="+" if name == "group" else None,
-            help="The operations to group." if name == "group" else "The composite's key.",
+            help="The operations to group, each as a path of keys (first/align inside the composite first)."
+            if name == "group" else "The composite, as a path of keys.",
         )
         if name != "ungroup":
             command.add_argument("--label", help="Title the composite (group) or the document (save-as).")
