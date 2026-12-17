@@ -15,10 +15,12 @@ from feedbax.desktop.preferences import register_preferences
 from feedbax.desktop.release import AppPaths
 from feedbax.home import CACHE_VARIABLE, KEPT_PROJECT_IDS_VARIABLE
 from feedbax.host import HostClient
+from feedbax.host.records import AdmissionItem
 from feedbax.project_environment import EnvironmentFailure, project_environment
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.device_number import FIRST_BOOT, Boot, boot
+from tests.support.host import ended, inline_job
 from tests.support.inline_host import inline_host_at
 from tests.support.desktop_project_open import refusal_code, ticket_result, write_train
 from tests.support.run_project_runtime import STUDIO, _fake_uv, _interpreter, uv_project
@@ -141,7 +143,8 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, tm
 
 def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(tmp_path, monkeypatch):
     """Caught: after a reboot Studio named a project by a new id, so the runs admitted under its earlier id, some still
-    running on a machine, were no longer listed for it."""
+    running on a machine, were no longer listed for it. A submission that made a job is kept through the Host's
+    restart; one that made none leaves at it."""
     booted = boot(monkeypatch, tmp_path)
     paths = _home(tmp_path, monkeypatch)
     repo = tmp_path / "checkout"
@@ -155,7 +158,10 @@ def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(t
         before = _Studio(paths, HostClient(paths.host, interpreter=None))
         opened = before.open(project_folder=str(repo))
         assert opened["project"]["id"] == kept
-        host.admit("before-the-reboot", [], record={"project": kept, "continues": None, "runs": {}})
+        record = {"project": kept, "continues": None, "runs": {}}
+        host.admit("before-the-reboot", [AdmissionItem("made", inline_job("made", "pass", project=kept))], record=record)
+        host.admit("no-job", [], record=record)
+        ended(host, inline_job("made", "pass").id)
         before.close()
 
     booted.reboot()
@@ -165,5 +171,6 @@ def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(t
         restored = after.open(project_folder=opened["folder"]["path"], folder_inode=opened["folder"]["inode"])
         assert restored["project"]["id"] == kept
         assert [submission["token"] for submission in after_host.submissions(token="before-the-reboot")] == ["before-the-reboot"]
+        assert after_host.submissions(token="no-job") == []
         after.close()
     assert _recorded_devices(paths, booted) == []

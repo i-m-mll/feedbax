@@ -19,7 +19,8 @@ from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
 from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.io import TOKEN_ENV, encode, read_worker_result, receive
+from feedbax.host import memory
+from feedbax.host.io import TOKEN_ENV, encode, read_worker_result, receive, write_json
 from feedbax.host.launcher import command
 from feedbax.host.light_jobs import LightDelivery, LightOperation
 from feedbax.host.protocol import LIGHT_ENTRYPOINT, MAX_RPC_BYTES
@@ -66,6 +67,7 @@ def _low_limit() -> None:
 
 @pytest.mark.real_process("The worker process must start under the low limit its launcher inherited, as under launchd.")
 def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeeds(tmp_path):
+    """The test stands in for the Host, which grants the job's memory claim."""
     payload, bindings = _table_over_members(tmp_path)
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"warm_entrypoint": LIGHT_ENTRYPOINT, "preload": ["tests.support.uncached_datasets"]}))
@@ -73,6 +75,7 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
     startup.touch()
     job = tmp_path / "job"
     job.mkdir()
+    write_json(job / memory.GRANT_FILE, {"claim": 1, "bytes": 2**40})
     paths = {name: str(job / name) for name in ("event_log", "log", "frame", "stop_file", "scratch")}
     control, peer = socket.socketpair()
     report, reported = os.pipe()
