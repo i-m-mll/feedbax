@@ -68,7 +68,7 @@ def desktop_app():
     driver = SessionDriver(root / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY))
     profile = SessionTargetProfile(
         kind="session", id="rehearsal", label="Rehearsal Machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=120_000,
     )
     connection = loopback_store(root / "stores", root / "ssh", download_gate=root / "download-gate").endpoint.connection
 

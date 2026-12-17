@@ -133,9 +133,9 @@ class SourceCatalog:
         try:
             current = self.read(path)
         except OSError:
-            return SourceDifference(path=path, before=before, after=None, status="unreadable")
+            return SourceDifference(kind="source", path=path, before=before, after=None, status="unreadable")
         if current is None:
-            return SourceDifference(path=path, before=before, after=None, status="removed")
+            return SourceDifference(kind="source", path=path, before=before, after=None, status="removed")
         if current.sha256 == before:
             return None
         return compare_source(path, read_archived, before, current, entered, keep)
@@ -377,10 +377,11 @@ def compare_source(
         ("comparison", before, current.sha256, entered), lambda: _compare(read_archived(), current.data, entered),
     )
     if comparison == "invalid":
-        return SourceDifference(path=path, before=before, after=current.sha256, status="invalid")
+        return SourceDifference(kind="source", path=path, before=before, after=current.sha256, status="invalid")
     statements, functions = comparison
     if statements or functions:
         return SourceDifference(
+            kind="source",
             path=path, before=before, after=current.sha256, status="changed", statements=statements, functions=functions,
         )
     return None

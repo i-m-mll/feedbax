@@ -54,11 +54,12 @@ class SelectParameters(StrictModel):
 
 
 _INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", reads_across=ReadsAcross(settings=("dimension",)),
     selectors={
         "dimension": "dimension",
-        "selection.range.coordinate": DependentDatasetSelector(setting="dimension", selector="coordinate"),
-        "selection.values.coordinate": DependentDatasetSelector(setting="dimension", selector="coordinate_value"),
+        "selection.range.coordinate": DependentDatasetSelector(kind="by_setting", setting="dimension", selector="coordinate"),
+        "selection.values.coordinate": DependentDatasetSelector(kind="by_setting", setting="dimension", selector="coordinate_value"),
     },
 )
 

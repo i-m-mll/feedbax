@@ -79,7 +79,7 @@ def test_a_machine_being_approved_is_live(tmp_path):
                         lambda request: StudioVenueQuote(provider.hourly_microusd(request)))
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Idle machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=90_000,
     )
     seen: list[tuple[UUID, ...]] = []
 

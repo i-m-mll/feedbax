@@ -45,8 +45,8 @@ _PROBE = DatasetPort(
 
 
 def _objective_probe(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task")],
     params: _ProbeParameters,
 ) -> Annotated[Dataset, DatasetOutput("probe", _PROBE, label="Probe")]:
     return Dataset.from_arrays(

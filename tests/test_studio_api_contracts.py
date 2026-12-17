@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Literal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,7 +19,8 @@ from feedbax.contracts.studio_api import (
     SuccessPayload,
 )
 from feedbax.web.app import create_app
-from scripts.generate_studio_contracts import generated
+from feedbax.contracts.base import SharedModel
+from scripts.generate_studio_contracts import generated, union_tags
 from tests.support.application_registry import installed_component_registry
 from tests.support.component_owners import register_owners
 
@@ -97,3 +99,33 @@ def test_generated_studio_contracts_are_current(tmp_path) -> None:
     for path, text in generated().items():
         assert path.read_text(encoding="utf-8") == text, path
 
+
+
+class _Near(SharedModel):
+    kind: Literal["near"] = "near"
+    distance: float
+
+
+class _Far(SharedModel):
+    kind: Literal["far"] = "far"
+    distance: float
+
+
+class _Anywhere(SharedModel):
+    kind: Literal["anywhere"] = "anywhere"
+
+
+class _Twins(SharedModel):
+    place: _Near | _Far
+
+
+class _Apart(SharedModel):
+    place: _Near | _Anywhere
+
+
+def test_a_sent_union_is_read_only_if_its_members_can_be_told_apart() -> None:
+    twins = union_tags([_Twins])
+    assert twins.filled == {}
+    assert {name.rsplit(".", 2)[-2] for name in twins.refused} == {"_Near", "_Far"}
+    apart = union_tags([_Apart])
+    assert apart == ({"_Near": {"kind": "near"}, "_Anywhere": {"kind": "anywhere"}}, [])

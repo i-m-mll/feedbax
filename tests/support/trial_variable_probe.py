@@ -54,6 +54,7 @@ def _values(states: Dataset, params: TrialVariableSettings) -> Dataset:
 
 def _states(selectors: dict) -> DatasetInputPort:
     return DatasetInputPort(
+        kind="dataset",
         label="States", schema_ids=(STATES_SCHEMA,), optional_dimensions=_OPTIONAL, coordinates=_COORDINATES,
         selectors=selectors,
     )

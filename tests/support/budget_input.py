@@ -46,7 +46,7 @@ class BudgetSettings(BaseModel):
 
 @operation(settings=BudgetSettings, label="Budget")
 def budget(
-    source: Annotated[Dataset, DatasetInputPort(label="Source", **DIAGNOSTIC.model_dump())], params: BudgetSettings,
+    source: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Source", **DIAGNOSTIC.model_dump())], params: BudgetSettings,
 ) -> Annotated[Dataset, DatasetOutput("budget", BUDGET, label="Budget")]:
     """The diagnostic level times ``scale``."""
     value = params.scale * np.asarray(source.data("level"))
@@ -71,7 +71,7 @@ class ReplaySettings(BaseModel):
 
 @operation(settings=ReplaySettings, label="Replay")
 def replay(
-    budget: Annotated[Dataset, DatasetInputPort(label="Budget", **BUDGET.model_dump())], params: ReplaySettings,
+    budget: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Budget", **BUDGET.model_dump())], params: ReplaySettings,
 ) -> Annotated[Dataset, DatasetOutput("budget", BUDGET, label="Replayed budget")]:
     """The budget times ``scale``, as an adversary replayed at the budget and setting its network trained with."""
     value = params.scale * np.asarray(budget.data("top_budget"))

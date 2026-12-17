@@ -76,7 +76,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
 
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=120_000,
     )
     owner = StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 90, lambda _: StudioVenueQuote(provider.rate)),),

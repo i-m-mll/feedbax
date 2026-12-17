@@ -18,7 +18,7 @@ from feedbax.dataset import Dataset, Variable
 _STATIC = {"feedbax": {"static": True}}
 
 
-_INPUT = DatasetInputPort(label="Dataset", schema_ids="any", selectors={"coordinate": "coordinate"}, reads_across=ReadsAcross())
+_INPUT = DatasetInputPort(kind="dataset", label="Dataset", schema_ids="any", selectors={"coordinate": "coordinate"}, reads_across=ReadsAcross())
 
 
 class BinRange(StrictModel):

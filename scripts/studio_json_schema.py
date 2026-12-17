@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 
@@ -28,7 +29,9 @@ _JSON = _Projection("JsonValue", "jsonValueSchema")
 _REF_PREFIX = "#/$defs/"
 
 
-def _project(schema: dict[str, Any], path: str) -> _Projection:
+def _project(schema: dict[str, Any], path: str, filled: Mapping[str, Any] = MappingProxyType({})) -> _Projection:
+    """``schema`` as a TypeScript type and a Zod validator; an object's member named in ``filled`` reads its value there
+    when it is absent, and its type has it."""
     def check(*keywords: str) -> None:
         unknown = schema.keys() - _ANNOTATIONS - set(keywords)
         if unknown:
@@ -77,6 +80,9 @@ def _project(schema: dict[str, Any], path: str) -> _Projection:
             for name, definition in schema["properties"].items():
                 item = _project(definition, f"{path}.{name}")
                 key = json.dumps(name)
+                if name in filled:
+                    item = item._replace(zod=f"{item.zod}.default({json.dumps(filled[name], ensure_ascii=False)})")
+                    required.add(name)
                 optional = name not in required
                 members.append(f"  {key}{'?' if optional else ''}: {item.typescript};")
                 validators.append(f"  {key}: {item.zod}{'.optional()' if optional else ''},")
@@ -175,15 +181,17 @@ def _union(items: list[_Projection]) -> _Projection:
 
 def emit_contracts(
     definitions: Mapping[str, Any], refined_defaults: Mapping[str, Mapping[str, Any]],
+    filled_tags: Mapping[str, Mapping[str, Any]],
 ) -> tuple[str, str]:
-    """Emit a wire type and a validator for each JSON Schema definition. A definition named in
+    """Emit a parsed type and a validator for each JSON Schema definition. A definition named in
     ``CROSS_FIELD_REFINEMENTS`` also checks its rules, which read an omitted member as its default in
-    ``refined_defaults``, as Python fills it in before validation runs."""
+    ``refined_defaults``, as Python fills it in before validation runs. A tag in ``filled_tags`` takes its one value
+    when it is absent, so a parsed value always carries it."""
     types, validators = [], []
     for name, definition in definitions.items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
             raise ValueError(f"Invalid Studio contract name: {name}")
-        typescript, zod = _project(definition, name)
+        typescript, zod = _project(definition, name, filled_tags.get(name, {}))
         types.append(f"export type {name} = {typescript};")
         refinements = CROSS_FIELD_REFINEMENTS.get(name, ())
         if refinements:
@@ -196,7 +204,7 @@ def emit_contracts(
             )
             zod += f".superRefine(({'input' if defaults else 'value'}, ctx) => {{ {read}{checks}}})"
         validators.append(
-            f"export const {name}Schema: z.ZodType<{name}> = z.lazy(() =>\n"
+            f"export const {name}Schema: z.ZodType<{name}, z.ZodTypeDef, unknown> = z.lazy(() =>\n"
             f"  {zod.replace(chr(10), chr(10) + '  ')}\n"
             f");"
         )

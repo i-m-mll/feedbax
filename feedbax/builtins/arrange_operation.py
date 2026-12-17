@@ -22,6 +22,7 @@ _EMPTY = {"f": np.nan, "c": np.nan, "i": 0, "u": 0, "b": False, "U": None, "O": 
 
 
 _INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selectors={"dimension": "dimension", "by": "coordinates"},
     reads_across=ReadsAcross(settings=("dimension",)),
 )

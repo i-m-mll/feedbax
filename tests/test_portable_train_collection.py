@@ -86,7 +86,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
 
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=120_000,
     )
 
     def authorize(request):

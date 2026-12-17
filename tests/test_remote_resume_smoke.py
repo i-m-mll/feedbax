@@ -199,7 +199,7 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     session = uuid4()
     request = SessionRequest(
         id=session, target=provider.target, profile=profile.id, resources=profile.resources, environment=ENVIRONMENT,
-        lifecycle=KeepOpen(), maximum_microusd=remaining + 1,
+        lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=remaining + 1,
     )
     approval(StudioMachineQuote(
         id=session, machine=profile.label, resources={}, hourly_microusd=provider.rate, ceiling_microusd=remaining + 1,

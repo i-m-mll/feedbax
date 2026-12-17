@@ -45,7 +45,7 @@ def _rows(kernel) -> Dataset:
 
 
 def _each_row(
-    model: Annotated[Graph, ModelPort(label="Model")], params: _Settings,
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: _Settings,
 ) -> Annotated[Dataset, DatasetOutput("rows", _PORT, label="Rows")]:
     return _rows(np.stack([column * 2 for column in track(_weight(model).T)], axis=1))
 
@@ -57,7 +57,7 @@ def _doubled(element):
 
 
 def _mapped_rows(
-    model: Annotated[Graph, ModelPort(label="Model")], params: _Settings,
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: _Settings,
 ) -> Annotated[DatasetCall, DatasetOutput("rows", _PORT, label="Rows")]:
     call = MappedCall(
         fn=_doubled, inputs={"row": Along(_weight(model).T, ("hidden",))}, dimensions=("hidden",), blocking=("hidden",),
@@ -66,7 +66,7 @@ def _mapped_rows(
 
 
 def _closing_rows(
-    model: Annotated[Graph, ModelPort(label="Model")], params: _Settings,
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: _Settings,
 ) -> Annotated[DatasetCall, DatasetOutput("rows", _PORT, label="Rows")]:
     weight = jnp.asarray(_weight(model))
     call = MappedCall(

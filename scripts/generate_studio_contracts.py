@@ -10,7 +10,8 @@ from collections.abc import Iterable
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, TypeAliasType, get_args
+import types
+from typing import Any, Literal, NamedTuple, TypeAliasType, Union, get_args, get_origin
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -30,6 +31,7 @@ from feedbax.contracts.acausal import (
 from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.array_values import ConstantArrayValueSpec, SparseCooArrayValueSpec
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
@@ -64,6 +66,7 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
+from feedbax.desktop.remote_control import operations as REMOTE_RUNS
 from feedbax.desktop.service_operations import SERVICE
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
@@ -329,8 +332,93 @@ def model_closure(roots: Iterable[type[BaseModel]]) -> tuple[type[BaseModel], ..
     return tuple(found)
 
 
+def _union_members(annotation: Any, aliases: frozenset[TypeAliasType] = frozenset()) -> Iterable[tuple[type[BaseModel], ...]]:
+    """The models of each union an annotation holds that has more than one, through aliases, generics and metadata."""
+    if isinstance(annotation, TypeAliasType):
+        if annotation not in aliases:
+            yield from _union_members(annotation.__value__, aliases | {annotation})
+        return
+    arguments = get_args(annotation)
+    if get_origin(annotation) in (Union, types.UnionType):
+        members = tuple(model for argument in arguments for model in _models_in(argument, aliases))
+        if len(members) > 1:
+            yield members
+    for argument in arguments:
+        yield from _union_members(argument, aliases)
+
+
+def _tags(members: tuple[type[BaseModel], ...]) -> set[str]:
+    """The fields that tell a union's members apart: one value of `Literal` in each, a different one in every member."""
+    def literal(model: type[BaseModel], name: str) -> object | None:
+        annotation = model.model_fields[name].annotation
+        return get_args(annotation)[0] if get_origin(annotation) is Literal and len(get_args(annotation)) == 1 else None
+
+    shared = set.intersection(*(set(model.model_fields) for model in members))
+    return {
+        name for name in shared
+        if all(literal(model, name) is not None for model in members)
+        and len({literal(model, name) for model in members}) == len(members)
+    }
+
+
+class UnionTags(NamedTuple):
+    """How the sent records' tagged unions are read: each tag the reader fills in, by record and field, and each
+    member's tag that leaves its union unreadable."""
+
+    filled: dict[str, dict[str, Any]]
+    refused: list[str]
+
+
+def _told_apart(members: tuple[type[BaseModel], ...], tags: set[str]) -> bool:
+    """Whether strict schemas tell the members of a union of compiler values apart with no tag: each has a required field
+    that no other member has, but at most one, which has none."""
+    if not all(issubclass(member, SharedModel) and member.model_config.get("extra") == "forbid" for member in members):
+        return False
+    required = [{name for name, field in member.model_fields.items() if field.is_required()} - tags for member in members]
+    for index, member in enumerate(members):
+        others = set().union(*(set(other.model_fields) for other in members if other is not member))
+        if required[index] and not required[index] - others:
+            return False
+    return sum(not fields for fields in required) <= 1
+
+
+def union_tags(models: Iterable[type[BaseModel]]) -> UnionTags:
+    """Read each tagged union a sent record holds. `sent_json` leaves out an unset field, so a member built without
+    stating a defaulted tag is sent without it. A union is readable if a tag with no default tells its members apart,
+    or if they are compiler values told apart by their fields; the reader then gives each its tag."""
+    filled: dict[str, dict[str, Any]] = {}
+    refused: dict[str, None] = {}
+    for model in models:
+        for field in model.model_fields.values():
+            for members in _union_members(field.annotation):
+                tags = _tags(members)
+                if any(all(member.model_fields[tag].is_required() for member in members) for tag in tags):
+                    continue
+                defaulted = [
+                    (member, tag) for tag in sorted(tags) for member in members if not member.model_fields[tag].is_required()
+                ]
+                if _told_apart(members, tags):
+                    for member, tag in defaulted:
+                        filled.setdefault(member.__name__, {})[tag] = member.model_fields[tag].default
+                else:
+                    refused.update((f"{member.__module__}.{member.__qualname__}.{tag}", None) for member, tag in defaulted)
+    return UnionTags(filled, sorted(refused))
+
+
+def sent_models(app: FastAPI) -> tuple[type[BaseModel], ...]:
+    """Every record a process of Studio sends or reads: the page's, the shell's and the remote runs' commands'."""
+    control = (*SERVICE.values(), *REMOTE_RUNS.values())
+    return model_closure((
+        *contract_roots(app), *SHELL_ROOTS,
+        *(model for operation in control for model in (operation.request, operation.response)),
+    ))
+
+
 def generate() -> str:
     app = served_app()
+    tags = union_tags(sent_models(app))
+    if tags.refused:
+        raise ValueError(f"A sent union's members cannot be told apart once `sent_json` leaves out their tags: {tags.refused}")
     roots = contract_roots(app)
     _, schema = models_json_schema([(model, "validation") for model in roots])
     definitions = {name: definition for name, definition in schema["$defs"].items() if name not in HAND_WRITTEN}
@@ -343,7 +431,9 @@ def generate() -> str:
     )
     if unnamed:
         raise ValueError(f"Studio refinements name no generated contract: {unnamed}")
-    types, schemas = emit_contracts(definitions, {name: _json_defaults(refined[name]) for name in refined})
+    types, schemas = emit_contracts(
+        definitions, {name: _json_defaults(refined[name]) for name in refined}, tags.filled,
+    )
     contract_entries = "\n".join(f"  {name}: {name}Schema," for name in definitions)
     type_entries = "\n".join(f"  {name}: {name};" for name in definitions)
     blank_stored_model = StoredModelDocument(
@@ -420,7 +510,7 @@ def generate() -> str:
         f"{type_entries}\n"
         "}\n\n"
         "export type ContractName = keyof ContractTypeMap;\n\n"
-        "export const contractSchemas: { readonly [K in ContractName]: z.ZodType<ContractTypeMap[K]> } = {\n"
+        "export const contractSchemas: { readonly [K in ContractName]: z.ZodType<ContractTypeMap[K], z.ZodTypeDef, unknown> } = {\n"
         f"{contract_entries}\n"
         "};\n\n"
         "function formatPath(path: Array<string | number>): string {\n"

@@ -352,8 +352,8 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
     )
 
     def sampled(
-        model: Annotated[Graph, ModelPort(label="Model")],
-        task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_parameter="seed")],
+        model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+        task: Annotated[SampledTask[TrialExecution], TaskPort(kind="task", label="Task", seed_parameter="seed")],
         params: Settings,
     ) -> Annotated[Dataset, DatasetOutput("trials", port, label="Trials", carries="task", member_dimension="member")]:
         return Dataset.from_arrays(
@@ -361,9 +361,9 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
         )
 
     def replay(
-        model: Annotated[Graph, ModelPort(label="Model")],
-        task: Annotated[SampledTask[TrialExecution], TaskPort(label="Task", seed_input="previous")],
-        previous: Annotated[Dataset, DatasetInputPort(label="Previous", **port.model_dump())],
+        model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+        task: Annotated[SampledTask[TrialExecution], TaskPort(kind="task", label="Task", seed_input="previous")],
+        previous: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Previous", **port.model_dump())],
         params: Settings,
     ) -> Annotated[Dataset, DatasetOutput("trials", port, label="Trials", carries="task", member_dimension="member")]:
         return sampled(model, task, params)

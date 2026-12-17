@@ -60,7 +60,7 @@ class _ReadoutSettings(BaseModel):
 
 
 def _readout(
-    model: Annotated[Graph, ModelPort(label="Model")], params: _ReadoutSettings,
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: _ReadoutSettings,
 ) -> Annotated[Dataset, DatasetOutput("weights", DatasetPort(schema_ids=("test.readout.v1",)), label="Weights")]:
     assert model.input_arrays["target_pos"] == ((2,), "float64")
     assert any((wire.recurrent_initializer or {}).get("dtype") == "float64" for wire in model.wires)
@@ -240,7 +240,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
 
 
 def _read_replicates(
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), replicates="all", variables={
+    states: Annotated[Dataset, DatasetInputPort(kind="dataset", label="States", schema_ids=(STATES_SCHEMA,), replicates="all", variables={
         "/v1/model/state/plant/effector~1velocity": FieldDescriptor(dims=("condition", "trial", "state_time", "xy")),
     })],
     params: _ReadoutSettings,

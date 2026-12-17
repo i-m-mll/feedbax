@@ -42,7 +42,7 @@ def observe_files(files: Iterable[RecordedFile], *, catalog: SourceCatalog) -> t
     """The recorded files outside Feedbax that now differ or were not settled: evidence that a result is out of date.
     Compares digests only."""
     return _canonical_order(
-        FileDifference(path=path, before=before, after=after, status="indeterminate" if unsettled else "changed")
+        FileDifference(kind="file", path=path, before=before, after=after, status="indeterminate" if unsettled else "changed")
         for path, before, unsettled in files if path.scope != "feedbax"
         if (after := _file_digest(catalog, path)) != before or unsettled
     )
@@ -59,7 +59,7 @@ def observe_notice(
     """What of the code, registry and environment that ``traces`` recorded differs now, read without imports or
     execution; None when nothing does. ``keep`` keeps each comparison of two contents of a source file."""
     code: list = [
-        SourceDifference(path=path, before=before, after=after, status=status)
+        SourceDifference(kind="source", path=path, before=before, after=after, status=status)
         for path, before, after, status in _file_reads(traces, catalog) if path.scope == "feedbax"
     ]
     outside_computation = []
@@ -74,6 +74,7 @@ def observe_notice(
             if source.path in indeterminate:
                 indeterminate.discard(source.path)
                 difference = SourceDifference(
+                    kind="source",
                     path=source.path, before=source.content.sha256,
                     after=_file_digest(catalog, source.path), status="indeterminate",
                     statements=difference.statements if difference else (),
@@ -86,12 +87,13 @@ def observe_notice(
                 )
                 (outside_computation if packaging else code).append(difference)
         outside_computation.extend(SourceDifference(
+            kind="source",
             path=path, before=None, after=_file_digest(catalog, path), status="indeterminate",
         ) for path in indeterminate)
         for binding in trace.registry:
             current = registry.get((binding.family, binding.requested_key))
             if current is None or _registry_identity(binding) != _registry_identity(current):
-                code.append(RegistryDifference(before=binding, after=current))
+                code.append(RegistryDifference(kind="registry", before=binding, after=current))
         versions.extend(
             EnvironmentDifference(distribution=name, before=version, after=environment.get(name))
             for name, version in trace.environment.items()
@@ -149,7 +151,7 @@ def output_form_differences(receipt: Success) -> tuple[OutputFormDifference, ...
         ),
     )
     return tuple(dict.fromkeys(
-        OutputFormDifference(role=role, before=media_type, after=after)
+        OutputFormDifference(kind="output_form", role=role, before=media_type, after=after)
         for role, name, media_type in recorded
         if media_type is not None and (after := retired_form(name, media_type)) is not None
     ))
