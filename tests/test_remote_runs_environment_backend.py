@@ -232,7 +232,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
             with _project_backend(
                 backend, interpreter, repository, location, address, tmp_path / "controller",
             ) as (call, checked):
-                _, read = call(f"/projects/{location.project_id}")
+                _, read = call(f"/projects/{location.project_id}/op/readProject", {})
                 revision = read["revision"]
                 plan = checked(revision)
                 keys = [row["key"] for row in plan["window_map"]["rows"] if row["key"]["step"] in ("train", "second")]
