@@ -1,4 +1,5 @@
 mod activity_window;
+mod capture;
 mod interface_notes;
 #[cfg(target_os = "macos")]
 mod native_frame;
@@ -1423,6 +1424,7 @@ fn main() {
             studio_menu::publish_studio_menu,
             studio_menu::studio_window_action,
             save_file::save_studio_file,
+            capture::capture_studio_region,
             open_project_folder
         ])
         .on_window_event(|window, event| match event {

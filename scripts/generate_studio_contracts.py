@@ -64,11 +64,13 @@ from feedbax.contracts.task_document import BLANK_STORED_TASK, BLANK_TASK, SetIn
 from feedbax.contracts.time_units import TimeValue
 from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
+from feedbax.contracts.window_picture import PICTURE_MAX_BYTES, PICTURE_MAX_PIXELS
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
 from feedbax.desktop.release import SERVICE_PROTOCOL
 from feedbax.desktop.remote_control import operations as REMOTE_RUNS
 from feedbax.desktop.service_operations import SERVICE
+from feedbax.desktop.shell_operations import SHELL_OPERATIONS
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from feedbax.web.api import BACKEND
@@ -95,6 +97,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     TableContent, TableProduct, FieldTextResult, FunctionInfo, StudioRemovedName,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
     SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
+    *(model for operation in SHELL_OPERATIONS.values() for model in (operation.request, operation.refusal)),
 )
 
 
@@ -550,11 +553,21 @@ def generate() -> str:
 
 def generate_rust() -> str:
     """The shell's records: every request and answer of the Service's operations, and the shell's root set."""
-    roots = dict.fromkeys((*(model for operation in SERVICE.values() for model in (operation.request, operation.response)), *SHELL_ROOTS))
+    roots = dict.fromkeys((
+        *(model for operation in SERVICE.values() for model in (operation.request, operation.response)),
+        *(model for operation in SHELL_OPERATIONS.values() for model in (operation.request, operation.refusal)),
+        *SHELL_ROOTS,
+    ))
     definitions = TypeAdapter(tuple[tuple(roots)]).json_schema(mode="validation")["$defs"]
     templates = {code: record.template for code, record in declared_refusals().items()}
     paths = {id: operation.path for id, operation in SERVICE.items()}
-    return emit_rust(definitions, paths, templates, lambda name: name == "JsonValue", SERVICE_PROTOCOL)
+    commands = {id: operation.command for id, operation in SHELL_OPERATIONS.items()}
+    constants = {
+        "SERVICE_PROTOCOL": (SERVICE_PROTOCOL, "The protocol of the Service and of the release manifest."),
+        "PICTURE_MAX_PIXELS": (PICTURE_MAX_PIXELS, "The most pixels a picture of a window has."),
+        "PICTURE_MAX_BYTES": (PICTURE_MAX_BYTES, "The largest PNG a picture of a window may be."),
+    }
+    return emit_rust(definitions, paths, commands, templates, lambda name: name == "JsonValue", constants)
 
 
 def generated() -> dict[Path, str]:
