@@ -289,7 +289,7 @@ export function StudioStepInspector({
       <span className={`flex min-w-0 items-center gap-1.5 justify-self-start rounded-sm ${focusRing}`} tabIndex={stepMenu ? 0 : undefined}>
         <StepKindMark kind={step.kind} /><h3 className="min-w-0 break-words font-semibold">{title}</h3>
       </span>} />
-    {countsUnread ? <div className="flex min-h-row items-center"><NameLoading /></div>
+    {countsUnread ? <div data-status-unread="" className="flex min-h-row items-center"><NameLoading /></div>
       : <ul className="flex min-h-row min-w-0 flex-wrap items-center gap-x-3">
         {[...counts].map(([status, count]) => <li key={status ?? ""} className="inline-flex items-center gap-1">
           {!single && <span className="tabular-nums">{count}</span>}
