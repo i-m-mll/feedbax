@@ -188,10 +188,11 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
     original = step.read_bytes()
     route = "/api/projects/sequence-fixture"
     with TestClient(studio_app.create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        snapshot = client.get(route).json()
+        snapshot = client.post(route + "/op/readProject", json={}).json()
         revision = snapshot["revision"]
         for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
-            refused = client.post(f"{route}/authoring/train/train", json={
+            refused = client.post(f"{route}/op/readTrainAuthoring", json={
+                "step": "train",
                 "revision": revision,
                 "change": {"field": f"/settings/prices/{field}", "value": invalid},
             })
@@ -206,7 +207,7 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             seeded["base"]["inline"]["settings"]["prices"][field] = invalid
             with changing(step):
                 step.write_text(json.dumps(seeded))
-            seeded_revision = client.get(route).json()["revision"]
+            seeded_revision = client.post(route + "/op/readProject", json={}).json()["revision"]
             plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]
             problem, = (problem for problem in plan["problems"] if placed(problem, "step") == "train")

@@ -25,7 +25,7 @@ def studio(root: Path, steps: int, remote_runs: RemoteRunsOwner | None = None) -
     with pytest.MonkeyPatch.context() as patch, TemporaryDirectory(dir=root.parent) as home:
         patch.setenv(WEB_DATA_VARIABLE, str(Path(home)))
         with TestClient(create_app(projects_dir=root, automatic_run="off", remote_runs=remote_runs)) as client:
-            opened = client.get(URL)
+            opened = client.post(URL + "/op/readProject", json={})
             assert opened.status_code == 200, opened.text
             yield client, root / NAME / "results", opened.json()["revision"]
 
@@ -38,4 +38,4 @@ def absent_host(tmp_path, monkeypatch):
 
 
 def _plan(client: TestClient, revision: str) -> dict:
-    return whole_train_runs(client, client.get(URL).json()["project_id"], revision)["window_map"]
+    return whole_train_runs(client, client.post(URL + "/op/readProject", json={}).json()["project_id"], revision)["window_map"]

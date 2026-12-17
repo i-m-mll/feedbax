@@ -56,7 +56,7 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
     original = report_path.read_bytes()
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         url = "/api/projects/reach"
-        opened = client.get(url).json()
+        opened = client.post(url + "/op/readProject", json={}).json()
         assert opened["report_values"] == {
             "velocity-report": {"completeness": "complete"},
             "partial-report": {"completeness": "allow_omissions"},
@@ -74,7 +74,7 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
         saved = edit(opened["revision"], {"op": "add", "value": "allow_omissions"})
         assert saved["report_values"]["velocity-report"]["completeness"] == "allow_omissions"
         edit(saved["revision"], {"op": "remove"})
-        assert client.get(url).json()["report_values"] == opened["report_values"]
+        assert client.post(url + "/op/readProject", json={}).json()["report_values"] == opened["report_values"]
         assert report_path.read_bytes() == original
 
 

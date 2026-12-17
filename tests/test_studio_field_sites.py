@@ -64,7 +64,7 @@ def test_field_sites_keep_task_response_growth_under_the_per_field_budget(tmp_pa
             url = f"/api/projects/{project}"
             revision = app.state.project_folders.read(project).revision
             body = {"revision": revision, "run": {"variant": "default", "step": "train", "row": "default"}}
-            response = client.post(url + "/authoring/trials", json=body)
+            response = client.post(url + "/op/readTrialAuthoring", json=body)
             assert response.status_code == 200, response.text
             task = response.json()
             _check_tables(task)
@@ -76,10 +76,10 @@ def test_field_sites_keep_task_response_growth_under_the_per_field_budget(tmp_pa
             replies.append((len(response.content), len(task["fields"])))
 
             if count == 8:
-                train = client.post(url + "/authoring/train/train/fields", json=body)
+                train = client.post(url + "/op/readTrainFields", json={"step": "train"} | body)
                 assert train.status_code == 200, train.text
                 _check_tables(train.json())
-                model = client.post(url + "/model/fields", json={
+                model = client.post(url + "/op/readModelFields", json={
                     "revision": revision, "document": "reach-model",
                     "owner": {"composites": [], "element": {"kind": "graph"}},
                 })
@@ -127,7 +127,7 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
     with TestClient(app) as client:
         revision = app.state.project_folders.read(project).revision
         body = {"revision": revision, "run": {"variant": "default", "step": "train", "row": "default"}}
-        url = f"/api/projects/{project}/authoring/trials"
+        url = f"/api/projects/{project}/op/readTrialAuthoring"
 
         def view(**extra):
             response = client.post(url, json=body | extra)

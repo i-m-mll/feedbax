@@ -40,10 +40,10 @@ test('reruns a Report when the Task signal it prints is renamed', { tag: '@jobs'
   await runReport();
   await expectAxis('Requested target (m)');
 
-  const snapshot = await request.get(path);
+  const snapshot = await request.post(path + '/op/readProject', { data: {} });
   expect(snapshot.ok(), await snapshot.text()).toBe(true);
   const { revision } = await snapshot.json();
-  const renamed = await request.post(path + '/authoring/trials', { data: {
+  const renamed = await request.post(path + '/op/readTrialAuthoring', { data: {
     revision, run: { variant: 'default', step: 'rollout', row: 'default' },
     change: { kind: 'structure', changes: [
       { op: 'rename', member: 'signal', id: 'target_pos', name: 'Renamed target' },

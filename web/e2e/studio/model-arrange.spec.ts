@@ -24,7 +24,7 @@ function moved(before: Places, after: Places) {
 
 async function edited(page: Page, act: () => Promise<void>) {
   const saved = page.waitForResponse((response) => response.request().method() === 'POST'
-    && new URL(response.url()).pathname.endsWith('/model/edit'));
+    && new URL(response.url()).pathname.endsWith('/op/editModel'));
   await act();
   expect((await saved).ok()).toBe(true);
 }

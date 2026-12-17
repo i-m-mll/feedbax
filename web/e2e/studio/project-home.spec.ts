@@ -11,7 +11,7 @@ const readable = (list: StudioProjectList): StudioProjectListEntry[] =>
 
 test('the start page stays until a project is opened from its row, and makes none of its own', async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'listed'));
-  const listed = async () => readable(await (await request.get('/api/projects')).json() as StudioProjectList);
+  const listed = async () => readable(await (await request.post('/api/op/listProjects', { data: {} })).json() as StudioProjectList);
   const before = await listed();
   const { name } = before.find(({ project_id }) => project_id === project)!;
   await page.goto('/');
@@ -48,7 +48,7 @@ test('the project\'s name opens the project list and the palette\'s Close Projec
 });
 
 test('an example makes a named copy that opens, and Delete removes a filtered row', async ({ page, request }) => {
-  const listed = async () => readable(await (await request.get('/api/projects')).json() as StudioProjectList);
+  const listed = async () => readable(await (await request.post('/api/op/listProjects', { data: {} })).json() as StudioProjectList);
   await page.goto('/');
   const start = page.getByRole('dialog', { name: studioName('studio'), exact: true });
   await start.getByRole('button', { name: studioName('examples'), exact: true }).click();

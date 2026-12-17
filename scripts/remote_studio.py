@@ -165,7 +165,7 @@ class Studio:
         self.windows.clear()
 
     def revision(self, project: str) -> str:
-        return self._call(project, "GET", f"/api/projects/{project}")["revision"]
+        return self._call(project, "POST", f"/api/projects/{project}/op/readProject", json={})["revision"]
 
     def variants(self, project: str, revision: str) -> list[str]:
         structure = self._call(project, "GET", f"/api/projects/{project}/plan-structure", params={"revision": revision})

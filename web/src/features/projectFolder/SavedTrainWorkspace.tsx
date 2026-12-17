@@ -1788,7 +1788,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     void performEdit({ name: studioName('start'), confirm: confirmFiles, prepare: async (current) => {
       const own = current.project.steps?.[stepId];
       if (!own) return undefined;
-      const { files } = await prepareTrainStart(current.project_id, stepId, { revision: current.revision, source }, editor.signal);
+      const { files } = await prepareTrainStart(current.project_id, { step: stepId, revision: current.revision, source }, editor.signal);
       const based = 'step' in own.base ? [own.base.step] : [];
       return { revision: current.revision, files, dependencies: [
         ...[...new Set([...based, ...source && 'step' in source ? [source.step] : []])].map((id) => ({ kind: 'step' as const, id })),

@@ -18,7 +18,7 @@ test('places the installed Speed by trial figure from the Analyze Library under 
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'speed-library',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
@@ -43,7 +43,7 @@ test('an operation added on the canvas is drawn at once where it was put and sta
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'placed-operation',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await managedAnalyzeSpeedLibrary());
@@ -58,7 +58,7 @@ test('an operation added on the canvas is drawn at once where it was put and sta
   // The Service's naming of the new operation is held until the canvas is checked.
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
-  await page.route((url) => url.pathname === path + '/members/name', async (route) => {
+  await page.route((url) => url.pathname === path + '/op/nameProjectMember', async (route) => {
     await released;
     await route.fallback();
   });
@@ -75,8 +75,8 @@ test('an operation added on the canvas is drawn at once where it was put and sta
   const place = () => card.locator('xpath=ancestor::*[contains(@class, "react-flow__node")][1]')
     .evaluate((node) => (node as HTMLElement).style.transform);
   const drawn = await place();
-  const placed = page.waitForResponse((response) => response.request().method() === 'PUT'
-    && new URL(response.url()).pathname === path + '/presentation');
+  const placed = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === path + '/op/writeProjectPresentation');
   release();
   expect((await placed).ok()).toBe(true);
   await editsSaved(page);
@@ -87,7 +87,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   const home = studio.home;
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', home, 'managed-analyze'));
   const path = '/api/projects/' + project;
-  const reviewPath = path + '/authoring/analyze';
+  const reviewPath = path + '/op/readAnalyzeAuthoring';
   const mounted = '/?project=' + encodeURIComponent(project);
   const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
   const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
@@ -104,7 +104,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     response.request().method() === method && new URL(response.url()).pathname === route);
 
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }

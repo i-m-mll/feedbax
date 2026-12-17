@@ -1,26 +1,16 @@
-import { ApiRequestError, asApiRequestError, requestDone, requestJson, requestResponse, sentBody, type Posted, type RequestOptions } from '@/api/request';
+import {
+  ApiRequestError, asApiRequestError, callReceived, operationPath, requestJson, requestResponse, sentBody,
+} from '@/api/request';
 import {
   parseContract,
-  type ContractTypeMap,
-  type EvaluateModelRequest,
-  type ModelAttachmentDefaultsRequest,
-  type ModelConnectionReviewRequest,
-  type ModelEditRequest,
-  type ModelFieldRequest,
-  type ModelProjectionRequest,
-  type ModelUndoRequest,
-  type StudioAuthoredFiles,
-  type StudioAuthoredFilesRead,
-  type FileRevisionUnavailable,
   type ModelEditRefusal,
+  type OperationId,
   type StudioLoadedModelExportRequest,
   type StudioLoadedModelImportQuery,
   type StudioMemberCommand,
-  type StudioMemberNameRequest,
   type StudioPresentationWrite,
   type StudioProjectCreateFiles,
   type StudioProjectMembersRead,
-  type StudioProjectNew,
   type StudioProjectPatch,
   type StudioProjectPatchBatch,
   type StudioProjectRename,
@@ -33,168 +23,61 @@ function projectPath(id: string) {
   return `${projectsPath}/${encodeURIComponent(id)}`;
 }
 
-async function readFolder<K extends 'StudioProjectMembers' | 'StudioProjectDocument' | 'StudioProjectOpened'>(
-  contract: K, id: string | undefined, path: string, options: RequestOptions,
-): Promise<ContractTypeMap[K]> {
-  try {
-    const response = await requestJson(path, { ...options, cache: 'no-store' });
-    const actualId = contract === 'StudioProjectMembers'
-      ? parseContract('StudioProjectMembers', response).project_id
-      : parseContract(contract as 'StudioProjectDocument' | 'StudioProjectOpened', response).snapshot.project_id;
-    if (id !== undefined && actualId !== id) throw new Error('Response project ID does not match the folder');
-    // Keep authored JSON as received. Zod's reconstructed records can discard own keys such as "__proto__".
-    return response as ContractTypeMap[K];
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+/** An answer about the folder `id`, as the service gave it, once it is of that folder. */
+function ofFolder<Answer>(operation: OperationId, id: string, answer: Answer, answered: string): Answer {
+  if (answered !== id) throw new ApiRequestError('response', operationPath(operation, id), 'Response project ID does not match the folder');
+  return answer;
 }
 
-export async function listProjectFolders(signal: AbortSignal) {
-  try {
-    return parseContract('StudioProjectList', await requestJson(projectsPath, { signal, cache: 'no-store' }));
-  } catch (error) {
-    throw asApiRequestError(error, projectsPath);
-  }
+/** The project the service answers a window's read of `id` with. */
+export async function readProjectFolder(id: string, signal: AbortSignal) {
+  const opened = await callReceived('readProjectOpened', {}, { project: id, signal });
+  return ofFolder('readProjectOpened', id, opened, opened.snapshot.project_id);
 }
 
-export async function listProjectExamples(signal: AbortSignal) {
-  const path = `${projectsPath}/examples`;
-  try {
-    return parseContract('StudioProjectExamples', await requestJson(path, { signal, cache: 'no-store' })).examples;
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+export async function renameProjectFolder(id: string, body: StudioProjectRename) {
+  const members = await callReceived('renameProject', body, { project: id });
+  return ofFolder('renameProject', id, members, members.project_id);
 }
 
-/** Deletes the project folder of the listed `id`. */
-export async function deleteProjectFolder(id: string) {
-  const path = projectPath(id);
-  try {
-    await requestDone(path, { method: 'DELETE', writes: true });
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
-export function createProjectFolder(body: StudioProjectNew) {
-  return readFolder('StudioProjectDocument', undefined, projectsPath, {
-    method: 'POST', body: sentBody('StudioProjectNew', body, projectsPath), writes: true,
-  });
-}
-
-export function openProjectFolder(id: string, signal: AbortSignal) {
-  return readFolder('StudioProjectOpened', undefined, `${projectPath(id)}/open`, { signal });
-}
-
-export function readProjectFolder(id: string, signal: AbortSignal) {
-  return readFolder('StudioProjectOpened', id, `${projectPath(id)}/open`, { signal });
-}
-
-export function renameProjectFolder(id: string, body: StudioProjectRename) {
-  const path = `${projectPath(id)}/rename`;
-  return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectRename', body, path), writes: true,
-  });
-}
-
-export function createProjectFiles(id: string, body: StudioProjectCreateFiles) {
-  const path = `${projectPath(id)}/files`;
-  return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectCreateFiles', body, path), writes: true,
-  });
+export async function createProjectFiles(id: string, body: StudioProjectCreateFiles) {
+  const members = await callReceived('createProjectFiles', body, { project: id });
+  return ofFolder('createProjectFiles', id, members, members.project_id);
 }
 
 export async function commandProjectMember(id: string, body: StudioMemberCommand) {
-  const path = `${projectPath(id)}/members/command`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioMemberCommand', body, path), writes: true, cache: 'no-store',
-    });
-    const result = parseContract('StudioMemberCommandResult', response);
-    if (result.members.project_id !== id) throw new Error('Response project ID does not match the folder');
-    // Keep authored JSON as received, as readFolder does.
-    return response as typeof result;
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
-/** The key and label the Service gives a member Studio is about to create, unique in the project at `body.revision`. */
-export async function nameProjectMember(id: string, body: StudioMemberNameRequest, signal: AbortSignal) {
-  const path = `${projectPath(id)}/members/name`;
-  try {
-    return parseContract('StudioMemberName', await requestJson(path, {
-      method: 'POST', body: sentBody('StudioMemberNameRequest', body, path), signal, cache: 'no-store',
-    }));
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  const result = await callReceived('commandProjectMember', body, { project: id });
+  return ofFolder('commandProjectMember', id, result, result.members.project_id);
 }
 
 export async function patchProjectFolder(id: string, body: StudioProjectPatch | StudioProjectPatchBatch) {
   const path = projectPath(id);
   const payload = 'files' in body ? sentBody('StudioProjectPatchBatch', body, path, 'PATCH') : sentBody('StudioProjectPatch', body, path, 'PATCH');
-  return readFolder('StudioProjectMembers', id, path, { method: 'PATCH', body: payload, writes: true });
+  try {
+    const response = await requestJson(path, { method: 'PATCH', body: payload, writes: true, cache: 'no-store' });
+    const members = parseContract('StudioProjectMembers', response);
+    if (members.project_id !== id) throw new ApiRequestError('response', path, 'Response project ID does not match the folder');
+    // Keep authored JSON as received, as callReceived does.
+    return response as typeof members;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
 }
 
 /** The members of `body.files` at `body.revision`, to merge into the snapshot of the revision before it. */
-export function readProjectMembers(id: string, body: StudioProjectMembersRead, signal: AbortSignal) {
-  const path = `${projectPath(id)}/members`;
-  return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectMembersRead', body, path), signal,
-  });
+export async function readProjectMembers(id: string, body: StudioProjectMembersRead, signal: AbortSignal) {
+  const members = await callReceived('readProjectMembers', body, { project: id, signal });
+  return ofFolder('readProjectMembers', id, members, members.project_id);
 }
 
-/**
- * The exact bytes of each requested file revision, in request order, or the addresses whose revisions the Service no
- * longer holds. Either every file is read or none is.
- */
-export async function readProjectFiles(
-  id: string, body: StudioAuthoredFilesRead, signal: AbortSignal,
-): Promise<StudioAuthoredFiles | FileRevisionUnavailable> {
-  const path = `${projectPath(id)}/files/read`;
-  try {
-    return parseContract('StudioAuthoredFiles', await requestJson(path, {
-      method: 'POST', body: sentBody('StudioAuthoredFilesRead', body, path), signal, cache: 'no-store',
-    }));
-  } catch (error) {
-    const unavailable = error instanceof ApiRequestError
-      ? error.refusals.find((refusal): refusal is FileRevisionUnavailable => refusal.code === 'file_revision_unavailable') : undefined;
-    if (unavailable) return unavailable;
-    throw asApiRequestError(error, path);
-  }
-}
-
-export function replayProjectHistory(id: string, body: StudioProjectReplay) {
-  const path = `${projectPath(id)}/history/replay`;
-  return readFolder('StudioProjectMembers', id, path, {
-    method: 'POST', body: sentBody('StudioProjectReplay', body, path), writes: true,
-  });
+export async function replayProjectHistory(id: string, body: StudioProjectReplay) {
+  const members = await callReceived('replayProject', body, { project: id });
+  return ofFolder('replayProject', id, members, members.project_id);
 }
 
 export async function writeProjectPresentation(id: string, body: StudioPresentationWrite) {
-  const path = `${projectPath(id)}/presentation`;
-  return readFolder('StudioProjectMembers', id, path, { method: 'PUT', body: sentBody('StudioPresentationWrite', body, path, 'PUT'), writes: true });
-}
-
-type ModelRequest = 'ModelEditRequest' | 'ModelUndoRequest' | 'ModelConnectionReviewRequest' | 'ModelProjectionRequest' | 'ModelFieldRequest' | 'EvaluateModelRequest'
-  | 'ModelAttachmentDefaultsRequest';
-type ModelResponse = 'ModelEditResponse' | 'ModelConnectionReview' | 'ModelProjection' | 'ModelFieldResponse' | 'EvaluateModelState'
-  | 'ModelAttachmentDefaults';
-
-async function modelRequest<K extends ModelRequest, R extends ModelResponse>(
-  id: string, action: string, request: K, response: R, body: ContractTypeMap[K], posted: Posted,
-): Promise<ContractTypeMap[R]> {
-  const path = `${projectPath(id)}/model/${action}`;
-  try {
-    const raw = await requestJson(path, {
-      method: 'POST', body: sentBody(request, body, path), ...posted, cache: 'no-store',
-    });
-    parseContract(response, raw);
-    return raw as ContractTypeMap[R];
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  const members = await callReceived('writeProjectPresentation', body, { project: id });
+  return ofFolder('writeProjectPresentation', id, members, members.project_id);
 }
 
 /** Why the service refused a Model edit, on the Model element in its place, when `error` is that refusal. */
@@ -202,36 +85,6 @@ export function modelEditRefusal(error: unknown): ModelEditRefusal | undefined {
   return error instanceof ApiRequestError
     ? error.refusals.find((refusal): refusal is ModelEditRefusal => refusal.code === 'model_edit_refused') : undefined;
 }
-
-export function editModel(id: string, body: ModelEditRequest) {
-  return modelRequest(id, 'edit', 'ModelEditRequest', 'ModelEditResponse', body, { writes: true });
-}
-
-export function undoModel(id: string, body: ModelUndoRequest) {
-  return modelRequest(id, 'undo', 'ModelUndoRequest', 'ModelEditResponse', body, { writes: true });
-}
-
-export function reviewModelConnections(id: string, body: ModelConnectionReviewRequest, signal: AbortSignal) {
-  return modelRequest(id, 'connections', 'ModelConnectionReviewRequest', 'ModelConnectionReview', body, { signal });
-}
-
-export function readModelProjection(id: string, body: ModelProjectionRequest, signal: AbortSignal) {
-  return modelRequest(id, 'projection', 'ModelProjectionRequest', 'ModelProjection', body, { signal });
-}
-
-export function projectModelFields(id: string, body: ModelFieldRequest, signal: AbortSignal) {
-  return modelRequest(id, 'fields', 'ModelFieldRequest', 'ModelFieldResponse', body, { signal });
-}
-
-export function readEvaluateModel(id: string, body: EvaluateModelRequest, signal: AbortSignal) {
-  return modelRequest(id, 'evaluate-model', 'EvaluateModelRequest', 'EvaluateModelState', body, { signal });
-}
-
-/** The operands the Service gives a new `operation` intervention on `owner`. */
-export function readAttachmentDefaults(id: string, body: ModelAttachmentDefaultsRequest, signal: AbortSignal) {
-  return modelRequest(id, 'attachment-defaults', 'ModelAttachmentDefaultsRequest', 'ModelAttachmentDefaults', body, { signal });
-}
-
 
 /**
  * Imports a model archive as a Loaded Model document named `query.name`, fitted to the Model `query.model`. A refusal

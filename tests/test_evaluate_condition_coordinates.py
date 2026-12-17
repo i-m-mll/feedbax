@@ -150,7 +150,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(inline_host, t
     save_project(folders.root / "listed-set", project)
     url = "/api/projects/listed-set"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).raise_for_status().json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).raise_for_status().json()["revision"]
         response = client.post(f"{url}/train-runs", json={
             "revision": revision, "token": token("listed-family"),
             "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("rollout", "analyze")],
@@ -199,7 +199,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         return response.json()
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         def submit(revision, name, steps):
             submission = expect(client.post(f"{path}/train-runs", json={
                 "revision": revision, "token": token(name), "run_keys": [addresses[step] for step in steps],

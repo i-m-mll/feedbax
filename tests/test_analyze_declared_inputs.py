@@ -83,7 +83,7 @@ def test_each_declared_input_is_named_by_what_it_reads(tmp_path):
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
-        response = client.post("/api/projects/dynamics/authoring/analyze", json={
+        response = client.post("/api/projects/dynamics/op/readAnalyzeAuthoring", json={
             "revision": folders.read("dynamics").revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
     assert response.status_code == 200, response.text

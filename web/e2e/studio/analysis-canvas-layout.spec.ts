@@ -60,7 +60,7 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-layout',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await analysisCanvasLayoutAnalyze());
@@ -106,7 +106,7 @@ test('draws a placed Analysis as one closed card wired to its inputs', async ({ 
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-composite',
   ));
-  const opened = await request.get('/api/projects/' + project + '/open');
+  const opened = await request.post('/api/projects/' + project + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await analysisCompositeAnalyze());

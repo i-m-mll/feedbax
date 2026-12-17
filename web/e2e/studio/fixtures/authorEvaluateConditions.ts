@@ -20,7 +20,7 @@ export async function authorEvaluateConditions({
   field: string;
   conditions: readonly number[];
 }) {
-  const initial = await request.get(projectPath);
+  const initial = await request.post(projectPath + '/op/readProject', { data: {} });
   expect(initial.ok(), await initial.text()).toBe(true);
   const { revision } = await initial.json() as StudioProjectSnapshot;
   const plan = async (revision: string) => {
@@ -31,7 +31,7 @@ export async function authorEvaluateConditions({
   expect(upstream?.result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
 
   const created = page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === projectPath + '/files' &&
+    new URL(response.url()).pathname === projectPath + '/op/createProjectFiles' &&
     createdFiles(response.request()).some((file) => file.kind === 'step' && file.step.kind === 'evaluate'));
   const card = page.locator(`[data-map-step="${train.step}"]:visible`).first();
   await activate(page, card.locator('button[data-command-id="newStep"]'));

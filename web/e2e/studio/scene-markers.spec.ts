@@ -9,8 +9,8 @@ import { studioName } from '../../src/components/activity/studioVocabulary';
 // Catches the shipped example's start and target drawn by one marker, a marker chosen on the list that the canvas does
 // not draw, and one that is not stored on the Task, so that reopening the project draws the default again.
 test('the example\'s start and target draw different markers, and a chosen marker survives reopening', { tag: '@slow' }, async ({ page, request }) => {
-  const { examples } = await (await request.get('/api/projects/examples')).json() as StudioProjectExamples;
-  const created = await request.post('/api/projects', { data: { name: testProjectName(), example: examples[0].id } });
+  const { examples } = await (await request.post('/api/op/listProjectExamples')).json() as StudioProjectExamples;
+  const created = await request.post('/api/op/newProject', { data: { name: testProjectName(), example: examples[0].id } });
   expect(created.status()).toBe(201);
   const { snapshot } = await created.json() as StudioProjectDocument;
   const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });

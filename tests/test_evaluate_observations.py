@@ -4,6 +4,7 @@ from functools import partial
 
 import numpy as np
 
+from tests.support.operations import invoked
 from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
@@ -212,8 +213,8 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get("/api/projects/scenes").json()["revision"]
-        route = "/api/projects/scenes/scene/geometry"
+        revision = client.post("/api/projects/scenes/op/readProject", json={}).json()["revision"]
+        route = "/api/projects/scenes/op/readSceneGeometry"
         source = {"revision": revision, "document_id": "point-mass"}
         pick = {
             "kind": "planned", "run": {"variant": "default", "step": "rollout", "row": "default"},
@@ -269,9 +270,8 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         }
         rejected = client.post(route, json=source | {"draw": forbidden})
         assert rejected.status_code == 422
-        accepted = client.post(route, json=source | {"draw": recorded})
-        assert accepted.is_success, accepted.text
-        replay = StudioSceneGeometryResponse.model_validate(accepted.json()).drawn
+        accepted = invoked(client, route, source | {"draw": recorded})
+        replay = accepted.drawn
         assert replay.kind == "recorded" and replay.frames[0].geometry == {}
         assert {item.name: item.diagnostic.kind for item in replay.elements} == {
             "Plant": "state_not_retained", "Companion": "state_not_retained",
@@ -437,7 +437,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
     monkeypatch.setattr(feedbax.jobs, "free_space", lambda store: 100)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get("/api/projects/full").json()["revision"]
+        revision = client.post("/api/projects/full/op/readProject", json={}).json()["revision"]
         launched = client.post("/api/projects/full/train-runs", json={
             "revision": revision, "token": token("full-store"),
             "run_keys": [{"variant": "default", "step": "rollout", "row": "default"}],

@@ -118,7 +118,7 @@ test('structure changes are drawn before the service answers and a refused one i
 
   // Each structure change's store is held until the grid is checked; a rename is then refused.
   let release: (() => void) | undefined;
-  await page.route((url) => url.pathname === `${projectPath}/authoring/trials`, async (route) => {
+  await page.route((url) => url.pathname === `${projectPath}/op/readTrialAuthoring`, async (route) => {
     const change = (route.request().postDataJSON() as { change?: { kind: string; changes: { op: string }[] } }).change;
     if (change?.kind !== 'structure') return route.fallback();
     await new Promise<void>((resolve) => { release = resolve; });
@@ -189,7 +189,7 @@ test('a Task from an example shows its label, and typing into an absent cell mak
 
   let readCatalog!: () => void;
   const catalogHeld = new Promise<void>((resolve) => { readCatalog = resolve; });
-  await page.route('**/api/projects/authoring/catalog', async (route) => { await catalogHeld; await route.fallback(); });
+  await page.route('**/api/op/readAuthoringCatalog', async (route) => { await catalogHeld; await route.fallback(); });
   const documents = async () => documentKeys(await saved()).sort();
   const before = await documents();
 

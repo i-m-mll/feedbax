@@ -1,18 +1,16 @@
 """A Task document's fields are edited, and its numbers swept, by the paths of the members they lie in."""
 
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
+from tests.support.operations import invoked
 from tests.support.evaluate_documents import TASK, _data
 from tests.support.model_document_edits import URL, _Project
 from tests.support.task_document_fields import save
 
 
 def _author(project, step, change=None, **body):
-    response = project.client.post(f"{URL}/authoring/trials", json={
+    return invoked(project.client, f"{URL}/op/readTrialAuthoring", {
         "revision": project.snapshot()["revision"], "run": project.run(step), "change": change, **body,
     })
-    assert response.status_code == 200, response.text
-    return StudioTrialAuthoring.model_validate(response.json())
 
 
 def _text(project, step, path):

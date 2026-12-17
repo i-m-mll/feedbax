@@ -256,7 +256,7 @@ def open_figure(journey: Journey) -> None:
     }
     with journey.api() as client:
         api = f"/api/projects/{project_id(journey.folder)}"
-        revision = client.get(api).json()["revision"]
+        revision = client.post(api + "/op/readProject", json={}).json()["revision"]
 
         def replay():
             view = SuccessView(journey.store)
@@ -302,7 +302,7 @@ def read_figure_mean(journey: Journey) -> None:
     with journey.api() as client:
         api = f"/api/projects/{project_id(journey.folder)}"
         drawn = client.post(f"{api}/figures/mean", json={
-            "revision": client.get(api).json()["revision"], "job_id": job, "mean": {"align": "move"},
+            "revision": client.post(api + "/op/readProject", json={}).json()["revision"], "job_id": job, "mean": {"align": "move"},
         })
     if drawn.status_code == 200:
         assert drawn.json()["figure"]["data"]

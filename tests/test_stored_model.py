@@ -160,14 +160,14 @@ def test_model_field_edit_writes_expression_text_and_reopens_it(tmp_path):
     selection = {"document": "model", "owner": owner}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         for text, saved in (("30 ms", "0.03 s"), ("30 +", "30 +")):
-            snapshot = client.get(url).raise_for_status().json()
+            snapshot = client.post(url + "/op/readProject", json={}).raise_for_status().json()
             read = selection | {"revision": snapshot["revision"]}
-            fields = client.post(url + "/model/fields", json=read).raise_for_status().json()["fields"]
+            fields = client.post(url + "/op/readModelFields", json=read).raise_for_status().json()["fields"]
             tau = next(field for field in fields if field["address"]["element"]["path"] == ["fields", "tau"])
-            recipe = client.post(url + "/model/fields", json=read | {
+            recipe = client.post(url + "/op/readModelFields", json=read | {
                 "address": tau["address"], "edit": {"kind": "text", "text": text},
             }).raise_for_status().json()
-            result = client.post(url + "/model/edit", json={
+            result = client.post(url + "/op/editModel", json={
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": "model", "command": recipe["command"],
             }).raise_for_status().json()["result"]
@@ -176,8 +176,8 @@ def test_model_field_edit_writes_expression_text_and_reopens_it(tmp_path):
             assert payload["interior"]["components"]["rnn"]["fields"]["tau"] == saved
 
     with TestClient(create_app(projects_dir=tmp_path)) as reopened:
-        snapshot = reopened.get(url).raise_for_status().json()
-        fields = reopened.post(url + "/model/fields", json=selection | {
+        snapshot = reopened.post(url + "/op/readProject", json={}).raise_for_status().json()
+        fields = reopened.post(url + "/op/readModelFields", json=selection | {
             "revision": snapshot["revision"],
         }).raise_for_status().json()["fields"]
         tau = next(field for field in fields if field["address"]["element"]["path"] == ["fields", "tau"])
@@ -263,13 +263,13 @@ def test_based_model_port_order_survives_reopen_and_undo(tmp_path, inherited):
         url = "/api/projects/model"
 
         def opened():
-            return client.get(url + "/open").json()["snapshot"]
+            return client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]
 
         def field(snapshot, key):
             return snapshot["project"]["documents"]["tuned"].get(key, {})
 
         def port_order(snapshot):
-            response = client.post(url + "/model/projection", json={
+            response = client.post(url + "/op/readModelProjection", json={
                 "revision": snapshot["revision"], "document": "tuned",
             })
             assert response.is_success, response.text
@@ -277,7 +277,7 @@ def test_based_model_port_order_survives_reopen_and_undo(tmp_path, inherited):
 
         snapshot = opened()
         assert port_order(snapshot) == ["right", "left"]
-        response = client.post(url + "/model/edit", json={
+        response = client.post(url + "/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "tuned", "command": {"operation": {
                 "op": "move_port", "index": 0, "address": {
@@ -295,7 +295,7 @@ def test_based_model_port_order_survives_reopen_and_undo(tmp_path, inherited):
             assert list(ordered["value"]) == ["left", "right"]
         assert port_order(saved) == ["left", "right"]
 
-        response = client.post(url + "/model/undo", json={
+        response = client.post(url + "/op/undoModel", json={
             "revision": saved["revision"], "presentation_revision": saved["presentation_revision"], "token": token,
         })
         assert response.is_success, response.text

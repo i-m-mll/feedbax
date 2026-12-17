@@ -105,13 +105,13 @@ def _model_edit(folders, client, step, document, operation, rows, axes=None, cho
         "document": document, "command": {"operation": operation}, "step": step, "rows": list(rows),
         "chosen_steps": list(chosen),
     } | ({"axes": axes} if axes else {})
-    reply = client.post(f"{BASE}/model/edit", json=body)
+    reply = client.post(f"{BASE}/op/editModel", json=body)
     assert reply.status_code == 200, reply.text
     result = reply.json()["result"]
     if store is not None:
         assert result["status"] == "asked" and folders.read(PROJECT).revision == snapshot.revision
         choice = next(option for option in result["store_choices"] if option["kind"] == store)
-        reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": choice["id"]})
+        reply = client.post(f"{BASE}/op/editModel", json=body | {"store_choice": choice["id"]})
         assert reply.status_code == 200, reply.text
         result = reply.json()["result"]
     assert result["status"] == "applied", result
@@ -325,7 +325,7 @@ def test_set_entry_task_edits_reach_only_selected_sweep_and_trial_rows(studio):
 
     def selected(row, change=None):
         revision = folders.read(PROJECT).revision
-        response = client.post(f"{BASE}/authoring/trials", json={
+        response = client.post(f"{BASE}/op/readTrialAuthoring", json={
             "revision": revision, "run": {"variant": "default", "step": "other", "row": row},
         } | ({"change": change} if change is not None else {}))
         assert response.status_code == 200, response.text
@@ -397,7 +397,7 @@ def test_same_named_trial_set_variables_keep_their_entry_origins(tmp_path):
         (row,) = reviewed.plan.rows
         assert not row.problems, row.problems
         body = {"revision": reviewed.revision, "run": {"variant": "default", "step": "train", "row": "default"}}
-        response = client.post(f"{BASE}/authoring/trials", json=body)
+        response = client.post(f"{BASE}/op/readTrialAuthoring", json=body)
         assert response.status_code == 200, response.text
         variables = {
             (origin["axis"], origin["variable"]): item
@@ -412,7 +412,7 @@ def test_same_named_trial_set_variables_keep_their_entry_origins(tmp_path):
                 "step": "train", "axis": axis, "set": f"{axis}-bank", "entry": "shift", "variable": "amount",
                 "label": "Shift", "member_count": None,
             }
-        response = client.post(f"{BASE}/authoring/trials", json=body | {"change": {
+        response = client.post(f"{BASE}/op/readTrialAuthoring", json=body | {"change": {
             "kind": "expression", "path": f"/task/variables/{hold['id']}/value", "edit": {"kind": "text", "text": "4"},
         }})
         assert response.status_code == 200, response.text
@@ -425,7 +425,7 @@ def test_same_named_trial_set_variables_keep_their_entry_origins(tmp_path):
             amount = stored[bank].payload["entries"]["shift"]["task_variables"]["amount"]
             assert amount["label"] == "Amount" and amount["value"] == value
         revision = written.json()["revision"]
-        weight = client.post(f"{BASE}/authoring/trials", json=body | {"revision": revision, "change": {
+        weight = client.post(f"{BASE}/op/readTrialAuthoring", json=body | {"revision": revision, "change": {
             "kind": "expression", "path": "/objective/terms/effort/weight",
             "edit": {"kind": "text", "text": "set.hold.shift.amount"},
         }})
@@ -446,7 +446,7 @@ def test_same_named_trial_set_variables_keep_their_entry_origins(tmp_path):
         other = variables["reach", "other"]
         assert other["name"] == "Other"
         revision = saved.json()["revision"]
-        own = client.post(f"{BASE}/authoring/trials", json=body | {"revision": revision, "change": {
+        own = client.post(f"{BASE}/op/readTrialAuthoring", json=body | {"revision": revision, "change": {
             "kind": "expression", "path": f"/task/variables/{other['id']}/value",
             "edit": {"kind": "text", "text": "Amount + 4"},
         }})
@@ -486,7 +486,7 @@ def test_a_set_sweep_adds_variables_to_an_evaluates_inherited_task(tmp_path):
             body = {"revision": revision, "run": {"variant": "default", "step": "baseline", "row": row}}
             if change is not None:
                 body["change"] = change
-            response = client.post(f"{BASE}/authoring/trials", json=body)
+            response = client.post(f"{BASE}/op/readTrialAuthoring", json=body)
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -540,7 +540,7 @@ def test_to_field_moves_the_set_into_one_train_and_to_sweep_restores_it(studio, 
         explicit_empty = compile_project(project.model_copy(update={"steps": steps}), application_registries())
         assert after == {run.key.row: run.request_id for run in explicit_empty.runs if run.key.step == "other"}
     revision = folders.read(PROJECT).revision
-    reply = client.post(f"{BASE}/authoring/trials", json={
+    reply = client.post(f"{BASE}/op/readTrialAuthoring", json={
         "revision": revision, "run": {"variant": "default", "step": "other", "row": "default"},
     })
     assert reply.status_code == 200, reply.text
@@ -606,7 +606,7 @@ def test_evaluate_set_fields_use_the_subject_task_and_plan_one_run(tmp_path, sub
         assert not plan.diagnostics, plan.diagnostics
         (row,) = [item for item in plan.runs if item.key.step == "baseline"]
         assert not row.problems and "loads" in row.document_uses, row.problems
-        reply = client.post(f"{BASE}/authoring/trials", json={"revision": revision, "run": key})
+        reply = client.post(f"{BASE}/op/readTrialAuthoring", json={"revision": revision, "run": key})
         assert reply.status_code == 200, reply.text
         projected = reply.json()
         (field,) = projected["set_fields"]
@@ -617,7 +617,7 @@ def test_evaluate_set_fields_use_the_subject_task_and_plan_one_run(tmp_path, sub
             assert field["entries"][0]["entry"] is None
             change = {"kind": "expression", "path": "/set_fields/loads/condition",
                       "edit": {"kind": "text", "text": "catch"}}
-            edit = client.post(f"{BASE}/authoring/trials", json={"revision": revision, "run": key, "change": change})
+            edit = client.post(f"{BASE}/op/readTrialAuthoring", json={"revision": revision, "run": key, "change": change})
             assert edit.status_code == 200, edit.text
             body = edit.json()
             assert body["files"] and not body["problems"], body["problems"]
@@ -652,7 +652,7 @@ def test_trial_expression_edits_and_removes_a_saved_set_condition(tmp_path):
             request = {"run": run, "revision": revision}
             if edit is not None:
                 request["change"] = {"kind": "expression", "path": path, "edit": edit}
-            response = client.post(f"{BASE}/authoring/trials", json=request)
+            response = client.post(f"{BASE}/op/readTrialAuthoring", json=request)
             assert response.status_code == 200, response.text
             payload = response.json()
             if save:
@@ -686,7 +686,7 @@ def test_trial_expression_edits_and_removes_a_saved_set_condition(tmp_path):
         assert not valid["problems"] and valid["text"] == "not is_catch"
         view, field = author("load")
         assert not view["sites"][field["site"]]["parts"]
-        menu = client.post(f"{BASE}/authoring/trials/expression-menu", json={
+        menu = client.post(f"{BASE}/op/readTrialExpressionMenu", json={
             "revision": view["revision"], "run": run, "view": view["view"],
             "field": field["path"], "part": ["args", 0],
         })
@@ -732,7 +732,7 @@ def test_set_field_weight_changes_only_the_named_part_of_the_selected_train(tmp_
     train, other = (_runs(folders, step) for step in ("train", "other"))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         run = {"variant": "base" if variants else "default", "step": "train", "row": "default"}
-        original = client.post(f"{BASE}/authoring/trials", json={"revision": before.revision, "run": run})
+        original = client.post(f"{BASE}/op/readTrialAuthoring", json={"revision": before.revision, "run": run})
         assert original.status_code == 200, original.text
         (field,) = original.json()["set_fields"]
         effective = {item["entry"]: item["weight"] for item in field["entries"]}
@@ -749,7 +749,7 @@ def test_set_field_weight_changes_only_the_named_part_of_the_selected_train(tmp_
             }, store="whole_step" if variants else None)
             assert [file["address"] for file in result["files"]] == [{"kind": "step", "id": "train"}]
         saved = folders.read(PROJECT)
-        reply = client.post(f"{BASE}/authoring/trials", json={
+        reply = client.post(f"{BASE}/op/readTrialAuthoring", json={
             "revision": saved.revision, "run": run,
         })
         assert reply.status_code == 200, reply.text
@@ -779,7 +779,7 @@ def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_st
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def chances():
-            reply = client.post(f"{BASE}/authoring/trials", json={"revision": folders.read(PROJECT).revision, "run": run})
+            reply = client.post(f"{BASE}/op/readTrialAuthoring", json={"revision": folders.read(PROJECT).revision, "run": run})
             assert reply.status_code == 200, reply.text
             assert not reply.json()["problems"], reply.json()["problems"]
             fields = reply.json().get("set_fields", [])
@@ -1122,7 +1122,7 @@ def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(t
             row: {axis: {"kind": "weighted", "none": 3}} for row in on
         }
         revision = folders.read(PROJECT).revision
-        reply = client.post(f"{BASE}/authoring/trials", json={
+        reply = client.post(f"{BASE}/op/readTrialAuthoring", json={
             "revision": revision, "run": selection["run"], "scope": {"kind": "axis_value", "axis": "banked", "value": "on"},
             "change": {"kind": "expression", "path": f"/set_fields/{axis}/condition", "edit": {"kind": "text", "text": "1 > 0"}},
         })

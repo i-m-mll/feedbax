@@ -34,7 +34,7 @@ from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.checked_runs import checked_train_runs
+from tests.support.checked_runs import checked_train_runs, window_request
 from tests.support.bytecode_store import share_store
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
@@ -560,15 +560,15 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
             project_id = response.headers["X-Feedbax-Project"]
         project = f"{origin}/api/projects/{project_id}"
 
-        def get(path):
-            with client.open(path, timeout=HANG_SECONDS) as response:
+        def read_project(path):
+            with client.open(window_request(f"{path}/op/readProject", {}, origin), timeout=HANG_SECONDS) as response:
                 return json.load(response)
 
-        def api(path):
-            return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
+        def api(path, body=None):
+            return client.open(window_request(f"{origin}/api{path}", body, origin), timeout=HANG_SECONDS)
 
         def window():
-            revision = get(project)["revision"]
+            revision = read_project(project)["revision"]
             return revision, checked_train_runs(api, project_id, revision)["window_map"]
 
         revision, plan = window()

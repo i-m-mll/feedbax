@@ -35,7 +35,7 @@ for (const malformed of rejectedDeclarations) {
 
     async function open(id: string) {
       const opened = page.waitForResponse((response) => response.request().method() === 'GET'
-        && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/open`);
+        && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/op/readProjectOpened`);
       await page.goto(`/?project=${encodeURIComponent(id)}`);
       return opened;
     }
@@ -65,7 +65,7 @@ for (const malformed of rejectedDeclarations) {
 
 test('a failed Task read retries in its slot without disturbing Runs', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const routePath = '**' + projectPath + '/authoring/trials';
+  const routePath = '**' + projectPath + '/op/readTrialAuthoring';
   let resume!: () => void;
   const waiting = new Promise<void>((resolve) => { resume = resolve; });
   await page.route(routePath, async (route) => {
@@ -91,7 +91,7 @@ test('a failed Task read retries in its slot without disturbing Runs', async ({ 
     await expect(task.getByRole('alert')).toHaveCount(0);
     await expect(task.getByRole('button', { name: /^Task Document / })).toBeVisible();
     await expect(table).toBeVisible();
-    const current = await request.get(projectPath);
+    const current = await request.post(projectPath + '/op/readProject', { data: {} });
     expect(current.ok()).toBe(true);
     expect(await current.json()).toMatchObject({ revision: snapshot.revision });
   } finally {
@@ -158,7 +158,7 @@ test('a real Model edit updates map, drawer, and Runs from the saved plan', { ta
   await expect(mass).toHaveValue(/^1(?:\.0)?$/);
   await expect(mass).toBeEditable();
   const write = page.waitForResponse((response) => {
-    if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== projectPath + '/model/edit') return false;
+    if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== projectPath + '/op/editModel') return false;
     return response.request().postDataJSON()?.command?.operation?.op === 'set_field';
   });
   await mass.fill('2');
@@ -191,7 +191,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   }
   async function edit(field: Locator, value: string, model = false) {
     await expect(field).toBeEditable();
-    const response = await saved(model ? 'POST' : 'PATCH', model ? '/model/edit' : '', () => enter(field, value));
+    const response = await saved(model ? 'POST' : 'PATCH', model ? '/op/editModel' : '', () => enter(field, value));
     if (model) expect((await response.json()).result.status).toBe('applied');
     await expect(field).toHaveValue(value);
   }
@@ -217,7 +217,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   async function history(keys: string, view: string, suffix = '') {
     await panel(view).focus();
     const response = await saved(suffix ? 'POST' : 'PATCH', suffix, () => page.keyboard.press(keys));
-    if (suffix === '/model/undo') expect((await response.json()).result.status).toBe('applied');
+    if (suffix === '/op/undoModel') expect((await response.json()).result.status).toBe('applied');
     return response.request().postDataJSON();
   }
 
@@ -236,11 +236,11 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   await outside(modelPath, json(changed));
   await expect(mass).toHaveValue('3', { timeout: jobTimeout });
   await menu('Undo Outside Change');
-  await history('Meta+Z', 'Model', '/history/replay');
+  await history('Meta+Z', 'Model', '/op/replayProject');
   await expect(mass).toHaveValue('2');
   expect(await read(modelPath)).toBe(beforeOutside);
 
-  await history('Meta+Z', 'Model', '/model/undo');
+  await history('Meta+Z', 'Model', '/op/undoModel');
   await expect(mass).toHaveValue('1');
   await tab(page, 'runs').click();
   await history('Meta+Z', 'Runs');
@@ -253,11 +253,11 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   await history('Meta+Shift+Z', 'Runs');
   await expect(batches).toHaveValue('5');
   await tab(page, 'model').click();
-  await history('Meta+Shift+Z', 'Model', '/model/undo');
+  await history('Meta+Shift+Z', 'Model', '/op/undoModel');
   await plant.click();
   await expect(mass).toHaveValue('2');
   await menu('Redo Outside Change');
-  await history('Meta+Shift+Z', 'Model', '/history/replay');
+  await history('Meta+Shift+Z', 'Model', '/op/replayProject');
   await expect(mass).toHaveValue('3');
   expect(await read(modelPath)).toBe(json(changed));
 
@@ -271,7 +271,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   await outside(stepPath, json(outsideStep));
   await tab(page, 'runs').click();
   await expect(batchSize).toHaveValue('8', { timeout: jobTimeout });
-  const burst = await history('Meta+Z', 'Runs', '/history/replay');
+  const burst = await history('Meta+Z', 'Runs', '/op/replayProject');
   expect(burst.files.map(({ address }: { address: { id: string } }) => address.id).sort()).toEqual(['point-mass', 'train']);
   await expect(batchSize).toHaveValue('6');
   expect(await read(stepPath)).toBe(step);
@@ -284,7 +284,7 @@ test('an Inspector edit typed before the field projection arrives is kept and sa
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**${projectPath}/model/fields`, async (route) => { await held; await route.continue(); });
+  await page.route(`**${projectPath}/op/readModelFields`, async (route) => { await held; await route.continue(); });
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
   await tab(page, 'model').click();
@@ -297,7 +297,7 @@ test('an Inspector edit typed before the field projection arrives is kept and sa
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
   const [saved] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === projectPath + '/model/edit'),
+      new URL(response.url()).pathname === projectPath + '/op/editModel'),
     mass.press('Enter'),
   ]);
   expect(saved.ok(), await saved.text()).toBe(true);
@@ -315,8 +315,8 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
     const fetched = window.fetch;
     window.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-      const edit = init?.method === 'POST' && (url.pathname === path + '/model/edit' ||
-        url.pathname === path + '/model/fields' && typeof init.body === 'string' && 'edit' in JSON.parse(init.body));
+      const edit = init?.method === 'POST' && (url.pathname === path + '/op/editModel' ||
+        url.pathname === path + '/op/readModelFields' && typeof init.body === 'string' && 'edit' in JSON.parse(init.body));
       if (edit) order.push(`edit ${url.pathname.slice(path.length)}`);
       const response = await fetched(input, init);
       if (url.pathname === path + '/plan-structure') order.push('plan');
@@ -352,7 +352,7 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
   await expect(mass).toBeEditable();
   await expect(map).toHaveAttribute('data-region-pending', '');
   const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === projectPath + '/model/edit');
+    new URL(response.url()).pathname === projectPath + '/op/editModel');
   await enter(mass, '2');
   release();
   expect((await saved).ok(), await (await saved).text()).toBe(true);
@@ -459,7 +459,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   expect(window_map!.steps.find(({ step_id }) => step_id === 'broken')?.status_counts).toEqual({ cannot_run: 1 });
   expect(window_map!.rows.filter(({ key }) => key.step === 'rowless')).toHaveLength(0);
   const answered = (trial: string) => page.waitForResponse((response) => {
-    if (new URL(response.url()).pathname !== `${projectPath}/scene/geometry`) return false;
+    if (new URL(response.url()).pathname !== `${projectPath}/op/readSceneGeometry`) return false;
     const { draw } = response.request().postDataJSON() as StudioSceneGeometryRequest;
     return draw.kind === 'planned' && draw.trial === trial;
   });
@@ -623,7 +623,7 @@ test('a run whose own exception is refused dims its definition views with the pr
   const { snapshot, projectPath } = await seedManagedProject(request, await refusedException());
   const reads: string[] = [];
   page.on('request', (sent) => {
-    if (new URL(sent.url()).pathname === projectPath + '/authoring/trials') reads.push(sent.postDataJSON().run.row);
+    if (new URL(sent.url()).pathname === projectPath + '/op/readTrialAuthoring') reads.push(sent.postDataJSON().run.row);
   });
   await page.goto('/?project=' + snapshot.project_id);
   const card = page.locator('[data-map-step="train"]');

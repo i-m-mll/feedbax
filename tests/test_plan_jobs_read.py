@@ -73,7 +73,7 @@ def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
         '{"schema_version":"feedbax.project.v1","store":"results"}'
     )
     with TestClient(create_app(projects_dir=projects)) as client:
-        snapshot = client.get("/api/projects/empty").json()
+        snapshot = client.post("/api/projects/empty/op/readProject", json={}).json()
         plan = client.app.state.project_plan.read("empty", revision=snapshot["revision"])
         assert not tuple(plan.status_rows())
     assert not host_root.exists()
@@ -104,7 +104,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(private_inl
         path.write_bytes(content)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = "/api/projects/reach"
-        revision = client.get(route).json()["revision"]
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
         window = whole_train_runs(client, "reach", revision)["window_map"]
 
     assert {placed(problem, "step") for problem in window["problems"]} == {"custom", "shared", "generated"}
@@ -153,7 +153,7 @@ def test_saved_train_read_can_include_the_settled_window_map(private_inline_host
     save_project(root, Project.model_validate(data), name="reach")
 
     with TestClient(create_app(projects_dir=projects)) as client:
-        revision = client.get("/api/projects/reach").json()["revision"]
+        revision = client.post("/api/projects/reach/op/readProject", json={}).json()["revision"]
         response = whole_train_runs(client, "reach", revision)
         stated = client.get("/api/projects/reach/step-trials", params={
             "revision": revision, "variant": "default", "step": "fit",
@@ -233,7 +233,7 @@ def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(private_
     save_project(root, Project.model_validate(raw), name="diagonal")
 
     with TestClient(create_app(projects_dir=projects)) as client:
-        revision = client.get("/api/projects/diagonal").json()["revision"]
+        revision = client.post("/api/projects/diagonal/op/readProject", json={}).json()["revision"]
         window = whole_train_runs(client, "diagonal", revision)["window_map"]
     def key(address):
         return address["variant"], address["step"], address["row"]
@@ -268,7 +268,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
 
     with TestClient(create_app(projects_dir=projects)) as client:
         service = client.app.state.project_plan
-        opened = client.get("/api/projects/reach").json()
+        opened = client.post("/api/projects/reach/op/readProject", json={}).json()
         revision = opened["revision"]
 
         def read():
@@ -293,7 +293,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         admit(host, token("wrong-store"), wrong_store)
         wait_until(lambda: host.jobs(job_id=wrong_store.id)[0]["outcome"])
 
-        renamed = client.post("/api/projects/reach/rename", json={"revision": revision, "name": "renamed"})
+        renamed = client.post("/api/projects/reach/op/renameProject", json={"revision": revision, "name": "renamed"})
         assert renamed.status_code == 200, renamed.text
         revision = renamed.json()["revision"]
         renamed_plan = read()
@@ -403,7 +403,7 @@ def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(private_inline_
         task["validation_trials"] = {f"reach-{index}": trial | {"label": f"Reach {index}"} for index in range(count)}
         save_project(projects / project, Project.model_validate(raw))
         route = f"/api/projects/{project}"
-        revision = client.get(route).json()["revision"]
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
         runs = whole_train_runs(client, project, revision)
         window = runs["window_map"]
         assert [row["trials"] for row in window["evaluations"]] == [count] * 39

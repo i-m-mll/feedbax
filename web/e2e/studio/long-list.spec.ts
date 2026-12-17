@@ -15,7 +15,7 @@ test('a picker of a long list waits for its choices and keeps what was typed to 
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-long-list', studio.home, 'long-list',
   ));
   const path = '/api/projects/' + project;
-  const values = path + '/authoring/analyze-values';
+  const values = path + '/op/readAnalyzeValues';
   const asked: string[] = [];
   page.on('request', (sent) => { if (new URL(sent.url()).pathname === values) asked.push(sent.url()); });
   const list = await hold(page, values, (body) => (body as StudioAnalyzeValuesRequest).range?.count === undefined);
@@ -49,7 +49,7 @@ test('a picker of a long list waits for its choices and keeps what was typed to 
   await page.keyboard.press('Enter');
   expect((await saved).ok()).toBe(true);
   await expect(held).toHaveText([/Reach 98$/, /Reach 99$/, /Reach 57$/]);
-  const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
+  const { snapshot } = await (await request.post(path + '/op/readProjectOpened', { data: {} })).json() as StudioProjectDocument;
   expect((payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select as OperationElement).params!.selection)
     .toEqual({ kind: 'values', coordinate: 'trial', values: ['reach-98', 'reach-99', 'reach-57'] });
 });

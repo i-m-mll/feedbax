@@ -28,7 +28,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   const requests = async (revision: string) => JSON.parse(await runProjectFixture(module, 'requests', home, project, revision));
 
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }

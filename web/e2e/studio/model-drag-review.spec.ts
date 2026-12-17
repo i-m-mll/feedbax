@@ -46,7 +46,7 @@ test('a wire dragged while its step compiles is reviewed once, for the run the s
   await expect(readout.locator('.studio-model-port')).not.toHaveCount(0);
 
   const reviews: Request[] = [];
-  page.on('request', (sent) => { if (new URL(sent.url()).pathname === `${projectPath}/model/connections`) reviews.push(sent); });
+  page.on('request', (sent) => { if (new URL(sent.url()).pathname === `${projectPath}/op/reviewModelConnections`) reviews.push(sent); });
   const from = (await cell.locator('[data-handleid="output:output"]').boundingBox())!;
   const pane = (await model.locator('.react-flow__pane').boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

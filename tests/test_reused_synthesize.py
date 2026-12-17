@@ -44,7 +44,7 @@ def test_a_reader_has_its_not_kept_evaluate_of_a_reused_synthesize_run_again(inl
 def _admit_alone(session, name: str, step: str) -> dict:
     """Admit only the row of ``step``, with nothing it reads selected, and return the submission."""
     state = session.client.app.state
-    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+    revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
     admission = state.job_service.admit_plan(
         state.project_folders,
         state.project_plan.read(session.project, revision=revision, steps={("default", step)}).settled,

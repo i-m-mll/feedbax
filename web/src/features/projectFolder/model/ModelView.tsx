@@ -4,10 +4,8 @@ import { MarkerType, type OnConnectStart } from '@xyflow/react';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
-import {
-  modelEditRefusal, projectModelFields, readAttachmentDefaults, readEvaluateModel, readModelProjection, reviewModelConnections,
-} from '@/api/projectFolders';
-import { answerKind } from '@/api/request';
+import { modelEditRefusal } from '@/api/projectFolders';
+import { answerKind, call } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
@@ -403,7 +401,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const timeUnit = useTimeUnit();
   const projection = useQuery({
     queryKey: ['model-projection', saved.project_id, projectionBody],
-    ...projectRead(editor, saved.revision, (signal) => readModelProjection(saved.project_id, projectionBody!, signal)),
+    ...projectRead(editor, saved.revision, (signal) => call('readModelProjection', projectionBody!, { project: saved.project_id, signal })),
     enabled: active && !!projectionBody && (planCurrent || !('run' in projectionBody)),
     placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], projectionBody) ? previous : undefined,
   });
@@ -446,7 +444,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   ]), [projection.data, readSignals]);
   const attachments = useQuery({
     queryKey: ['model-evaluate-model', saved.project_id, readBody],
-    ...projectRead(editor, saved.revision, (signal) => readEvaluateModel(saved.project_id, readBody!, signal)),
+    ...projectRead(editor, saved.revision, (signal) => call('readEvaluateModel', readBody!, { project: saved.project_id, signal })),
     enabled: active && !!model && !!readBody && planCurrent,
     placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], readBody) ? previous : undefined,
   });
@@ -533,7 +531,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   type FieldBody = typeof fieldBodies[number];
   const fieldQueries = useQueries({ queries: fieldBodies.map((fieldBody) => ({
     queryKey: ['model-fields', saved.project_id, fieldBody],
-    ...projectRead(editor, fieldBody.revision, (signal) => projectModelFields(saved.project_id, fieldBody, signal)),
+    ...projectRead(editor, fieldBody.revision, (signal) => call('readModelFields', fieldBody, { project: saved.project_id, signal })),
     enabled: active && !runsPending && (planCurrent || !fieldBody.run),
   })) });
   const fieldsError = fieldQueries.find((query) => query.error)?.error ?? null;
@@ -564,9 +562,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       const current = editor.getSnapshot().saved;
       try {
         const result = await sendWithStore(askStore, editedAt(from), () => editor.flush(),
-          (store_choice) => projectModelFields(saved.project_id, {
+          (store_choice) => call('readModelFields', {
             ...fieldBody, revision: current.revision, address, edit, chosen_steps: [...chosenSteps], store_choice,
-          }, editor.signal), (answer) => answer.store_choices);
+          }, { project: saved.project_id, signal: editor.signal }), (answer) => answer.store_choices);
         if (!result) return undefined;
         if (!result.command && !result.files?.length && !result.created?.length) return result.problems?.[0]?.reason;
         if (result.command) {
@@ -829,7 +827,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!reviewBody || !model) return;
     const { source } = drawing!;
     const request = new AbortController();
-    const answer = reviewModelConnections(saved.project_id, reviewBody, request.signal);
+    const answer = call('reviewModelConnections', reviewBody, { project: saved.project_id, signal: request.signal });
     const pending = { source, reviewed: answer, request };
     if (drawing!.by === 'drop') {
       void connectTo(pending, drawing!.target);
@@ -1559,9 +1557,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   async function operandDefault(address: ModelAddress, item: Attachment, name: string) {
     const operation = item.kind === 'intervention' && operationOf(item);
     if (!projectionBody || !operation || address.element.kind !== 'attachment') return undefined;
-    const { operands } = await readAttachmentDefaults(saved.project_id, {
+    const { operands } = await call('readModelAttachmentDefaults', {
       ...projectionBody, owner: at(address, address.element.parent), operation,
-    }, editor.signal);
+    }, { project: saved.project_id, signal: editor.signal });
     return operands[name] && readSource(graph, operands[name]);
   }
   function attachmentCommands(address: ModelAddress) {

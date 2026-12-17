@@ -94,7 +94,7 @@ export function applyTo(page: Page) {
  */
 export async function modelEdit(page: Page, projectPath: string, gesture: () => Promise<unknown>, store?: string) {
   const answer = () => page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === `${projectPath}/model/edit`);
+    new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   const [first] = await Promise.all([answer(), gesture()]);
   if (!store) return first;
   expect(first.ok(), await first.text()).toBe(true);

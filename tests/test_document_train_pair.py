@@ -233,7 +233,7 @@ def test_variant_model_field_edit_asks_before_reaching_inheriting_variants(tmp_p
     owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
     revision = folders.read("variant").revision
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        result = client.post("/api/projects/variant/model/fields", json={
+        result = client.post("/api/projects/variant/op/readModelFields", json={
             "revision": revision, "document": "reach-model", "owner": owner, "chosen_steps": ["train"],
             "run": {"variant": "compare", "step": "train", "row": "default"},
             "address": owner | {"element": {"kind": "field", "parent": owner["element"], "path": ["fields", "mass"]}},
@@ -241,7 +241,7 @@ def test_variant_model_field_edit_asks_before_reaching_inheriting_variants(tmp_p
         })
     assert result.status_code == 200, result.text
     body = result.json()
-    assert not body["files"] and not body["created"]
+    assert not body.get("files") and not body.get("created")
     (store,) = body["store_choices"]
     assert (store["kind"], store["steps"]) == ("variant", ["train"])
     assert store["runs"] == [

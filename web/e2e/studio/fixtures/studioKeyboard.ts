@@ -102,7 +102,7 @@ export async function chooseOption(page: Page, select: Locator, label: string | 
   await expect(select).toHaveText(label);
 }
 
-/** The files a POST to a project's `/files` creates. */
+/** The files a POST to a project's `/op/createProjectFiles` creates. */
 export function createdFiles(request: Request): NamedFileCreation[] {
   return (request.postDataJSON() as StudioProjectCreateFiles).files;
 }
@@ -133,7 +133,7 @@ export async function startProject(page: Page): Promise<StudioProjectDocument> {
   // The new project opens in a newly loaded page; its keys reach it once its window is drawn.
   await expect(page.getByRole('banner').getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
   const id = new URL(page.url()).searchParams.get('project')!;
-  const opened = await page.request.get(`/api/projects/${encodeURIComponent(id)}/open`);
+  const opened = await page.request.post(`/api/projects/${encodeURIComponent(id)}/op/readProjectOpened`, { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   return await opened.json() as StudioProjectDocument;
 }

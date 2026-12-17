@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createProjectFolder, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder, writeProjectPresentation,
-} from '@/api/projectFolders';
+import { patchProjectFolder, readProjectFolder, writeProjectPresentation } from '@/api/projectFolders';
+import { Answered, call, callReceived } from '@/api/request';
 import type { StudioProjectSnapshot } from '@/generated/studioContracts';
 import { documentPayload } from '../features/projectFolder/documentPayload';
 
@@ -58,11 +57,11 @@ describe('Studio project folder HTTP contracts', () => {
     const fetch = vi.fn().mockResolvedValue(Response.json(response));
     vi.stubGlobal('fetch', fetch);
 
-    const { snapshot: read } = await openProjectFolder('reaches', signal);
+    const { snapshot: read } = await callReceived('readProjectOpened', {}, { project: 'reaches', signal });
     expect(read.project.steps?.train.sweep?.rows?.reference?.from).toBe('baseline');
     expect(read.project.steps?.train).not.toHaveProperty('inputs');
     expect(Object.entries(documentPayload(read.project.documents, undefined, 'model') as object)).toContainEqual(['__proto__', { named: 1 }]);
-    expect(fetch).toHaveBeenCalledWith('/api/projects/reaches/open', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/projects/reaches/op/readProjectOpened', expect.objectContaining({
       cache: 'no-store',
       signal,
     }));
@@ -76,11 +75,11 @@ describe('Studio project folder HTTP contracts', () => {
       .mockResolvedValueOnce(Response.json(distinct));
     vi.stubGlobal('fetch', fetch);
 
-    expect(await createProjectFolder({ name: 'reaches' })).toEqual(document());
-    expect(fetch).toHaveBeenNthCalledWith(1, '/api/projects', expect.objectContaining({
+    expect(await callReceived('newProject', { name: 'reaches' }, {})).toEqual(document());
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/op/newProject', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ name: 'reaches' }),
     }));
-    await expect(openProjectFolder('reaches', signal)).resolves.toEqual(distinct);
+    await expect(callReceived('readProjectOpened', {}, { project: 'reaches', signal })).resolves.toEqual(distinct);
     await expect(readProjectFolder('reaches', signal)).rejects.toMatchObject({ kind: 'response' });
   });
 
@@ -88,7 +87,9 @@ describe('Studio project folder HTTP contracts', () => {
     const address = { kind: 'document' as const, id: 'model' };
     const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ refusals: [unavailable] }, { status: 422 })));
-    await expect(readProjectFiles('reaches', { files: [{ address, revision }] }, signal)).resolves.toEqual(unavailable);
+    const read = await call('readProjectFiles', { files: [{ address, revision }] }, { project: 'reaches', signal });
+    expect(read).toBeInstanceOf(Answered);
+    expect(read).toMatchObject({ refusal: unavailable });
   });
 
   it('rejects an unvalidated write operation before sending it', async () => {
@@ -113,14 +114,13 @@ describe('Studio project folder HTTP contracts', () => {
       .mockResolvedValueOnce(Response.json({ refusals }, { status: 409 }));
     vi.stubGlobal('fetch', fetch);
 
-    await expect(openProjectFolder('reaches', signal)).rejects.toMatchObject({ kind: 'response' });
+    await expect(callReceived('readProjectOpened', {}, { project: 'reaches', signal })).rejects.toMatchObject({ kind: 'response' });
     await expect(writeProjectPresentation('reaches', {
       revision: presentationRevision,
       presentation: { groups: [{ name: 'Calibration', hidden: true }] },
     })).rejects.toMatchObject({ kind: 'http', status: 409, refusals });
-    expect(fetch).toHaveBeenLastCalledWith('/api/projects/reaches/presentation', expect.objectContaining({
-      method: 'PUT',
-      cache: 'no-store',
+    expect(fetch).toHaveBeenLastCalledWith('/api/projects/reaches/op/writeProjectPresentation', expect.objectContaining({
+      method: 'POST',
     }));
   });
 });

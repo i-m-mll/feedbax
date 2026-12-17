@@ -88,7 +88,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     assert "x-feedbax-project" not in default.headers
     assert "x-feedbax-activity" not in default.headers
     assert "HttpOnly" in default.headers["set-cookie"]
-    listed = browser.get("/api/projects")
+    listed = browser.post("/api/op/listProjects", json={}, headers={"Origin": endpoint.origin})
     assert listed.status_code == 200
     assert {entry["project_id"] for entry in listed.json()["projects"]} == {first.project_id, second.project_id}
     assert set(projects.iterdir()) == before_start
@@ -97,16 +97,16 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     browser.cookies.clear()
 
     for project, location in ((first, first_location), (second, second_location)):
-        open_url = f"/api/projects/{location.path.name}/open"
+        open_url = f"/api/projects/{location.path.name}/op/readProjectOpened"
         browser.cookies.clear()
-        assert browser.get(open_url).status_code == 422
+        assert browser.post(open_url, json={}, headers={"Origin": endpoint.origin}).status_code == 422
         ticket = ticket_result(control.post(ticket_url, json={"project_folder": str(location.path)}))
         assert ticket["project"] == {"id": project.project_id, "title": "same_title"}
         authenticated = exchange(ticket["ticket"])
         assert authenticated.status_code == 204
         assert authenticated.headers["x-feedbax-project"] == project.project_id
         assert exchange(ticket["ticket"]).status_code == 422
-        opened = browser.get(open_url)
+        opened = browser.post(open_url, json={}, headers={"Origin": endpoint.origin})
         assert opened.status_code == 200, opened.text
         assert opened.json()["snapshot"]["project_id"] == project.project_id
         assert opened.json()["configuration"]["project"] == "same_title"
@@ -163,9 +163,9 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     created_path = Path(created["folder"]["path"])
     assert list(projects.iterdir()) == [created_path]
     assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
-    assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
-    assert browser.get("/api/projects/external-unknown/open").status_code == 422
-    assert browser.get(f"/api/projects/{repo}/open").status_code == 404
+    assert set(browser.post("/api/projects/agent%20checkout/op/readProjectOpened", json={}, headers=origin).json()) == {"defect"}
+    assert browser.post("/api/projects/external-unknown/op/readProjectOpened", json={}, headers=origin).status_code == 422
+    assert browser.post(f"/api/projects/{repo}/op/readProjectOpened", json={}, headers=origin).status_code == 404
 
     selected = select(repo)
     project_id = selected["project"]["id"]
@@ -173,7 +173,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     assert project_id != created_id
     exchange(selected)
     url = f"/api/projects/{project_id}"
-    opened = browser.get(f"{url}/open")
+    opened = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin)
     assert opened.status_code == 200, opened.text
     revision = opened.json()["snapshot"]["revision"]
     original_request = studio_request_id(project_id, revision)
@@ -207,7 +207,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert select(alternate_case)["project"] == selected["project"]
     renewed = ticket_result(control.post(ticket_url, json={"project_id": project_id}))
     exchange(renewed)
-    assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
+    assert browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()["snapshot"]["revision"] == new_revision
 
     other = tmp_path / "other" / repo.name
     write_train(other)
@@ -219,11 +219,11 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     repo.symlink_to(moved, target_is_directory=True)
     refused = control.post(ticket_url, json={"project_folder": str(repo)})
     assert ticket_result(refused, state="refused")["fault"] == "project_invalid"
-    assert browser.get(f"{url}/open").status_code in (404, 422)
+    assert browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).status_code in (404, 422)
     repo.unlink()
     write_train(repo)
     assert select(repo)["project"] != selected["project"]
-    assert browser.get(f"{url}/open").status_code == 422
+    assert browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).status_code == 422
     assert read_text_project_snapshot(moved).revision == new_revision
 
 
@@ -265,7 +265,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
 
     monkeypatch.setattr(folders.locations, "named", replace_after_lookup)
     response = browser.post(
-        f"/api/projects/{before.project_id}/rename",
+        f"/api/projects/{before.project_id}/op/renameProject",
         json={"revision": before.revision, "name": "changed"},
         headers=origin,
     )
@@ -305,18 +305,18 @@ def test_external_replay_restores_exact_git_bytes(tmp_path, served):
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": selected["ticket"]},
     ).status_code == 204
     url = f"/api/projects/{selected['project']['id']}"
-    before = browser.get(f"{url}/open").json()["snapshot"]
+    before = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()["snapshot"]
     step = repo / "steps" / "train.json"
     original = step.read_bytes()
     address = {"kind": "step", "id": "train"}
     outside = original.rstrip() + b"\n\n"
     with changing(step):
         step.write_bytes(outside)
-    after = browser.get(f"{url}/open").json()["snapshot"]
+    after = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()["snapshot"]
     assert after["revision"] != before["revision"]
     for current, target in ((outside, original), (original, outside)):
         replay = browser.post(
-            f"{url}/history/replay", headers=origin, json={
+            f"{url}/op/replayProject", headers=origin, json={
                 "revision": after["revision"],
                 "files": [{
                     "address": address, "before": sha256_bytes(current),
@@ -355,8 +355,8 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, serv
     started = first_browser.post("/_desktop/exchange", headers={**first_origin, "X-Feedbax-Ticket": start["ticket"]})
     assert started.status_code == 204, started.text
     assert started.headers["x-feedbax-start"] == "1"
-    created = first_browser.post("/api/projects", json={"name": "managed_project"}, headers=first_origin)
-    assert created.status_code == 201, created.text
+    created = first_browser.post("/api/op/newProject", json={"name": "managed_project"}, headers=first_origin)
+    assert created.status_code == 200, created.text
     managed_id = created.json()["snapshot"]["project_id"]
     opened = [ticket(first_control, project_id=managed_id), ticket(first_control, project_folder=str(repo))]
     arrangement = {
@@ -421,8 +421,8 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path, served):
     assert browser.post(
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": start["ticket"]},
     ).headers["x-feedbax-start"] == "1"
-    created = browser.post("/api/projects", json={"name": "first_title"}, headers=origin)
-    assert created.status_code == 201, created.text
+    created = browser.post("/api/op/newProject", json={"name": "first_title"}, headers=origin)
+    assert created.status_code == 200, created.text
     issued = ticket_result(control.post("/_desktop/ticket", json={
         "project_id": created.json()["snapshot"]["project_id"],
     }))
@@ -433,8 +433,8 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path, served):
         "/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": issued["ticket"]},
     ).status_code == 204
     url = f"/api/projects/{project_id}"
-    revision = browser.get(f"{url}/open").json()["snapshot"]["revision"]
-    renamed = browser.post(f"{url}/rename", json={"revision": revision, "name": "renamed"}, headers=origin)
+    revision = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()["snapshot"]["revision"]
+    renamed = browser.post(f"{url}/op/renameProject", json={"revision": revision, "name": "renamed"}, headers=origin)
     assert renamed.status_code == 200, renamed.text
     request = {"project_folder": location["path"], "folder_inode": location["inode"]}
     assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 422
@@ -480,21 +480,21 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     folder = ticket_result(control.post("/_desktop/ticket", json={"project_folder": str(repo)}))
     assert folder["project"] == issued["project"] and folder["folder"] == issued["folder"]
     url = f"/api/projects/{project_id}"
-    snapshot = browser.get(f"{url}/open").json()["snapshot"]
+    snapshot = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()["snapshot"]
     request_id = _cli_request_id(app, repo)
     original_plan = app.state.project_folders.read_plan(project_id, revision=snapshot["revision"]).plan
     assert [run.request_id for run in original_plan.runs] == [request_id]
     raw = declaration.read_bytes()
     inode = declaration.stat().st_ino
     rename = {"revision": snapshot["revision"], "name": "Same_title"}
-    saved = browser.post(f"{url}/rename", json=rename, headers=origin)
+    saved = browser.post(f"{url}/op/renameProject", json=rename, headers=origin)
     assert saved.status_code == 200, saved.text
     renamed = repo / "Same_title.feedbax"
     assert [path.name for path in repo.glob("*.feedbax")] == [renamed.name]
     assert renamed.stat().st_ino == inode and renamed.read_bytes() == raw
     assert saved.json()["revision"] != snapshot["revision"]
     assert saved.json()["name"] == "Same_title"
-    assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
+    assert browser.post(f"{url}/op/renameProject", json=rename, headers=origin).status_code == 409
     refused_declaration = control.post("/_desktop/ticket", json=path_ticket)
     assert ticket_result(refused_declaration, state="refused")["fault"] == "project_invalid"
     assert _cli_request_id(app, repo) == request_id
@@ -502,7 +502,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     other = repo / "other.feedbax"
     with changing(other):
         other.write_bytes(raw)
-    refused = browser.post(f"{url}/rename", json={
+    refused = browser.post(f"{url}/op/renameProject", json={
         "revision": saved.json()["revision"], "name": "other",
     }, headers=origin)
     assert refused.status_code == 422 and "Same_title.feedbax, other.feedbax" in refused.text
@@ -510,7 +510,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
         other.unlink()
     with changing(renamed, other):
         renamed.rename(other)
-    reopened = browser.get(f"{url}/open").json()
+    reopened = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
     assert _cli_request_id(app, repo) == request_id
@@ -551,9 +551,9 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
     assert authenticated.status_code == 204 and "declaration" not in authenticated.headers
     assert browser.post(route, headers=origin, json=binding).status_code == 422
     url = f"/api/projects/{binding['project_id']}"
-    current = browser.get(f"{url}/open").json()
+    current = browser.post(f"{url}/op/readProjectOpened", json={}, headers=origin).json()
     assert "declaration" not in current and str(repo) not in str(current)
-    renamed = browser.post(f"{url}/rename", headers=origin, json={
+    renamed = browser.post(f"{url}/op/renameProject", headers=origin, json={
         "revision": current["snapshot"]["revision"], "name": "Same_title",
     })
     assert renamed.status_code == 200, renamed.text

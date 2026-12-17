@@ -38,7 +38,7 @@ const expanded = (groups: Group[] = []): Group[] =>
 
 /** Opens the project again with its groups expanded in this page's copy alone: to expand one in the map edits the project. */
 async function reopenExpanded(page: Page) {
-  const open = /\/api\/projects\/[^/]+\/open$/;
+  const open = /\/api\/projects\/[^/]+\/op\/readProjectOpened$/;
   await page.route(open, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -99,7 +99,7 @@ try {
     const step = window.openedSteps.step;
     window.openedSteps.step = '';
     const project = new URLSearchParams(location.search).get('project')!;
-    const { snapshot } = await (await fetch(`/api/projects/${encodeURIComponent(project)}/open`)).json();
+    const { snapshot } = await (await fetch(`/api/projects/${encodeURIComponent(project)}/op/readProjectOpened`, { method: 'POST', body: '{}' })).json();
     window.openedSteps.step = step;
     const ids = [...document.querySelectorAll<HTMLElement>('[data-map-step]')].map((each) => each.dataset.mapStep!);
     return ids.filter((id) => id in snapshot.project.steps).map((id) => [id, snapshot.project.steps[id].kind as string] as const);

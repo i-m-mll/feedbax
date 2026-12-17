@@ -73,7 +73,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         return response.json()
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = json_object(client.get(url))["revision"]
+        revision = json_object(client.post(url + "/op/readProject", json={}))["revision"]
 
         def window():
             result = whole_train_runs(client, project, revision)["window_map"]
@@ -146,7 +146,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
 
         def rename_task_members(*members):
             nonlocal revision
-            changed = json_object(client.post(f"{url}/authoring/trials", json={
+            changed = json_object(client.post(f"{url}/op/readTrialAuthoring", json={
                 "revision": revision, "run": rollout,
                 "change": {"kind": "structure", "changes": [
                     {"op": "rename", "member": kind, "id": key, "name": name}
@@ -261,7 +261,7 @@ def test_a_figure_of_the_earlier_form_reads_out_of_date_and_a_run_redraws_it_and
     earlier = "application/json"
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
 
         def window():
             return whole_train_runs(client, project, revision)["window_map"]
@@ -356,7 +356,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         def current():
-            revision = client.get(path).json()["revision"]
+            revision = client.post(path + "/op/readProject", json={}).json()["revision"]
             window = whole_train_runs(client, "stack", revision)["window_map"]
             assert not window["problems"], window["problems"]
             elements = {element["name"]: element["requests"][0] for element in window["analysis_elements"]}
@@ -371,8 +371,8 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             return column["header"]
 
         def catalog_names():
-            revision = client.get(path).json()["revision"]
-            response = client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": plot})
+            revision = client.post(path + "/op/readProject", json={}).json()["revision"]
+            response = client.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": revision, "key": plot})
             assert response.status_code == 200, response.text
             catalog = response.json()
             states = catalog["states"]["variables"] | catalog["states"]["coordinates"]
@@ -829,7 +829,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(inline_host, tmp_
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         def projection():
-            revision = expect(client.get(path))["revision"]
+            revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
             window = whole_train_runs(client, "datasets", revision)["window_map"]
             assert not window["problems"], window["problems"]
             assert all(element["kind"] == "analyze" for element in window["analysis_elements"])
@@ -932,7 +932,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         def revision():
-            return expect(client.get(path)).json()["revision"]
+            return expect(client.post(path + "/op/readProject", json={})).json()["revision"]
 
         def window(rev):
             return whole_train_runs(client, project, rev)["window_map"]
@@ -987,7 +987,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {job["kind"] for job in activity["jobs"]} == {
             "train", "evaluate", "analyze", "render", "report",
         }
-        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": rev, "key": key("analyze")})).json()
+        catalog = expect(client.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": rev, "key": key("analyze")})).json()
         assert catalog["states"] is not None
         assert {"source": {"input": "states"}} in catalog["sources"]["align"]["states"]
         velocity = "/v1/model/state/plant/effector~1velocity"
@@ -1164,7 +1164,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
     host_b = tmp_path / "reader"
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
     with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client, ExitStack() as served:
-        moved_revision = expect(client.get(path)).json()["revision"]
+        moved_revision = expect(client.post(path + "/op/readProject", json={})).json()["revision"]
         moved_rows = whole_train_runs(client, project, moved_revision)["window_map"]["rows"]
         assert {row["key"]["step"]: row["status"] for row in moved_rows} == {
             "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
@@ -1182,7 +1182,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         moved_folders = client.app.state.project_folders
         save_project(moved_folders.root / project, Project.model_validate(definition))
         response = expect(client.post(runs, json={
-            "revision": expect(client.get(path)).json()["revision"], "token": token("evaluate-moved-store"),
+            "revision": expect(client.post(path + "/op/readProject", json={})).json()["revision"], "token": token("evaluate-moved-store"),
             "run_keys": [key("baseline")],
         }), 202)
         new_evaluate = next(item for item in response.json()["items"] if item["run_key"] == plan_attempt_key(
@@ -1255,11 +1255,11 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
                     "revision": revision, "job_id": job_id, "key": key(step), "show": {"kind": "trial", "id": TRIALS[0]},
                 }), code)
 
-        original_snapshot = expect(client.get(path))
+        original_snapshot = expect(client.post(path + "/op/readProject", json={}))
         model_address = {"composites": [], "element": {
             "kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"],
         }}
-        edited = expect(client.post(f"{path}/model/edit", json={
+        edited = expect(client.post(f"{path}/op/editModel", json={
             "revision": original_snapshot["revision"],
             "presentation_revision": original_snapshot["presentation_revision"],
             "document": "point-mass", "command": {"operation": {
@@ -1267,7 +1267,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
             }},
         }))
         assert edited["result"]["status"] == "applied", edited
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         release = tmp_path / "release"
         gate = inline_job("gate", held_until_released(release), project=project_id)
         admit(inline_host, token("gate"), gate)
@@ -1309,34 +1309,34 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
 
         original_figure = client.get(figure["products"]["figure"])
         assert original_figure.status_code == 200
-        rename = expect(client.post(f"{path}/authoring/trials", json={
+        rename = expect(client.post(f"{path}/op/readTrialAuthoring", json={
             "revision": revision, "run": key("train"), "change": {"kind": "structure", "changes": [{
                 "op": "rename", "member": "signal", "id": "target_pos", "name": "Aim",
             }]},
         }))
         expect(client.patch(path, json={"revision": revision, "files": rename["files"]}))
-        snapshot = expect(client.get(path))
+        snapshot = expect(client.post(path + "/op/readProject", json={}))
         revision = snapshot["revision"]
         renamed = plan(revision)
         assert renamed["rows"][0]["status"] == "succeeded"
         assert renamed["rows"][0]["result"]["job_id"] == train["job_id"]
         assert all(row["can_run"] for row in renamed["window_map"]["evaluations"])
-        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        catalog = expect(client.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": revision, "key": key("analyze")}))
         assert {"value": "/v1/task/output/target_pos", "label": "Aim"} in [
             choice for settings in catalog["choices"].values() for setting in settings.values()
             for choice in setting.get("choices", ())
         ]
-        projection = expect(client.post(f"{path}/model/projection", json={
+        projection = expect(client.post(f"{path}/op/readModelProjection", json={
             "revision": revision, "document": "point-mass", "run": key("train"),
         }))
         (binding,) = (row for row in projection["task_inputs"] if row["signal_id"] == "target_pos")
         assert binding["element"]["end"]["port"] == "target_pos"
         assert next(row["label"] for row in projection["task_signals"] if row["id"] == "target_pos") == "Aim"
         jobs_before_undo = {job["id"] for job in inline_host.jobs(project=project_id)}
-        expect(client.post(f"{path}/history/replay", json=replay_body(
+        expect(client.post(f"{path}/op/replayProject", json=replay_body(
             client, snapshot, original_snapshot, ("document", "point-mass"), url=path,
         )))
-        undone = expect(client.get(path))
+        undone = expect(client.post(path + "/op/readProject", json={}))
         changed = undone["revision"]
         assert changed != revision
         after = plan(changed)
@@ -1394,10 +1394,10 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
             )
 
         monkeypatch.setattr(ProjectValidity, "inspect", inspect_with_changed_train_source)
-        expect(client.post(f"{path}/history/replay", json=replay_body(
+        expect(client.post(f"{path}/op/replayProject", json=replay_body(
             client, undone, snapshot, ("document", "point-mass"), url=path,
         )))
-        restored_revision = expect(client.get(path))["revision"]
+        restored_revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         assert restored_revision == revision
         restored = plan(restored_revision)
         assert {job["id"] for job in inline_host.jobs(project=project_id)} == jobs_before_undo
@@ -1420,7 +1420,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(inline_
 
     path = "/api/projects/campaign"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        revision = client.get(path).json()["revision"]
+        revision = client.post(path + "/op/readProject", json={}).json()["revision"]
         review = client.app.state.project_folders.read_plan("campaign", revision=revision)
         plan = review.plan
         assert not plan.diagnostics, plan.diagnostics
@@ -1540,7 +1540,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
     )
 
     with TestClient(create_app(projects_dir=projects)) as client:
-        revision = client.get(path).json()["revision"]
+        revision = client.post(path + "/op/readProject", json={}).json()["revision"]
         response = client.post(f"{path}/train-runs", json={
             "revision": revision,
             "token": token("paired"),
@@ -1636,7 +1636,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert [edge["from_key"] for edge in window["edges"] if edge["to_key"] == address("analyze")] == [
             address("conditions", rows[key]) for key in order
         ]
-        response = reopened.post(f"{path}/authoring/analyze", json={"revision": revision, "key": address("analyze")})
+        response = reopened.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": revision, "key": address("analyze")})
         assert response.status_code == 200, response.text
         catalog = response.json()
         for port in (catalog["states"], catalog["operation_outputs"]["speed"]["speed"]):
@@ -1732,7 +1732,7 @@ def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(inline_h
             else None
         ))
         assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
-        response = client.post("/api/projects/rowless/authoring/analyze", json={
+        response = client.post("/api/projects/rowless/op/readAnalyzeAuthoring", json={
             "revision": review.revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
     assert response.status_code == 200, response.text

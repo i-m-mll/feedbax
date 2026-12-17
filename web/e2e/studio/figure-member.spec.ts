@@ -26,7 +26,7 @@ test('a figure layer selects a stack member by label and keeps it when the membe
     await inspector.getByRole('tree', { name: studioName('layers'), exact: true }).getByRole('treeitem').first().click();
   }
   async function selection() {
-    const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
+    const { snapshot } = await (await request.post(path + '/op/readProjectOpened', { data: {} })).json() as StudioProjectDocument;
     const view = payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).views!.positions;
     if (!('figure' in view) || !('layers' in view.figure)) throw new Error('Positions has no figure of its own');
     const { line } = view.figure.layers;
@@ -47,7 +47,7 @@ test('a figure layer selects a stack member by label and keeps it when the membe
   await mapStep(page, 'second').press('F2');
   const name = page.locator('[data-map-step="second"]').getByRole('textbox', { name: /^Rename / });
   await name.fill('Loud hall');
-  const renamed = mutation('POST', path + '/members/command');
+  const renamed = mutation('POST', path + '/op/commandProjectMember');
   await name.press('Enter');
   expect((await renamed).ok()).toBe(true);
 

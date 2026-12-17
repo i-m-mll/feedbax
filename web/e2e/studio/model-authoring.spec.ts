@@ -53,12 +53,12 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   const savedModel = async () => payloadOf(await saved(), 'model', modelDocumentSchemaId);
   /** The value the Runs view's Train field `id` holds at the saved revision, or none if an edit saves during the read. */
   const trainField = async (id: string) => {
-    const response = await request.post(projectPath + '/authoring/train/train', { data: { revision: (await saved()).revision } });
+    const response = await request.post(projectPath + '/op/readTrainAuthoring', { data: { step: 'train', revision: (await saved()).revision } });
     if (response.status() === 409) return undefined;
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioTrainAuthoring).fields.find((field) => field.id === id)?.value;
   };
-  const edit = () => post(page, projectPath + '/model/edit');
+  const edit = () => post(page, projectPath + '/op/editModel');
 
   await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true }).click();

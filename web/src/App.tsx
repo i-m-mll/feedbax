@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect } from 'react';
 import { usePrefetchQuery, useQuery } from '@tanstack/react-query';
-import { openProjectFolder } from '@/api/projectFolders';
-import { answerKind } from '@/api/request';
+import { answerKind, callReceived } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
 import { StudioActivityPane } from '@/components/activity/StudioActivity';
@@ -18,7 +17,7 @@ function ProjectEntry({ requestedId }: { requestedId: string }) {
   usePrefetchQuery(lastSeenQuery(requestedId));
   const project = useQuery({
     queryKey: ['studio-entry-project', requestedId],
-    queryFn: ({ signal }) => openProjectFolder(requestedId, signal),
+    queryFn: ({ signal }) => callReceived('readProjectOpened', {}, { project: requestedId, signal }),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     staleTime: Infinity,

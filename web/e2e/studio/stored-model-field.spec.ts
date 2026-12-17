@@ -112,7 +112,7 @@ test('edits and reopens a stored Model field sweep through project history', { t
   await expect(model).toBeVisible();
   await model.locator('.react-flow__node').filter({ hasText: 'GRU' }).locator('header').click();
   await expect(hidden).toHaveValue('64, 100, 128');
-  const invalid = page.waitForResponse((response) => response.url().endsWith('/model/fields') &&
+  const invalid = page.waitForResponse((response) => response.url().endsWith('/op/readModelFields') &&
     response.request().postDataJSON()?.edit?.text === 'U(0, 1)');
   await enter(hidden, 'U(0, 1)');
   const { problems } = await (await invalid).json() as ModelFieldResponse;

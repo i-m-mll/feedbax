@@ -208,8 +208,8 @@ def test_studio_reads_effective_train_settings_and_saves_only_authored_values(tm
         folders = client.app.state.project_folders
 
         def prepare(*, endpoint="", **edit):
-            response = client.post(f"{url}/authoring/train/train{endpoint}", json={
-                "revision": folders.read("fixture").revision, **edit,
+            response = client.post(f"{url}/op/{'readTrainFields' if endpoint else 'readTrainAuthoring'}", json={
+                "step": "train", "revision": folders.read("fixture").revision, **edit,
             })
             assert response.status_code == 200, response.text
             return response.json()
@@ -252,18 +252,18 @@ def test_studio_sweeps_a_train_setting_omitted_at_its_default(tmp_path, settings
     project.steps["train"].base.inline["settings"] = settings
     _save_fixture(root, project)
     field_id = "/settings/optimizer/learning_rate/value"
-    fields_route = "/api/projects/fixture/authoring/train/train/fields"
+    fields_route = "/api/projects/fixture/op/readTrainFields"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         revision = folders.read("fixture").revision
         reply = client.post(fields_route, json={
-            "revision": revision,
+            "step": "train", "revision": revision,
             "field": field_id,
             "edit": {"kind": "text", "text": "0.001, 0.0025, 0.003"},
         })
         assert reply.status_code == 200, reply.text
         response = reply.json()
-        assert not response["problems"] and response["files"], response
+        assert not response.get("problems") and response["files"], response
         saved = client.patch("/api/projects/fixture", json={"revision": revision, "files": response["files"]})
         assert saved.status_code == 200, saved.text
         snapshot = folders.read("fixture")
@@ -276,7 +276,7 @@ def test_studio_sweeps_a_train_setting_omitted_at_its_default(tmp_path, settings
         (row,) = (row for row in plan.rows if row.coordinates[axis].value == 0.0025)
         value_id = row.coordinates[axis].value_id
         shown = client.post(fields_route, json={
-            "revision": snapshot.revision,
+            "step": "train", "revision": snapshot.revision,
             "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
             "rows": [row.key.row],
             "axes": {axis: [value_id]},
@@ -311,14 +311,14 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
         folders = client.app.state.project_folders
         baseline = folders.read_plan("fixture", revision=None).plan
         (original,) = baseline.runs
-        snapshot = client.get(route).json()
+        snapshot = client.post(route + "/op/readProject", json={}).json()
 
         def create(name, document):
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [{
+            reply = client.post(f"{route}/op/createProjectFiles", json={"revision": snapshot["revision"], "files": [{
                 "kind": "document", "id": name,
                 "document": {"schema": TRAINING_DOCUMENT_SCHEMA_ID, "label": name, **document},
             }]})
-            assert reply.status_code == 201, reply.text
+            assert reply.status_code == 200, reply.text
             return reply.json()
 
         snapshot = create("training", {"payload": training})
@@ -347,7 +347,8 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
         derived_file = root / "documents/training-2.json"
         assert json.loads(derived_file.read_bytes())["differences"] == difference
 
-        reset = client.post(f"{route}/authoring/train/train", json={
+        reset = client.post(f"{route}/op/readTrainAuthoring", json={
+            "step": "train",
             "revision": revision, "reset": reset_path,
         })
         assert reset.status_code == 200, reset.text
@@ -366,7 +367,8 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
             return reply.json()["revision"]
 
         revision = saved.json()["revision"]
-        learning_rate = client.post(f"{route}/authoring/train/train/fields", json={
+        learning_rate = client.post(f"{route}/op/readTrainFields", json={
+            "step": "train",
             "revision": revision, "field": "/settings/optimizer/learning_rate/value",
             "edit": {"kind": "text", "text": "0.002"},
         })
@@ -390,7 +392,8 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
             "patches": [{"op": "add", "path": "/differences", "value": pin}],
         }])
         batch_count = training["training_config"]["n_batches"] + 1
-        edited = client.post(f"{route}/authoring/train/train", json={
+        edited = client.post(f"{route}/op/readTrainAuthoring", json={
+            "step": "train",
             "revision": revision, "change": {"field": "/training_config/n_batches", "value": batch_count},
         })
         assert edited.status_code == 200, edited.text
@@ -399,7 +402,8 @@ def test_studio_plans_and_resets_a_based_optimizer_whose_adam_default_is_omitted
         assert json.loads(derived_file.read_bytes())["differences"] == pin | batches
         prior = folders.read_plan("fixture", revision=revision).plan
 
-        reset_pin = client.post(f"{route}/authoring/train/train", json={
+        reset_pin = client.post(f"{route}/op/readTrainAuthoring", json={
+            "step": "train",
             "revision": revision, "reset": "/settings/optimizer/type",
         })
         assert reset_pin.status_code == 200, reset_pin.text

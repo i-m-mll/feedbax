@@ -160,7 +160,7 @@ def test_a_release_reads_again_only_the_rows_that_hold_or_read_the_output(
         return not any(kept.check is not None and kept.check.draining for kept in structures)
 
     def shown() -> dict:
-        saved = session.client.get(f"/api/projects/{session.project}").json()
+        saved = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()
         window = requested_train_runs(session.client, saved["project_id"], saved["revision"])["window_map"]
         (request,) = (
             request for element in window["analysis_elements"] if element["name"] == PRODUCER
@@ -170,7 +170,7 @@ def test_a_release_reads_again_only_the_rows_that_hold_or_read_the_output(
 
     monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
     with _session(tmp_path, inline_host, monkeypatch) as session:
-        project = session.client.get(f"/api/projects/{session.project}").json()["project_id"]
+        project = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["project_id"]
         assert session.client.get("/api/jobs", params={"project": project}).status_code == 200
         jobs = session.submit("first")
         producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
@@ -248,7 +248,7 @@ def test_a_retried_reader_reads_the_held_output_after_a_restart(tmp_path, monkey
         reader_fails.clear()
         with deliveries_held():
             response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
-                "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
+                "revision": session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"],
                 "token": token("held-second"),
                 "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],
             })
@@ -554,7 +554,7 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
         assert session.held(product) and product.recorded.size > 1000
         _free(monkeypatch, 2 * product.recorded.size - 1)
         response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
-            "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
+            "revision": session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"],
             "token": token("held-refused"), "again": True,
             "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],
         })

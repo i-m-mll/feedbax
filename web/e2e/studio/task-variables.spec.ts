@@ -105,7 +105,7 @@ test('the Variables table names, types and values a new task\'s variables, and s
   const sending = new Promise<void>((resolve) => { sent = resolve; });
   let releaseType!: () => void;
   const typing = new Promise<void>((resolve) => { releaseType = resolve; });
-  await page.route('**/authoring/trials', async (route) => {
+  await page.route('**/op/readTrialAuthoring', async (route) => {
     const body = route.request().postData() ?? '';
     const save = holding === 'save' && body.includes('/task/variables/offset/value');
     if (save) sent();

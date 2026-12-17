@@ -451,8 +451,8 @@ def prepare_scene_geometry(
 
     recorded = request if isinstance(request, SceneRecordedRequest) else None
     values = recorded.poses if recorded is not None else (None if isinstance(planned, str) else planned,)
-    frames = [StudioSceneGeometryFrame(geometry={}) for _ in values]
-    initial = StudioSceneGeometryFrame(geometry={}) if recorded and recorded.initial_pose is not None else None
+    frames = [StudioSceneGeometryFrame(geometry={}, anchors=[]) for _ in values]
+    initial = StudioSceneGeometryFrame(geometry={}, anchors=[]) if recorded and recorded.initial_pose is not None else None
     elements: list[SceneGeometryElement] = []
     for element, pose in mechanisms:
         diagnostic = element.diagnostic

@@ -34,7 +34,7 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@jo
     return await response.json() as StudioProjectSnapshot;
   }
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }

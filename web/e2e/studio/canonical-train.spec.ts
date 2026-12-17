@@ -63,14 +63,14 @@ test('standalone Activity opens an existing run and hydrates its retained histor
 });
 
 test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
-  const created = await request.post('/api/projects', { data: { name: 'canonical-successor' } });
+  const created = await request.post('/api/op/newProject', { data: { name: 'canonical-successor' } });
   expect(created.status()).toBe(201);
   let { snapshot } = await created.json() as StudioProjectDocument;
   const id = snapshot.project_id;
   const projectPath = `/api/projects/${id}`;
   let { revision } = snapshot;
   for (const file of await fixture('managed-files')) {
-    const saved = await request.post(`${projectPath}/files`, { data: { revision, files: [file] } });
+    const saved = await request.post(`${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
     expect(saved.status(), await saved.text()).toBe(201);
     ({ revision } = await saved.json() as StudioProjectMembers);
   }
@@ -209,7 +209,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
 
 test('Saved Train compares authenticated receipts after a partial run and stopped edit', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const created = await request.post('/api/projects', { data: { name: 'canonical-resume' } });
+  const created = await request.post('/api/op/newProject', { data: { name: 'canonical-resume' } });
   expect(created.status()).toBe(201);
   let { snapshot } = await created.json() as StudioProjectDocument;
   const id = snapshot.project_id;
@@ -217,7 +217,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   const path = `${projectPath}/train-runs`;
   let { revision } = snapshot;
   for (const file of await fixture('history-files')) {
-    const response = await request.post(`${projectPath}/files`, { data: { revision, files: [file] } });
+    const response = await request.post(`${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
     expect(response.status(), await response.text()).toBe(201);
     ({ revision } = await response.json() as StudioProjectMembers);
   }
@@ -378,7 +378,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await page.setViewportSize({ width: 1440, height: 900 });
   let { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const id = snapshot.project_id;
-  const filesPath = `${projectPath}/files`;
+  const filesPath = `${projectPath}/op/createProjectFiles`;
   const runsPath = `${projectPath}/train-runs`;
   const plan = async () => {
     return await trainPlan(request, projectPath, snapshot.revision);

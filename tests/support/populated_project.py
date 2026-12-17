@@ -228,7 +228,7 @@ def _run_everything(root: Path, steps: int) -> None:
             projects_dir=root, host=HostClient(paths.host, interpreter=None), automatic_run="off",
         )) as client:
             url = f"/api/projects/{NAME}"
-            revision = client.get(url).json()["revision"]
+            revision = client.post(url + "/op/readProject", json={}).json()["revision"]
             submitted = client.post(f"{url}/train-runs", json={
                 "revision": revision, "token": "populate", "run_keys": [
                     {"variant": "default", "step": step, "row": "default"}
