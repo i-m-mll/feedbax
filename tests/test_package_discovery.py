@@ -27,7 +27,7 @@ from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.web.api import BACKEND
 from feedbax.web.api.projects import router
-from feedbax.web.operations import mount
+from feedbax.web.operation_routes import mount
 from feedbax.application.composition import load_application
 from tests.support.commands import command
 from tests.support.installed_package import install_discovery_fixture

@@ -6,7 +6,6 @@ from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import asyncio
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -20,7 +19,7 @@ from fastapi.testclient import TestClient
 from feedbax.desktop.__main__ import Retirement, _register_stop
 from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.transport import ScriptedWindows
-from feedbax.desktop.activity import BackgroundActivity, register_activity
+from feedbax.desktop.activity import BackgroundActivity, Presence, mount_activity
 from feedbax.host import HostClient
 from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
@@ -34,7 +33,12 @@ from tests.support.host import no_guards, resume
 from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
-ACTIVITY = "/_desktop/activity"
+OPERATION = "/_desktop/op/"
+
+
+def asked(client: TestClient, id: str, *, release: str = "fixture", **request):
+    """The answer to the menu bar's operation ``id``, asked as the release ``release``."""
+    return client.post(OPERATION + id, json={"release": release, **request})
 
 
 def _service(release: Path, python: Path = Path(sys.executable)) -> ServiceRuntime:
@@ -65,8 +69,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     app = create_app(projects_dir=projects)
     transport, control, browser = desktop_clients(app)
     activity = BackgroundActivity(HostClient(host.root, interpreter=None))
-    register_activity(app, "fixture", HostClient(host.root, interpreter=None), activity)
-    control.headers["X-Feedbax-Release"] = "fixture"
+    mount_activity(app, Presence("fixture", HostClient(host.root, interpreter=None), activity))
     server = SimpleNamespace(should_exit=False)
     _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(host.root, interpreter=None), _service(release)))
     origin = {"Origin": transport.endpoint.origin}
@@ -104,25 +107,25 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
             assert granted.headers["x-feedbax-activity"] == "1"
 
     def count(expected: int) -> None:
-        wait_until(lambda: control.get(ACTIVITY).json()["count"] == expected)
+        wait_until(lambda: asked(control, "readActivity", after=None).json()["count"] == expected)
 
     def notice(after: dict) -> dict:
         """The reply that gives the first notice after ``after``."""
         def noticed():
-            reply = control.get(ACTIVITY, params={"after": json.dumps(after)}).json()
+            reply = asked(control, "readActivity", after=after).json()
             return reply if reply["terminal"] is not None else None
         return wait_until(noticed)
 
     with closing(activity), TestClient(app):
-        wrong_release = control.get(ACTIVITY, headers={"X-Feedbax-Release": "other"})
+        wrong_release = asked(control, "readActivity", release="other", after=None)
         assert wrong_release.status_code == 409
-        initial_cursor = wait_until(lambda: control.get(ACTIVITY).json()["cursor"])
+        initial_cursor = wait_until(lambda: asked(control, "readActivity", after=None).json()["cursor"])
         count(0)
         assert control.post("/_desktop/ticket", json={"activity": True, "project_id": "reach"}).status_code == 422
         exchange(browser, {"project_id": "reach"})
-        denied = browser.get(ACTIVITY, headers=origin)
+        denied = browser.post(OPERATION + "readActivity", headers=origin, json={"release": "fixture", "after": None})
         assert denied.status_code == 422 and [item["code"] for item in denied.json()["refusals"]] == ["desktop_unauthorised"]
-        assert browser.post(f"{ACTIVITY}/stop", headers=origin, json={"mode": "force"}).status_code == 422
+        assert browser.post(OPERATION + "stopAllRuns", headers=origin, json={"release": "fixture", "mode": "force"}).status_code == 422
 
         hold = tmp_path / "release"
         gate = run_job("unrelated", held_until_released(hold))
@@ -136,16 +139,16 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         wait_until(lambda: job_row(host, completed, "running"))
         count(1)
 
-        requested = control.post(f"{ACTIVITY}/open").json()
+        requested = asked(control, "openActivity").json()
         assert requested["pid"] is None
         gui = {"pid": 10, "project": "reach", "ready": True}
-        intent = control.post(f"{ACTIVITY}/window", json=gui).json()["open"]
+        intent = asked(control, "reportWindow", **gui).json()["open"]
         assert isinstance(intent, int)
-        assert control.post(f"{ACTIVITY}/window", json=gui).json()["open"] == intent
-        assert control.post(f"{ACTIVITY}/ack/{intent}").status_code == 200
-        assert control.post(f"{ACTIVITY}/window", json=gui).json()["open"] is None
-        assert control.post(f"{ACTIVITY}/window", json=gui).json()["open"] is None
-        assert control.post(f"{ACTIVITY}/open").json()["pid"] == 10
+        assert asked(control, "reportWindow", **gui).json()["open"] == intent
+        assert asked(control, "acknowledgeActivityOpen", opened=intent).status_code == 200
+        assert asked(control, "reportWindow", **gui).json()["open"] is None
+        assert asked(control, "reportWindow", **gui).json()["open"] is None
+        assert asked(control, "openActivity").json()["pid"] == 10
 
         reopened = TestClient(browser.app, base_url=transport.endpoint.origin)
         exchange(reopened, {"activity": True}, activity=True)
@@ -159,14 +162,14 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         assert terminal["terminal"] == {
             "id": completed, "project": finished["project"], "name": "Train", "status": "succeeded",
         }
-        assert control.get(ACTIVITY, params={"after": json.dumps(terminal["cursor"])}).json()["terminal"] is None
-        assert control.get(ACTIVITY).json()["terminal"] is None
+        assert asked(control, "readActivity", after=terminal["cursor"]).json()["terminal"] is None
+        assert asked(control, "readActivity", after=None).json()["terminal"] is None
 
         stopping = launch(reopened, "long")
         wait_until(lambda: job_row(host, stopping, "running"))
         count(1)
-        reply = control.post(f"{ACTIVITY}/stop", json={"mode": "checkpoint"})
-        assert reply.status_code == 200 and reply.json()[0]["error"] is None, reply.text
+        reply = asked(control, "stopAllRuns", mode="checkpoint")
+        assert reply.status_code == 200 and reply.json()["runs"][0]["error"] is None, reply.text
         stopped = wait_until(lambda: job_row(host, stopping, "stopped"))
         assert stopped["checkpoint"]
         count(0)
@@ -182,7 +185,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         probe = admit_probe("stubborn", HELD_UNTIL_STOPPED)
         wait_until(lambda: job_row(host, probe.id, "running"))
         count(1)
-        assert control.post(f"{ACTIVITY}/stop", json={"mode": "force"}).status_code == 200
+        assert asked(control, "stopAllRuns", mode="force").status_code == 200
         wait_until(lambda: job_row(host, probe.id)["outcome"])
         assert job_row(host, probe.id)["stop_mode"] == "force"
 
@@ -199,7 +202,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
             quitting = executor.submit(control.post, "/_desktop/stop", json={"disposition": "checkpoint"})
             wait_until(lambda: job_row(host, stubborn.id, "stopping"))
             assert not quitting.done()
-            assert control.post(f"{ACTIVITY}/stop", json={"mode": "force"}).status_code == 200
+            assert asked(control, "stopAllRuns", mode="force").status_code == 200
             quit_service = quitting.result(timeout=HANG_SECONDS)
         assert quit_service.status_code == 200 and quit_service.json()["status"] == "ready_to_stop", quit_service.text
         assert server.should_exit and host.ping()["pid"] == initial_host
@@ -215,13 +218,12 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
     app = create_app(projects_dir=tmp_path / "projects")
     transport, control, _ = desktop_clients(app)
     activity = BackgroundActivity(HostClient(root, interpreter=None))
-    register_activity(app, "fixture", HostClient(root, interpreter=None), activity)
-    control.headers["X-Feedbax-Release"] = "fixture"
+    mount_activity(app, Presence("fixture", HostClient(root, interpreter=None), activity))
     with closing(activity), TestClient(app):
-        assert control.get(ACTIVITY).json() == {
+        assert asked(control, "readActivity", after=None).json() == {
             "after": None, "cursor": None, "count": 0, "terminal": None, "window": None,
         }
-        assert control.post(f"{ACTIVITY}/stop", json={"mode": "checkpoint"}).json() == []
+        assert asked(control, "stopAllRuns", mode="checkpoint").json() == {"runs": []}
         assert not HostClient(root, interpreter=None).address.exists()
 
 

@@ -14,7 +14,7 @@ from typing import Any, TypeAliasType, get_args
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +44,7 @@ from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.service import ProjectTicketReady, ServicePaths, TicketOpening, TicketReady, TicketRefused
 from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
 from feedbax.contracts.studio_field import StudioFieldView
@@ -63,14 +64,17 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
+from feedbax.desktop.service_operations import SERVICE
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from feedbax.web.api import BACKEND
 from feedbax.web.app import create_app
 from feedbax.web.reads import StudioRoute
 from scripts.studio_json_schema import emit_contracts
+from scripts.studio_rust import emit_rust
 
 OUTPUT = REPO_ROOT / "web" / "src" / "generated" / "studioContracts.ts"
+RUST_OUTPUT = REPO_ROOT / "desktop" / "src-tauri" / "src" / "contracts.rs"
 NONE_TYPE = type(None)
 
 # Types the generated module's preamble writes by hand.
@@ -87,6 +91,11 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
     SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )
+
+
+# What the desktop shell reads that no operation of the Service answers: the paths the launcher prints, and the lines
+# of a ticket stream.
+SHELL_ROOTS: tuple[type[BaseModel], ...] = (ServicePaths, TicketOpening, TicketReady, ProjectTicketReady, TicketRefused)
 
 
 REFINEMENT_HELPERS = """function hasDuplicate(values: readonly unknown[]): boolean {
@@ -447,10 +456,25 @@ def generate() -> str:
     )
 
 
+def generate_rust() -> str:
+    """The shell's records: every request and answer of the Service's operations, and the shell's root set."""
+    roots = dict.fromkeys((*(model for operation in SERVICE.values() for model in (operation.request, operation.response)), *SHELL_ROOTS))
+    definitions = TypeAdapter(tuple[tuple(roots)]).json_schema(mode="validation")["$defs"]
+    templates = {code: record.template for code, record in declared_refusals().items()}
+    paths = {id: operation.path for id, operation in SERVICE.items()}
+    return emit_rust(definitions, paths, templates, skipped=lambda name: name == "JsonValue")
+
+
+def generated() -> dict[Path, str]:
+    """Each generated file and its text."""
+    return {OUTPUT: generate(), RUST_OUTPUT: generate_rust()}
+
+
 def main() -> None:
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(generate(), encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)}")
+    for path, text in generated().items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 
 if __name__ == "__main__":

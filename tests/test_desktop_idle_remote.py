@@ -172,14 +172,14 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
     remote = StudioRemoteRuns((profile,), (venue,), attest=lambda *_: pytest.fail("nothing is approved"))
     (tmp_path / "projects").mkdir()
     app = create_app(projects_dir=tmp_path / "projects", remote_runs=remote)
-    register_remote_runs_control(app, remote, lambda: app.state.job_service)
+    register_remote_runs_control(app, remote)
     _, control, _ = desktop_clients(app)
     server = SimpleNamespace(should_exit=False)
     service = ServiceRuntime(Path(sys.executable), Path("uv"), None, Path(sys.executable).resolve().parent.parent, None)
 
     def live_sessions() -> list[str]:
         """The home backend's answer, as the Service asks it."""
-        return control.get("/_desktop/remote-runs/live-sessions").json()["sessions"]
+        return control.post("/_desktop/op/readLiveSessions", json={}).json()["sessions"]
 
     _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(private_host.root, interpreter=None), service, live_sessions))
     host = private_host.ping()["pid"]

@@ -1,20 +1,19 @@
-"""Private background Activity commands and live window presence."""
+"""The menu bar's operations on the Service: the Host's live Studio jobs and the runs that ended, Stop All, and the
+presence of Studio's window."""
 
 from __future__ import annotations
 
-import asyncio
 from collections import deque
-import json
+from dataclasses import dataclass
 from threading import Event, Lock
 import time
-from typing import Any, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
-from fastapi import APIRouter, Depends, FastAPI, Header
-from pydantic import PositiveInt, TypeAdapter, ValidationError
+from fastapi import FastAPI
+from pydantic import Field, JsonValue, PositiveInt, TypeAdapter, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.desktop.control import CONTROL_ROUTE
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.refusal import ActivityReleaseDiffers, Refused
 from feedbax.feeds import Changed, Cursor, Follower
@@ -23,16 +22,84 @@ from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
 from feedbax.job_status import (
     host_absent, host_cursor, is_studio_job, job_status, recorded_result, recorded_view, result_intact, wire_cursor,
 )
+from feedbax.web.operation_routes import mount
+from feedbax.web.operations import CONTROL_ROOT, Backend, NoResponse, Operations
+
+type NoticeStatus = Literal["succeeded", "failed"]
 
 
-class _WindowPresence(StrictModel):
+class ActivityRequest(StrictModel):
+    """What the menu bar asks of the Service, stating the release it belongs to."""
+
+    release: str
+
+
+class ActivityRead(ActivityRequest):
+    after: JsonValue | None
+    """A cursor an earlier snapshot returned, sent back as it came; null for none."""
+
+
+class ActivityWindow(StrictModel):
+    pid: PositiveInt
+    project: ProjectName | None
+
+
+class ActivityNotice(StrictModel):
+    """A Studio run that succeeded or failed."""
+
+    id: str
+    project: str
+    name: str
+    status: NoticeStatus
+
+
+class ActivitySnapshot(StrictModel):
+    after: JsonValue | None
+    cursor: JsonValue | None
+    """Where the next read continues from, which the menu bar keeps without reading."""
+    count: Annotated[int, Field(ge=0)]
+    terminal: ActivityNotice | None
+    window: ActivityWindow | None
+
+
+class StopAllRuns(ActivityRequest):
+    mode: StopMode
+
+
+class StoppedRun(StrictModel):
+    job_id: str
+    error: str | None
+
+
+class StoppedRuns(StrictModel):
+    runs: list[StoppedRun]
+
+
+class ActivityOpened(StrictModel):
+    pid: PositiveInt | None
+    """The process of Studio's window, which the menu bar brings forward; none when no window has reported."""
+
+
+class WindowReport(ActivityRequest):
     pid: PositiveInt
     project: ProjectName | None
     ready: bool
 
 
-class _StopAll(StrictModel):
-    mode: StopMode
+class WindowIntent(StrictModel):
+    open: Annotated[int, Field(ge=0)] | None
+    """The menu bar's ask to open Activity, which the window takes and acknowledges."""
+
+
+class ActivityOpenAcknowledged(ActivityRequest):
+    opened: Annotated[int, Field(ge=0)]
+
+
+@dataclass(frozen=True)
+class WindowPresence:
+    pid: int
+    project: str | None
+    ready: bool
 
 
 def _cursor(sent: object) -> Cursor | None:
@@ -185,66 +252,93 @@ def _notice(position: int, row: dict[str, Any]) -> Notice | None:
     return Notice(position, row["id"], row["project"], row["data"]["label"], status)
 
 
-def register_activity(app: FastAPI, release: str, host: HostClient, activity: BackgroundActivity) -> None:
-    """Serve the menu bar from ``activity``; only Stop All calls ``host``."""
-    prefix = f"{CONTROL_ROUTE}/activity"
-    gui: _WindowPresence | None = None
-    last_report = 0.0
-    open_until = 0.0
-    intent = 0
+class Presence:
+    """What the menu bar knows of Studio's window: the window that last reported itself, and the menu bar's last asks
+    to open Activity, which a window takes once it is ready."""
 
-    async def check_release(x_feedbax_release: str | None = Header(None)) -> None:
-        if x_feedbax_release != release:
+    def __init__(self, release: str, host: HostClient, activity: BackgroundActivity) -> None:
+        self.release = release
+        self.host = host
+        self.activity = activity
+        self._lock = Lock()
+        self._window: WindowPresence | None = None
+        self._reported = 0.0
+        self._open_until = 0.0
+        self._intent = 0
+
+    def checked(self, request: ActivityRequest) -> Presence:
+        if request.release != self.release:
             raise Refused(ActivityReleaseDiffers())
+        return self
 
-    router = APIRouter(prefix=prefix, dependencies=[Depends(check_release)], include_in_schema=False)
+    def window(self) -> WindowPresence | None:
+        with self._lock:
+            return self._window if time.monotonic() - self._reported < 3 else None
 
-    def current_gui() -> _WindowPresence | None:
-        return gui if time.monotonic() - last_report < 3 else None
+    def ask_open(self) -> int | None:
+        with self._lock:
+            self._intent += 1
+            self._open_until = time.monotonic() + 20
+            return self._window.pid if self._window is not None else None
 
-    @router.get("")
-    async def read(after: str | None = None):
-        """``after`` is the JSON of a cursor this route returned, which the menu bar keeps without reading."""
-        sent = None if after is None else json.loads(after)
-        cursor, count, terminal = activity.read(_cursor(sent))
-        window = current_gui()
-        notice = None
-        if terminal is not None:
-            notice = {
-                "id": terminal.job, "project": terminal.project, "name": terminal.name, "status": terminal.status,
-            }
-        return {
-            "after": sent,
-            "cursor": wire_cursor(cursor),
-            "count": count,
-            "terminal": notice,
-            "window": window.model_dump(include={"pid", "project"}) if window is not None else None,
-        }
+    def report(self, window: WindowPresence) -> int | None:
+        with self._lock:
+            self._window, self._reported = window, time.monotonic()
+            return self._intent if window.ready and self._reported < self._open_until else None
 
-    @router.post("/stop")
-    async def stop(body: _StopAll):
-        active = activity.live()
-        stopped = await asyncio.to_thread(host.stop, active, body.mode) if active else []
-        return [{"job_id": item["job_id"], "error": item.get("error")} for item in stopped]
+    def acknowledge(self, opened: int) -> None:
+        with self._lock:
+            if opened == self._intent:
+                self._open_until = 0.0
 
-    @router.post("/open")
-    async def open_activity():
-        nonlocal open_until, intent
-        intent += 1
-        open_until = time.monotonic() + 20
-        return {"pid": gui.pid if gui is not None else None}
 
-    @router.post("/window")
-    async def window_report(body: _WindowPresence):
-        nonlocal gui, last_report
-        gui, last_report = body, time.monotonic()
-        return {"open": intent if body.ready and last_report < open_until else None}
+operations = Operations(root=CONTROL_ROOT)
 
-    @router.post("/ack/{opened}")
-    async def acknowledge(opened: int):
-        nonlocal open_until
-        if opened == intent:
-            open_until = 0.0
-        return {}
 
-    app.include_router(router)
+@operations()
+def read_activity(backend: Backend, request: ActivityRead) -> ActivitySnapshot:
+    presence = backend.presence.checked(request)
+    cursor, count, terminal = presence.activity.read(_cursor(request.after))
+    window = presence.window()
+    return ActivitySnapshot(
+        after=request.after,
+        cursor=wire_cursor(cursor),
+        count=count,
+        terminal=None if terminal is None else ActivityNotice(
+            id=terminal.job, project=terminal.project, name=terminal.name, status=terminal.status.value,
+        ),
+        window=None if window is None else ActivityWindow(pid=window.pid, project=window.project),
+    )
+
+
+@operations(writes=True)
+def stop_all_runs(backend: Backend, request: StopAllRuns) -> StoppedRuns:
+    presence = backend.presence.checked(request)
+    active = presence.activity.live()
+    stopped = presence.host.stop(active, request.mode) if active else []
+    return StoppedRuns(runs=[StoppedRun(job_id=item["job_id"], error=item.get("error")) for item in stopped])
+
+
+@operations(writes=True)
+def open_activity(backend: Backend, request: ActivityRequest) -> ActivityOpened:
+    return ActivityOpened(pid=backend.presence.checked(request).ask_open())
+
+
+@operations(writes=True)
+def report_window(backend: Backend, request: WindowReport) -> WindowIntent:
+    presence = backend.presence.checked(request)
+    return WindowIntent(open=presence.report(WindowPresence(
+        pid=request.pid, project=request.project, ready=request.ready,
+    )))
+
+
+@operations(writes=True)
+def acknowledge_activity_open(backend: Backend, request: ActivityOpenAcknowledged) -> NoResponse:
+    backend.presence.checked(request).acknowledge(request.opened)
+    return NoResponse()
+
+
+def mount_activity(app: FastAPI, presence: Presence) -> None:
+    """Serve the menu bar's operations on ``app`` from ``presence``."""
+    app.state.presence = presence
+    mount(app, operations)

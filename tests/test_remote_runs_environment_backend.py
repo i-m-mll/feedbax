@@ -222,7 +222,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
         seal_project=seal,
     ),), attest=approval)
     app = create_app(projects_dir=tmp_path / "app-projects", remote_runs=owner)
-    register_remote_runs_control(app, owner, lambda: app.state.job_service)
+    register_remote_runs_control(app, owner)
     address = short / "service.sock"
     backend = short / "backend"
     backend.mkdir()

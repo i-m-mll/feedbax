@@ -18,8 +18,9 @@ from feedbax.home import (
 from feedbax.host.io import socket_path
 
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
-SERVICE_PROTOCOL = 2
-"""2 since the Service's `/stop` and the launcher's `service stop` stream lines while they wait (lane E4d)."""
+SERVICE_PROTOCOL = 3
+"""3 since the Service serves its operations at `/_desktop/op/<id>` from one table; 2 since its `/stop` and the
+launcher's `service stop` stream lines while they wait (lane E4d)."""
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
 FIXTURE_BUNDLE_PREFIX = f"{PRODUCTION_BUNDLE_ID}.fixture."
 

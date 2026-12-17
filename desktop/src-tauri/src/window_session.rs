@@ -4,19 +4,14 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_BYTES: u64 = 1024 * 1024;
 static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Folder {
-    pub path: PathBuf,
-    pub inode: u64,
-}
+pub use crate::contracts::ProjectFolder as Folder;
 
 impl Folder {
     pub fn managed_alias(&self, projects: &Path) -> Option<&str> {

@@ -15,7 +15,7 @@ import psutil
 import pytest
 
 from feedbax.desktop.backends import BackendRecord
-from feedbax.desktop.control import call, call_ticket
+from feedbax.desktop.control import call_operation, call_ticket
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.help import PENDING_FILE, PENDING_VARIABLE, save_pending_help
 from feedbax.host import HostClient, require_matching_host
@@ -186,7 +186,7 @@ def test_a_command_after_the_feedbax_source_changes_is_answered_by_another_servi
 def _backends(paths: AppPaths) -> dict[Path, BackendRecord]:
     """The records of the Service's backends, once every direct child of the Service is a backend or the home's Host:
     a Service that builds no application starts no rules process."""
-    service = psutil.Process(call(paths, "health", timeout=HANG_SECONDS)["pid"])
+    service = psutil.Process(call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"])
     children = [child.cmdline() for child in service.children()]
     records = [Path(line[line.index("--desktop-record") + 1]) for line in children if "--desktop-record" in line]
     hosts = [line for line in children if "feedbax.host" in line]

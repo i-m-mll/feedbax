@@ -1,20 +1,9 @@
-"""The refused line of a ticket stream is read by the Rust shell by fault string and by Python as a refusal."""
+"""The refused line of a ticket stream is read by the Rust shell by its fault and by Python as a refusal."""
 
 import json
 
-from feedbax.contracts.refusal import BackendExited, FeedbaxDiffers, ProjectInvalid, Refused, ServiceStopping, declared_refusals
-from feedbax.desktop.control import TICKET_CODES, ticket_refused, ticket_state
-
-# The faults desktop/src-tauri/src/opening.rs deserializes, spelled there.
-RUST_FAULTS = {
-    "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
-    "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
-}
-
-
-def test_every_fault_the_shell_reads_is_a_declared_code():
-    assert TICKET_CODES == RUST_FAULTS
-    assert RUST_FAULTS <= declared_refusals().keys()
+from feedbax.contracts.refusal import BackendExited, FeedbaxDiffers, ProjectInvalid, Refused, ServiceStopping
+from feedbax.desktop.control import ticket_refused, ticket_state
 
 
 def test_a_refusal_crosses_the_line_with_its_members():

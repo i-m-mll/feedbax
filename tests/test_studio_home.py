@@ -15,7 +15,7 @@ import pytest
 
 from feedbax.contracts.refusal import Refused
 from feedbax.cli import main
-from feedbax.desktop.control import call_control
+from feedbax.desktop.control import call_operation
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
@@ -213,7 +213,7 @@ def test_a_missing_installed_service_is_reported_and_nothing_is_started(tmp_path
 _BACKEND = """
 import sys
 from fastapi.testclient import TestClient
-from feedbax.desktop.control import call_control
+from feedbax.desktop.control import call_operation
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.web.app import create_app
@@ -258,7 +258,7 @@ def test_run_starts_a_service_and_a_host_in_a_named_home_that_outlive_it(tmp_pat
     root = paths.host
     try:
         assert result.returncode == 0, result.stderr
-        assert call_control(paths.service_socket, "health", timeout=HANG_SECONDS)["status"] == "ready"
+        assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["status"] == "ready"
         end_service(paths)
         host = HostClient(root, interpreter=None)
         assert host.jobs(), "the Host that outlived the command and the Service holds its jobs"

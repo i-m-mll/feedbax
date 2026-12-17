@@ -18,6 +18,8 @@ from feedbax.orchestration.session import SessionError
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
+from feedbax.web.boundary import RefusalBoundary
+from feedbax.web.families import family_refused
 from tests.support.application_registry import application_registries
 from tests.support.hang import HANG_SECONDS
 from tests.support.uvicorn_thread import serving
@@ -34,7 +36,8 @@ class _EchoOwner:
 
 def test_a_quote_carries_a_non_ascii_label_to_the_owner():
     app = FastAPI()
-    register_remote_runs_control(app, _EchoOwner(), lambda: None)
+    app.add_middleware(RefusalBoundary, refuse=family_refused)
+    register_remote_runs_control(app, _EchoOwner())
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short, serving(app, uds=str(address := Path(short) / "s.sock")):
         request = RemoteQuoteRequest(
             project="project", target="machine", environment=None,
