@@ -41,7 +41,7 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
-from feedbax.host.source import HostSource
+from feedbax.contracts.service import HostSource
 from feedbax.host.records import Admission, AdmissionItem, HeldTotals, JobsSnapshot, TouchedRequests
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 from feedbax.phases import waiting

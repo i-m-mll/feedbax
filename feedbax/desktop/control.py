@@ -20,10 +20,10 @@ from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, ServiceFailed
 from feedbax.contracts.service import SHOWN_FAULT, TICKET_CODES, TicketRefused
 from feedbax.desktop.release import AppPaths
+from feedbax.web.operations import CONTROL_ROOT
 
-CONTROL_ROUTE = "/_desktop"
-OPERATION_ROUTE = CONTROL_ROUTE + "/op"
-"""Where a control socket serves its process's operations (`feedbax.web.operations.CONTROL_ROOT`)."""
+OPERATION_ROUTE = CONTROL_ROOT + "/op"
+"""Where a control socket serves its process's operations."""
 STREAM_REPEAT_SECONDS = 15
 """How often the Service repeats a stream's current state, with its seconds, while it works on a ticket or a stop."""
 STREAM_SILENCE_SECONDS = 60
@@ -105,7 +105,7 @@ def call_control(
 ) -> dict:
     """The answer to ``action``, a route of the control socket at ``path`` that is not an operation."""
     return _answer(
-        path, "POST" if body is not None else "GET", f"{CONTROL_ROUTE}/{action}", body, timeout=timeout,
+        path, "POST" if body is not None else "GET", f"{CONTROL_ROOT}/{action}", body, timeout=timeout,
         on_wait=on_wait,
     )
 
@@ -180,7 +180,7 @@ def _ticket(
     connection = _LocalConnection(path, timeout=timeout, connected=connected)
     try:
         connection.request(
-            "POST", f"{CONTROL_ROUTE}/ticket", body=json.dumps(body),
+            "POST", f"{CONTROL_ROOT}/ticket", body=json.dumps(body),
             headers={"Content-Type": "application/json"},
         )
         with connection.getresponse() as response:

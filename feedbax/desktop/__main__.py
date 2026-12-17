@@ -22,9 +22,9 @@ from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
 
-from feedbax.desktop.control import CONTROL_ROUTE
 from feedbax.desktop.release import AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient
+from feedbax.web.operations import CONTROL_ROOT
 
 if TYPE_CHECKING:
     from feedbax.contracts.service import ServiceRuntimeInfo
@@ -137,7 +137,7 @@ def _register_stop(app, server, windows: ScriptedWindows, retirement: Retirement
     from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
     from feedbax.desktop.transport import _line, _repeated
 
-    @app.post(CONTROL_ROUTE + "/stop")
+    @app.post(CONTROL_ROOT + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):

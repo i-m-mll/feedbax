@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.desktop import transport as desktop_transport
-from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
+from feedbax.desktop.control import Endpoint
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.phases import by_request, waiting
+from feedbax.web.operations import CONTROL_ROOT
 from scripts.window_reads import slow_read
 from tests.support.commands import backend, command
 from tests.support.hang import HANG_SECONDS
@@ -47,11 +48,11 @@ def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog)
     monkeypatch.setattr(desktop_transport, "_SLOW_SECONDS", -1.0)
     app = FastAPI()
 
-    @app.get(f"{CONTROL_ROUTE}/answer")
+    @app.get(f"{CONTROL_ROOT}/answer")
     async def answer():
         return {}
 
-    @app.get(f"{CONTROL_ROUTE}/events")
+    @app.get(f"{CONTROL_ROOT}/events")
     async def events():
         async def lines():
             yield "data: 1\n\n"
@@ -65,9 +66,9 @@ def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog)
 
     with TestClient(unix_socket, base_url="http://localhost") as client, caplog.at_level(logging.INFO, logger="uvicorn.error"):
         for path in ("answer", "events"):
-            assert client.get(f"{CONTROL_ROUTE}/{path}").status_code == 200
+            assert client.get(f"{CONTROL_ROOT}/{path}").status_code == 200
     logged = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Slow request")]
-    assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROUTE}/answer:"), logged
+    assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROOT}/answer:"), logged
 
 
 def test_a_slow_request_says_whether_its_handler_worked_or_waited(monkeypatch, caplog):
