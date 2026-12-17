@@ -9501,12 +9501,12 @@ def advance(
 
 def _rewritten(base: _Compiler, compiler: _Compiler, variant: str) -> Iterator[tuple[str, str]]:
     """The documents and steps that ``compiler``'s application of ``variant``'s row writes, whose content differs from
-    ``base``'s variant project's."""
+    ``base``'s variant project's: each that either revision's row for the variant writes."""
     before, after = base.variants.authored(variant), compiler.variants.authored(variant)
-    row = compiler.variant_rows[variant]
-    if not row.patches:
-        return
-    for kind, name in _variant_reads(compiler.project, row):
+    written = dict.fromkeys(_variant_reads(compiler.project, compiler.variant_rows[variant]))
+    if (old_row := base.variant_rows.get(variant)) is not None:
+        written.update(dict.fromkeys(_variant_reads(base.project, old_row)))
+    for kind, name in written:
         family = "documents" if kind == "document" else "steps"
         old = getattr(before, family).get(name) if before is not None else None
         new = getattr(after, family).get(name) if after is not None else None
