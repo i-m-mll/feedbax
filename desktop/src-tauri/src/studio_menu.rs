@@ -408,7 +408,8 @@ pub fn attach(app: &AppHandle, label: &str, url: &Url, route: Route) -> tauri::R
                window.__TAURI_INTERNALS__.invoke('publish_studio_menu', {snapshot}),\
                windowAction: action => window.__TAURI_INTERNALS__.invoke('studio_window_action', {action}),\
                saveFile: (name, bytes) => window.__TAURI_INTERNALS__.invoke('save_studio_file', bytes,\
-                 {headers: {'Studio-File-Name': encodeURIComponent(name)}})})\
+                 {headers: {'Studio-File-Name': encodeURIComponent(name)}}),\
+               capture: rect => window.__TAURI_INTERNALS__.invoke('capture_studio_region', {rect})})\
            });",
         Route::Start => "Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {\
              value: Object.freeze({openFolder: () =>\
@@ -441,7 +442,8 @@ fn capability(label: &str, origin: &str, route: &Route) -> CapabilityBuilder {
         Route::Project(_) => capability
             .permission("allow-publish-studio-menu")
             .permission("allow-studio-window-action")
-            .permission("allow-save-studio-file"),
+            .permission("allow-save-studio-file")
+            .permission("allow-capture-studio-region"),
         Route::Start => capability.permission("allow-open-project-folder"),
     }
 }
@@ -526,7 +528,7 @@ pub fn require_project_window(window: &WebviewWindow) -> Result<(), String> {
         .get(window.label())
         .filter(|target| target.project_id().is_some() && target.permits(&url))
         .map(|_| ())
-        .ok_or_else(|| "Saving a file requires a registered Studio project window".into())
+        .ok_or_else(|| "This requires a registered Studio project window".into())
 }
 
 #[tauri::command]

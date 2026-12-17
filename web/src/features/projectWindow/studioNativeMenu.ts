@@ -52,6 +52,8 @@ interface NativeMenuHost {
   windowAction?(action: StudioWindowAction): Promise<void>;
   /** Saves `bytes` where the user chooses in the system save panel; answers false when the user cancels. */
   saveFile?(name: string, bytes: Uint8Array): Promise<boolean>;
+  /** A PNG of a region of the window as drawn, in CSS pixels of the viewport. */
+  capture?(rect: { x: number; y: number; width: number; height: number }): Promise<ArrayBuffer>;
 }
 
 declare global {

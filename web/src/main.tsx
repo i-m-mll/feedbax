@@ -8,9 +8,11 @@ import './index.css';
 import '@xyflow/react/dist/style.css';
 import { showScrollbarsWhileScrolling } from '@/components/ui/scrollbars';
 import { watchShownErrors } from '@/api/shownErrors';
+import { declareCapture } from '@/features/interfaceNotes/capture';
 
 showScrollbarsWhileScrolling();
 watchShownErrors(document.body);
+declareCapture();
 const queryClient = createStudioQueryClient();
 const query = new URLSearchParams(window.location.search);
 
