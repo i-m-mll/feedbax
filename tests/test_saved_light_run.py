@@ -286,7 +286,7 @@ def test_a_figure_of_the_earlier_form_reads_out_of_date_and_a_run_redraws_it_and
             run("earlier")
         old = figure()
         assert old["status"] == "stale", old
-        assert old["result"]["validity"]["reasons"] == [{"role": "figure", "before": earlier, "after": PLOTLY_MEDIA_TYPE}]
+        assert old["result"]["validity"]["reasons"] == [{"kind": "output_form", "role": "figure", "before": earlier, "after": PLOTLY_MEDIA_TYPE}]
         assert "figure" not in old["result"]["products"]
         held = report()
         assert held["status"] == "stale", held
