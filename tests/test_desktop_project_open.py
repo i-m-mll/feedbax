@@ -535,7 +535,7 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
         "folder_inode": ticket["folder"]["inode"],
         "generation": transport.endpoint.generation,
     }
-    route = "/_desktop/represented-project"
+    route = "/_desktop/op/representedDeclaration"
 
     def represented():
         reply = control.post(route, json=binding)

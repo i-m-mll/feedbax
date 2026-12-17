@@ -38,7 +38,7 @@ from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 
-_END_UNUSED = "/_desktop/end-unused"
+_END_UNUSED = "/_desktop/op/endUnused"
 
 
 @pytest.fixture
@@ -139,7 +139,7 @@ def test_each_holder_alone_keeps_a_backend_and_with_none_it_ends_and_refuses_pag
         job[0] = True
         assert backend.end_unused() == {"ended": False, "idle_in": 10}
         job[0] = False
-        assert backend.end_unused() == {"ended": True}
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
         ended = backend.browser.get("/api/ping")
         assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
 
@@ -195,9 +195,9 @@ class _Stubbed:
                 "generation": transport.endpoint.generation, "source": {"package": "", "sha256": "current"},
             }
 
-        def control(path, action, *, body, timeout):
-            assert action == "end-unused"
-            return {"projects": []} | end_unused(self, path)
+        def control(path, id, request=None, *, timeout):
+            assert id == "endUnused"
+            return {"projects": [], "idle_in": 0} | end_unused(self, path)
 
         monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
             environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
@@ -205,7 +205,7 @@ class _Stubbed:
         monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
         monkeypatch.setattr(backends, "BackendProcess", Process)
         monkeypatch.setattr(backends, "call_ticket", respond)
-        monkeypatch.setattr(backends, "call_control", control)
+        monkeypatch.setattr(backends, "call_operation", control)
         self.runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
 
     def ticket(self, service: Backends, location: ProjectFolderLocation) -> dict:
@@ -665,7 +665,7 @@ def test_a_backend_that_only_the_read_after_an_update_used_ends_at_once_and_one_
         transport.spend_ticket(ticket())
         with transport.use.held():
             assert backend.end_unused() == {"ended": False, "idle_in": 10}
-        assert backend.end_unused() == {"ended": True}
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
 
 
 def test_an_update_reads_the_projects_not_yet_read_again_within_the_settings_period_whatever_services_ran_since(tmp_path):

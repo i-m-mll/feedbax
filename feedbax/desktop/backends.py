@@ -29,8 +29,9 @@ from feedbax.contracts.refusal import (
     BackendExited, BackendFailed, BackendUnavailable, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
     ProtocolVersionDiffers, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect, declared_refusals,
 )
+from feedbax.desktop.backend_operations import Unused
 from feedbax.desktop.control import (
-    CONTROL_ROUTE, Endpoint, _LocalConnection, bind_studio, call_control, call_operation, call_ticket, forward,
+    CONTROL_ROUTE, Endpoint, _LocalConnection, bind_studio, call_operation, call_ticket, forward,
 )
 from feedbax.desktop.last_use import LastUses, UsedProject
 from feedbax.desktop.release import AppPaths, ServiceRuntime
@@ -642,13 +643,13 @@ class Backends:
         if self._kept_for(root):
             return self.idle_seconds
         try:
-            answer = call_control(backend.control, "end-unused", body={}, timeout=None)
+            answer = Unused.model_validate(call_operation(backend.control, "endUnused", timeout=None))
         except (OSError, http.client.HTTPException, ValueError, Refused) as error:
             _LOG.warning("Could not ask the backend of %s whether it is used: %s", root or "the home", error)
             return self.idle_seconds
-        self._used(UsedProject.model_validate(project) for project in answer["projects"])
-        if not answer["ended"]:
-            return answer["idle_in"]
+        self._used(answer.projects)
+        if not answer.ended:
+            return answer.idle_in
         if self._supervisor.discard(root, backend):
             _LOG.info("Ending the backend of %s, which nothing uses.", root or "the home")
             backend.close()
@@ -660,7 +661,7 @@ class Backends:
         )
         if control is None:
             raise Refused(WindowMustReconnect())
-        return _reached(lambda: call_control(control, "represented-project", body=body, timeout=0.5))
+        return _reached(lambda: call_operation(control, "representedDeclaration", body, timeout=0.5))
 
     def close(self) -> None:
         self._closing.set()

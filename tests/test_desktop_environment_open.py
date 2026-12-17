@@ -112,7 +112,8 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         )
         return record
 
-    def represented(path, action, *, body, timeout):
+    def represented(path, id, body, *, timeout):
+        assert id == "representedDeclaration"
         record = record_of(path)
         (match,) = (value for value in expected.values() if value.project_id == body["project_id"])
         assert body["generation"] == record.generation
@@ -131,7 +132,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     monkeypatch.setattr(backends, "project_environment", resolve)
     monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
-    monkeypatch.setattr(backends, "call_control", represented)
+    monkeypatch.setattr(backends, "call_operation", represented)
     monkeypatch.setattr(backends, "call_ticket", respond)
     supervisor = Backends(paths, release)
     app = FastAPI()
