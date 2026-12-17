@@ -70,6 +70,10 @@ def test_the_tables_hold_rows_of_each_kind_the_step_reads(database):
     assert count("jobs WHERE state IN ('queued', 'assigned', 'running', 'stopping')") >= 4
     assert count("jobs WHERE resumable AND checkpoint IS NOT NULL") >= 1 and count("jobs WHERE resumable AND checkpoint IS NULL") >= 1
     assert count("jobs WHERE before_conversion") >= 2
+    # What a real record holds that a record the code at 18 made does not: a rejected completion of a job from before a
+    # conversion, and the index a release before the ladder made, which no step dropped.
+    assert count("completion_rejections WHERE job IN (SELECT id FROM jobs WHERE before_conversion)")
+    assert count("sqlite_master WHERE type = 'index' AND name = 'one_live_job'")
     assert count("jobs WHERE continues IS NOT NULL") >= 1
     assert count("jobs WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL") >= 1
     assert count("records WHERE key LIKE 'activity/seen/%'") >= 3

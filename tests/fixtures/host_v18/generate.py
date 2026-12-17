@@ -264,6 +264,8 @@ def populate(db: sqlite3.Connection) -> None:
     db.execute("INSERT INTO records VALUES ('activity/layout', ?)", (dump({"columns": 3}),))
     db.execute("INSERT INTO memory_limit VALUES (1, ?)", (8 << 30,))
     db.execute("INSERT INTO memory_claims(job, delivery, claim, need, least, device_limit, granted) VALUES ('t4',2,1,766446480,766446480,NULL,766446480)")
+    # A rejected completion of a job from before a conversion, which a real record holds.
+    db.execute("INSERT INTO completion_rejections VALUES ('c1','t2',?,'completion','The checkpoint has no manifest.')", ("t2-candidate",))
     db.execute("INSERT INTO completion_rejections VALUES ('e6','t2',?,'completion','The checkpoint has no manifest.')", ("t2-candidate",))
     db.execute("INSERT INTO viewer_holds VALUES (?,?,?)", (STORE_A, light[3], (BASE_MS + 600_000) / 1000))
     for token, jobs in (("submit-1", ["t1", "e1"]), ("submit-2", ["e1b"])):
@@ -319,6 +321,12 @@ def main() -> None:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN")
             populate(db)
+            # The index a release before the ladder made, which a record whose jobs already named their Store kept
+            # through every step to 18.
+            db.execute(
+                """CREATE UNIQUE INDEX one_live_job ON jobs(project, request)
+    WHERE state IN ('queued','assigned','running','stopping')"""
+            )
             db.execute("COMMIT")
             OUTPUT.write_text(sql_dump(db))
 

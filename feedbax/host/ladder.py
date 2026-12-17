@@ -126,6 +126,7 @@ def end_jobs(db: sqlite3.Connection, ended: list[tuple[str, str]], refusal: Refu
 
 
 _STEP_19_BEFORE_CONVERSION = """
+DROP TABLE completion_rejections;
 CREATE TEMP TABLE converted AS SELECT id FROM jobs WHERE before_conversion;
 DELETE FROM events WHERE job IN (SELECT id FROM temp.converted);
 DELETE FROM edges WHERE job IN (SELECT id FROM temp.converted);
@@ -143,7 +144,6 @@ DELETE FROM jobs WHERE id IN (SELECT id FROM temp.converted);
 DROP TABLE temp.converted;
 DROP TABLE conversions;
 ALTER TABLE jobs DROP COLUMN before_conversion;
-DROP TABLE completion_rejections;
 """
 
 JOB_REQUESTS = f"""
@@ -245,6 +245,7 @@ DROP INDEX jobs_by_request;
 DROP INDEX jobs_by_store;
 DROP INDEX one_live_job_by_store;
 DROP INDEX one_live_job_by_project;
+DROP INDEX IF EXISTS one_live_job;
 ALTER TABLE jobs DROP COLUMN request;
 """
 
