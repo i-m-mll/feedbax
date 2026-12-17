@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
@@ -1456,14 +1455,18 @@ class ProjectPlan:
             (*self.project_diagnostics, *(problem for part in self.parts.values() for problem in part.diagnostics)),
         ))
 
+    @property
+    def holds_definitions(self) -> bool:
+        """Whether `with_definitions` can give the definition of any run, not only those already selected."""
+        return self._definition_reader is not None
+
     def with_definitions(self, keys: Iterable[RunKey]) -> ProjectPlan:
-        """Return the requested definitions, detaching payloads callers can edit."""
+        """The plan holding the definitions of ``keys``, shared with the compile: no caller changes one."""
         read = self._definition_reader
         if read is None:
             return self
         return replace(self, _definition_reader=None, selected_definitions=MappingProxyType({
-            key: replace(definition, payload=deepcopy(definition.payload))
-            for key in keys if (definition := read(key)) is not None
+            key: definition for key in keys if (definition := read(key)) is not None
         }))
 
     def row(self, key: RunKey) -> PlannedRow | None:
@@ -9501,12 +9504,12 @@ def advance(
 
 def _rewritten(base: _Compiler, compiler: _Compiler, variant: str) -> Iterator[tuple[str, str]]:
     """The documents and steps that ``compiler``'s application of ``variant``'s row writes, whose content differs from
-    ``base``'s variant project's."""
+    ``base``'s variant project's: each that either revision's row for the variant writes."""
     before, after = base.variants.authored(variant), compiler.variants.authored(variant)
-    row = compiler.variant_rows[variant]
-    if not row.patches:
-        return
-    for kind, name in _variant_reads(compiler.project, row):
+    written = dict.fromkeys(_variant_reads(compiler.project, compiler.variant_rows[variant]))
+    if (old_row := base.variant_rows.get(variant)) is not None:
+        written.update(dict.fromkeys(_variant_reads(base.project, old_row)))
+    for kind, name in written:
         family = "documents" if kind == "document" else "steps"
         old = getattr(before, family).get(name) if before is not None else None
         new = getattr(after, family).get(name) if after is not None else None

@@ -464,7 +464,7 @@ def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inli
     save_project(folders.root / "derivatives", _project())
     revision = folders.read_plan("derivatives", revision=None).revision
     with TestClient(create_app(projects_dir=projects)) as client:
-        response = client.post("/api/projects/derivatives/authoring/analyze", json={
+        response = client.post("/api/projects/derivatives/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "fixed", "row": "default"},
         })
     assert response.status_code == 200, response.text

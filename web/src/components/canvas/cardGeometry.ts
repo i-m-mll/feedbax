@@ -146,10 +146,22 @@ export function directRoute(ends: WireEnds, wiring: Wiring) {
 /** A routed wire: `net` names the signal it carries, and wires of one net may share a channel. */
 export type RoutedWire = { net: string; points: readonly Point[] };
 
-type Run = {
-  wire: string; net: string; index: number; at: number; low: number; high: number; lowTurn: number; highTurn: number;
-  floor: number; ceiling: number;
-};
+/** The segment from `points[index]` to `points[index + 1]` as a run: where it lies, its span, and which way it turns at each end. */
+type Span = { points: readonly Point[]; index: number; at: number; low: number; high: number; lowTurn: number; highTurn: number };
+type Run = Span & { wire: string; net: string; floor: number; ceiling: number };
+
+/** The run of `points` from `index` to `index + 1`; undefined for a wire's first or last segment, which has no turn at its port. */
+function spanOf(points: readonly Point[], index: number): Span | undefined {
+  if (index < 1 || index > points.length - 3) return undefined;
+  const a = points[index], b = points[index + 1];
+  const [along, off] = a.y === b.y ? ['x', 'y'] as const : ['y', 'x'] as const;
+  const before = points[index - 1][off] - a[off], after = points[index + 2][off] - b[off];
+  const forward = a[along] < b[along];
+  return {
+    points, index, at: a[off], low: Math.min(a[along], b[along]), high: Math.max(a[along], b[along]),
+    lowTurn: Math.sign(forward ? before : after), highTurn: Math.sign(forward ? after : before),
+  };
+}
 
 /**
  * The wires with parallel runs of different nets that share a corridor spread at least `gap` apart, and `gap` from the
@@ -177,21 +189,16 @@ export function spread(routed: ReadonlyMap<string, RoutedWire>, cards: readonly 
     const runs: Run[] = [];
     for (const [wire, { net, points }] of wires) {
       for (let index = 1; index < points.length - 2; index += 1) {
-        const a = points[index], b = points[index + 1];
-        if (across !== (a.y === b.y)) continue;
-        const before = points[index - 1][off] - a[off], after = points[index + 2][off] - b[off];
-        const forward = a[along] < b[along];
-        const at = a[off], low = Math.min(a[along], b[along]), high = Math.max(a[along], b[along]);
+        if (across !== (points[index].y === points[index + 1].y)) continue;
+        const span = spanOf(points, index)!;
+        const { at, low, high } = span;
         let floor = -Infinity, ceiling = Infinity;
         for (const card of cards) {
           if (card[along] >= high || card[along] + card[length] <= low) continue;
           if (card[off] + card[depth] <= at) floor = Math.max(floor, card[off] + card[depth]);
           else if (card[off] >= at) ceiling = Math.min(ceiling, card[off]);
         }
-        runs.push({
-          wire, net, index, at, low, high, floor, ceiling,
-          lowTurn: Math.sign(forward ? before : after), highTurn: Math.sign(forward ? after : before),
-        });
+        runs.push({ ...span, wire, net, floor, ceiling });
       }
     }
     const crowd = (a: Run, b: Run) => a.low < b.high && b.low < a.high && Math.abs(a.at - b.at) < gap
@@ -304,12 +311,23 @@ function nearestOrdered(values: readonly number[]): number[] {
  * Negative when run `a` belongs on the lower side of the channel from `b`, positive for the upper side, and zero when
  * either order crosses as often. Wires cross only where the turns at the ends of runs that overlap lie inside each
  * other's span. At an end where both turn the same way, the run reaching further out goes on the far side from the turn,
- * so it encloses the other; where they turn apart, each goes on the side it turns to.
+ * so it encloses the other; where they turn apart, each goes on the side it turns to. Where both turn the same way at
+ * the same point, the one reaching further out is the one whose next run lies further out in the channel it turns into.
  */
-function order(a: Run, b: Run) {
+function order(a: Span, b: Span, follow = true): number {
   if (a.low >= b.high || b.low >= a.high) return 0;
-  const low = a.lowTurn !== b.lowTurn ? a.lowTurn - b.lowTurn : a.low === b.low ? 0 : a.low < b.low ? -a.lowTurn : a.lowTurn;
-  const high = a.highTurn !== b.highTurn ? a.highTurn - b.highTurn : a.high === b.high ? 0 : a.high > b.high ? -a.highTurn : a.highTurn;
+  const beyond = (end: 'low' | 'high') => {
+    if (!follow) return 0;
+    const next = (run: Span) => {
+      const forward = run.points[run.index].x + run.points[run.index].y < run.points[run.index + 1].x + run.points[run.index + 1].y;
+      return spanOf(run.points, (end === 'low') === forward ? run.index - 1 : run.index + 1);
+    };
+    const [p, q] = [next(a), next(b)];
+    return p && q ? Math.sign(order(p, q, false)) * (end === 'low' ? -1 : 1) : 0;
+  };
+  const reach = (end: 'low' | 'high') => a[end] !== b[end] ? (a[end] < b[end]) === (end === 'low') ? 1 : -1 : beyond(end);
+  const low = a.lowTurn !== b.lowTurn ? a.lowTurn - b.lowTurn : -reach('low') * a.lowTurn;
+  const high = a.highTurn !== b.highTurn ? a.highTurn - b.highTurn : -reach('high') * a.highTurn;
   return Math.sign(low) + Math.sign(high);
 }
 

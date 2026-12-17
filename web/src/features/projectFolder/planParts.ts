@@ -1,7 +1,4 @@
-import type {
-  Refusal, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStepPart,
-  StudioPlanStructure, StudioSavedTrainRuns,
-} from '@/generated/studioContracts';
+import type { Refusal, StudioPlanStepPart, StudioPlanStructure, StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { itemRun, itemsByStep, listNames, listsOf, noItems, type Items, type ListName, type Lists } from './planItems';
 import { sharedPlan, type ShownShare } from './planShares';
 import { addressId } from './planSteps';
@@ -145,80 +142,4 @@ export function joinedReply<R extends PlanReply>(held: HeldPlan<R>): R {
     joinedReplies.set(held, joined);
   }
   return joined;
-}
-
-/** `held` with `step` as `taken` gives it, and each Problem of no step it lacks. */
-function withPart<R extends PlanReply>(held: HeldPlan<R>, id: string, { part, loose }: StepPart<R>): HeldPlan<R> {
-  const map = held.reply.window_map!;
-  const stated = new Set(map.problems.map((problem) => JSON.stringify(problem)));
-  const more = loose.filter((problem) => !stated.has(JSON.stringify(problem)));
-  return {
-    parts: held.parts.get(id) === part ? held.parts : new Map(held.parts).set(id, part),
-    reply: more.length ? { ...held.reply, window_map: { ...map, problems: [...map.problems, ...more] } } : held.reply,
-  };
-}
-
-/** A compiled step of revision `revision`, as its event gave it. */
-export interface CompiledStep extends StepPart<StudioPlanStructure> {
-  readonly revision: string;
-  readonly step: StudioPlanStepAddress;
-}
-
-export const compiledStep = (parts: PlanParts<StudioPlanStructure>, { step, structure }: StudioPlanStepCompiled): CompiledStep | undefined => {
-  const taken = parts.take(structure);
-  return taken && { ...taken, revision: structure.revision, step };
-};
-
-/**
- * `held` with a compiled step no longer pending. A step of another revision, or one `held` does not hold pending,
- * leaves it as it is.
- */
-export function withStepCompiled(held: HeldPlan<StudioPlanStructure>, compiled: CompiledStep): HeldPlan<StudioPlanStructure> {
-  const id = addressId(compiled.step);
-  const pending = held.reply.pending ?? [];
-  if (compiled.revision !== held.reply.revision || !pending.some((address) => addressId(address) === id)) return held;
-  const { parts, reply } = withPart(held, id, compiled);
-  return { parts, reply: { ...reply, pending: pending.filter((address) => addressId(address) !== id) } };
-}
-
-/** One step's check, as an event gave it: its part, or a failure. */
-export type StepChecked = Pick<StudioPlanStepChecked, 'revision' | 'step' | 'check'>
-  & ({ readonly taken: StepPart<StudioSavedTrainRuns>; readonly host_answered: boolean } | { readonly failure: Pick<StudioPlanCheckFailed, 'refusals' | 'defect'> });
-
-export const checkedStep = (parts: PlanParts<StudioSavedTrainRuns>, { revision, step, check, runs }: StudioPlanStepChecked): StepChecked | undefined => {
-  const taken = parts.take(runs);
-  return taken && { revision, step, check, taken, host_answered: runs.host_answered };
-};
-
-export const failedCheck = ({ revision, steps, check, refusals, defect }: StudioPlanCheckFailed): StepChecked[] =>
-  steps.map((step) => ({ revision, step, check, failure: { refusals, defect } }));
-
-/** The latest check `runs` holds of step `id`, a share or a failure; 0 for none. */
-const heldCheck = ({ reply }: HeldPlan<StudioSavedTrainRuns>, id: string) => Math.max(
-  0, ...[...reply.step_checks ?? [], ...reply.failed ?? []].filter((held) => addressId(held) === id).map(({ check }) => check),
-);
-
-/**
- * `runs` with a step's check in place of what it holds of the step, unless that is of the same check or a later one. A
- * failed step's part leaves the reply, and what the window drew of it stays, unchecked. A check of another revision
- * leaves `runs` as it is.
- */
-export function withStepChecked(runs: HeldPlan<StudioSavedTrainRuns>, event: StepChecked): HeldPlan<StudioSavedTrainRuns> {
-  const id = addressId(event.step);
-  if (event.revision !== runs.reply.revision || heldCheck(runs, id) >= event.check) return runs;
-  const others = <T extends StudioPlanStepAddress>(items: T[] | undefined) => items?.filter((address) => addressId(address) !== id) ?? [];
-  const { variant, step_id } = event.step;
-  const { reply: before } = runs;
-  const reply: StudioSavedTrainRuns = {
-    ...before, pending: others(before.pending), step_checks: others(before.step_checks), failed: others(before.failed),
-  };
-  if ('failure' in event) {
-    const parts = new Map(runs.parts);
-    parts.delete(id);
-    return { parts, reply: { ...reply, failed: [...reply.failed!, { variant, step_id, check: event.check, ...event.failure }] } };
-  }
-  return withPart({ parts: runs.parts, reply: {
-    ...reply, host_answered: before.host_answered && event.host_answered,
-    step_checks: [...reply.step_checks!, { variant, step_id, check: event.check }],
-  } }, id, event.taken);
 }

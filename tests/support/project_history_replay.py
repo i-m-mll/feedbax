@@ -17,7 +17,7 @@ def _files(snapshot):
 
 
 def read_file_bytes(client, url, *files):
-    response = client.post(f"{url}/files/read", json={"files": files})
+    response = client.post(f"{url}/op/readProjectFiles", json={"files": files})
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()["files"]

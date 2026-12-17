@@ -369,7 +369,7 @@ export async function storeSettings(origin: string, settings: Record<string, unk
   if (response.status !== 204) throw new Error(`Storing settings failed with ${response.status}: ${await response.text()}`);
 }
 
-const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members(?:\/command)?|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
+const snapshotRoute = /^\/api\/(?:op\/(?:newProject|listProjects)|projects\/[^/]+(?:\/(?:op\/(?:readProject|readProjectOpened|renameProject|createProjectFiles|replayProject|readProjectMembers|commandProjectMember|editModel|undoModel)|loaded-models\/import))?)$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
 
@@ -500,7 +500,7 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       // changed, so the project it leaves is read as it is saved.
       const reply = body?.snapshot ?? body?.members ?? body?.result?.members ?? body;
       const snapshot = (reply?.project_id && !reply.project && reply.documents
-        ? await fetch(`${origin}/api/projects/${encodeURIComponent(reply.project_id)}`).then((saved) => saved.ok ? saved.json() : undefined, () => undefined)
+        ? await fetch(`${origin}/api/projects/${encodeURIComponent(reply.project_id)}/op/readProject`, { method: 'POST', body: '{}' }).then((saved) => saved.ok ? saved.json() : undefined, () => undefined)
         : reply) as StudioProjectSnapshot | undefined;
       if (!snapshot?.project || !snapshot.variant_names) return;
       if ((latest.get(snapshot.project_id)?.order ?? -1) < order) {

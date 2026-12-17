@@ -20,13 +20,13 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.planner.project_plan import RunKey, compile_project
-from feedbax.contracts.studio_trials import StudioDocumentChoice, StudioTrialAuthoring
 from feedbax.contracts.request_identity import decode_request
 from feedbax.examples import load_shipped_projects
 from feedbax.tasks.registry import PythonTaskRegistry, register_python_task
 from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.operations import invoked
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.document_task_parity import model_payload
@@ -67,12 +67,10 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
         folders = client.app.state.project_folders
         save_project(folders.root / "implicit-binding", renamed)
         snapshot = folders.read("implicit-binding")
-        response = client.post("/api/projects/implicit-binding/authoring/trials", json={
+        view = invoked(client, "/api/projects/implicit-binding/op/readTrialAuthoring", {
             "revision": snapshot.revision,
             "run": {"variant": run.variant, "step": run.step, "row": run.row},
         })
-        assert response.status_code == 200, response.text
-        view = StudioTrialAuthoring.model_validate(response.json())
         target = next(port for port in view.inputs if port.id == "target_pos")
         assert (target.signal_id, target.explicit) == ("target_pos", False)
         assert not view.problems
@@ -84,12 +82,10 @@ def test_evaluate_of_a_synthesized_controller_shows_its_authored_task_names(tmp_
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "reaching", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.post("/api/projects/reaching/authoring/trials", json={
+        view = invoked(client, "/api/projects/reaching/op/readTrialAuthoring", {
             "revision": folders.read("reaching").revision,
             "run": {"variant": "default", "step": "controller-reaches", "row": "default"},
         })
-        assert response.status_code == 200, response.text
-        view = StudioTrialAuthoring.model_validate(response.json())
         assert [(variable.id, variable.name) for variable in view.variables] == [("goal", "Goal")]
         assert [(signal.id, signal.name) for signal in view.signals] == [("reference", "Reference")]
 
@@ -137,9 +133,7 @@ def test_renaming_keeps_each_delayed_reaches_pairing(tmp_path, rename):
 
         def pairing(run):
             snapshot = folders.read("rename")
-            response = client.post(url + "/authoring/trials", json={"revision": snapshot.revision, "run": run})
-            assert response.status_code == 200, response.text
-            view = StudioTrialAuthoring.model_validate(response.json())
+            view = invoked(client, url + "/op/readTrialAuthoring", {"revision": snapshot.revision, "run": run})
             assert not view.problems, view.problems
             model = snapshot.project.documents[view.model].payload
             paired = pair_trial_source(
@@ -159,11 +153,11 @@ def test_renaming_keeps_each_delayed_reaches_pairing(tmp_path, rename):
                     {"op": "rename", "member": "signal", "id": id_, "name": name},
                 ]},
             }
-            response = client.post(url + "/authoring/trials", json=request)
+            response = client.post(url + "/op/readTrialAuthoring", json=request)
             assert response.status_code == 200, response.text
             if choices := response.json()["store_choices"]:
                 shared = next(choice for choice in choices if choice["kind"] == "all_readers")
-                response = client.post(url + "/authoring/trials", json=request | {"store_choice": shared["id"]})
+                response = client.post(url + "/op/readTrialAuthoring", json=request | {"store_choice": shared["id"]})
                 assert response.status_code == 200, response.text
             saved = client.patch(url, json={
                 "revision": snapshot.revision,
@@ -184,7 +178,7 @@ def test_renaming_keeps_each_delayed_reaches_pairing(tmp_path, rename):
             assert folders.read_plan("rename", revision=None).plan.row(train_key).request_id == original_request
         else:
             snapshot = folders.read("rename")
-            response = client.post(url + "/model/edit", json={
+            response = client.post(url + "/op/editModel", json={
                 "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
                 "document": "reach-model", "command": {"operation": {
                     "op": "rename", "name": "goal", "address": {"composites": [], "element": {
@@ -239,11 +233,9 @@ def test_root_rename_keeps_different_bindings_in_the_same_variant(tmp_path):
             result = {}
             for variant in ("control", "treated"):
                 for row in ("context=left", "context=right"):
-                    shown = client.post(url + "/authoring/trials", json={
+                    view = invoked(client, url + "/op/readTrialAuthoring", {
                         "revision": revision, "run": {"variant": variant, "step": "train", "row": row},
                     })
-                    assert shown.status_code == 200, shown.text
-                    view = StudioTrialAuthoring.model_validate(shown.json())
                     assert not view.problems, view.problems
                     result[variant, row] = view.inputs[0].signal_id
             return result
@@ -253,7 +245,7 @@ def test_root_rename_keeps_different_bindings_in_the_same_variant(tmp_path):
             ("control", "context=left"): "target_pos", ("control", "context=right"): "goal",
             ("treated", "context=left"): "target_pos", ("treated", "context=right"): "goal",
         }
-        response = client.post(url + "/model/edit", json={
+        response = client.post(url + "/op/editModel", json={
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "reach-model", "command": {"operation": {
                 "op": "rename", "name": "destination", "address": {"composites": [], "element": {
@@ -302,15 +294,11 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
 
         def author(revision, change=None, *, selected=run, scope=None):
             body = {"run": selected, "revision": revision, "change": change, "scope": scope}
-            response = client.post(f"/api/projects/{project}/authoring/trials", json=body)
-            assert response.status_code == 200, response.text
-            return StudioTrialAuthoring.model_validate(response.json())
+            return invoked(client, f"/api/projects/{project}/op/readTrialAuthoring", body)
 
         def choose(revision, document, *, selected=run, scope=None):
             body = {"run": selected, "revision": revision, "role": "task", "document": document, "scope": scope}
-            response = client.post(f"/api/projects/{project}/authoring/documents/choose", json=body)
-            assert response.status_code == 200, response.text
-            return StudioDocumentChoice.model_validate(response.json())
+            return invoked(client, f"/api/projects/{project}/op/chooseDocument", body)
 
         def save(view):
             response = client.patch(f"/api/projects/{project}", json={
@@ -334,7 +322,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
         ]})
         old = revision
         revision = save(edited)
-        stale = client.post(f"/api/projects/{project}/authoring/trials", json={"run": run, "revision": old})
+        stale = client.post(f"/api/projects/{project}/op/readTrialAuthoring", json={"run": run, "revision": old})
         assert stale.status_code == 409, stale.text
 
         # Install the same authored Model shape that Studio topology commands produce.
@@ -508,11 +496,9 @@ def test_task_saves_unknown_references_as_keys(tmp_path):
 
     with TestClient(app) as client:
         def author(change=None):
-            response = client.post(f"/api/projects/{project}/authoring/trials", json={
+            return invoked(client, f"/api/projects/{project}/op/readTrialAuthoring", {
                 "revision": revision, "run": run, "change": change,
             })
-            assert response.status_code == 200, response.text
-            return StudioTrialAuthoring.model_validate(response.json())
 
         def save(view):
             response = client.patch(f"/api/projects/{project}", json={
@@ -726,11 +712,11 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
     }
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = f"/api/projects/{project}"
-        prepared = client.post(f"{route}/authoring/trials", json=body)
+        prepared = client.post(f"{route}/op/readTrialAuthoring", json=body)
         assert prepared.status_code == 200, prepared.text
         if kind == "step":
             choice = next(option for option in prepared.json()["store_choices"] if option["kind"] == "selected_readers")
-            prepared = client.post(f"{route}/authoring/trials", json=body | {"store_choice": choice["id"]})
+            prepared = client.post(f"{route}/op/readTrialAuthoring", json=body | {"store_choice": choice["id"]})
             assert prepared.status_code == 200, prepared.text
         files, created = prepared.json()["files"], prepared.json()["created"]
         assert len(files) == 1, prepared.text
@@ -740,8 +726,8 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
             assert [(file["id"], file["document"]["base"]) for file in created] == [
                 ("objective-2", {"document": "objective"}),
             ]
-            made = client.post(f"{route}/files", json={"revision": revision, "files": [created[0]]})
-            assert made.status_code == 201, made.text
+            made = client.post(f"{route}/op/createProjectFiles", json={"revision": revision, "files": [created[0]]})
+            assert made.status_code == 200, made.text
             revision = folders.read_plan(project, revision=None).revision
         else:
             assert not created
@@ -760,7 +746,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
                 "revision": saved.json()["revision"],
                 "change": {"kind": "expression", "path": "/objective/terms/term/weight", "edit": {"kind": "text", "text": "2"}},
             }
-            prepared = client.post(f"{route}/authoring/trials", json=expression)
+            prepared = client.post(f"{route}/op/readTrialAuthoring", json=expression)
             assert prepared.status_code == 200, prepared.text
             files = prepared.json()["files"]
             assert len(files) == 1, prepared.text
@@ -780,7 +766,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
                     "edit": {"kind": "text", "text": "3"},
                 },
             }
-            prepared = client.post(f"{route}/authoring/trials", json=shared)
+            prepared = client.post(f"{route}/op/readTrialAuthoring", json=shared)
             assert prepared.status_code == 200, prepared.text
             shared_files = prepared.json()["files"]
             assert [file["address"]["id"] for file in shared_files] == ["objective", "objective-2"]
@@ -788,7 +774,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
             assert proposed.status_code == 200, proposed.text
             weights = {}
             for key in (selected, other):
-                view = client.post(f"{route}/authoring/trials", json={
+                view = client.post(f"{route}/op/readTrialAuthoring", json={
                     "revision": proposed.json()["revision"],
                     "run": {"variant": key.variant, "step": key.step, "row": key.row},
                 })
@@ -806,7 +792,7 @@ def test_trial_authoring_refuses_a_row_removed_by_a_saved_sweep(tmp_path):
         folders = app.state.project_folders
         save_project(folders.root / "reach", Project.model_validate(raw))
         snapshot = folders.read("reach")
-        response = client.post("/api/projects/reach/authoring/trials", json={
+        response = client.post("/api/projects/reach/op/readTrialAuthoring", json={
             "revision": snapshot.revision,
             "run": {"variant": "default", "step": "train", "row": "default"},
         })
@@ -832,7 +818,7 @@ def test_trial_authoring_preserves_field_presence_when_editing_objective_terms(t
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def author(**change):
-            response = client.post(f"{route}/authoring/trials", json=body | change)
+            response = client.post(f"{route}/op/readTrialAuthoring", json=body | change)
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -877,7 +863,7 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
     path = "/objective/terms/effort/weight"
     text = "(t / T) ** 2 * sqnorm(lag(command, 5))"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        edited = client.post(f"{route}/authoring/trials", json=body | {
+        edited = client.post(f"{route}/op/readTrialAuthoring", json=body | {
             "change": {"kind": "expression", "path": path, "edit": {"kind": "text", "text": text}},
         })
         assert edited.status_code == 200, edited.text
@@ -886,7 +872,7 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
         assert not proposed["problems"], proposed["problems"]
         saved = client.patch(route, json={"revision": body["revision"], "files": proposed["files"]})
         assert saved.status_code == 200, saved.text
-        reread = client.post(f"{route}/authoring/trials", json=body | {"revision": saved.json()["revision"]})
+        reread = client.post(f"{route}/op/readTrialAuthoring", json=body | {"revision": saved.json()["revision"]})
         assert reread.status_code == 200, reread.text
         assert not reread.json()["problems"], reread.text
         field = next(field for field in reread.json()["fields"] if field["path"] == path)
@@ -964,7 +950,7 @@ def test_trial_authoring_shows_authored_fields_for_a_windowed_set_entry(tmp_path
         "run": {"variant": selected.key.variant, "step": selected.key.step, "row": selected.key.row},
     }
     with TestClient(create_app(projects_dir=folders.root)) as client:
-        response = client.post(f"/api/projects/{project}/authoring/trials", json=body)
+        response = client.post(f"/api/projects/{project}/op/readTrialAuthoring", json=body)
         sample = client.post("/api/execution/task-trials/sample", json=body | {"project_id": project, "nominal": True})
         assert sample.status_code == 200, sample.text
         trial, = trial_rows(sample.json()["drawn"])
@@ -1007,7 +993,7 @@ def test_objective_offsets_project_paired_editable_fields(tmp_path):
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def author(change=None):
-            response = client.post(f"{route}/authoring/trials", json=body | ({"change": change} if change else {}))
+            response = client.post(f"{route}/op/readTrialAuthoring", json=body | ({"change": change} if change else {}))
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -1026,7 +1012,7 @@ def test_objective_offsets_project_paired_editable_fields(tmp_path):
         assert field(shown, start)["text"] == ""
         assert field(shown, start)["conversion"] is None
         assert field(shown, end)["conversion"] == {"value": .05, "unit": "s"}
-        assert not field(shown, start)["can_sweep"]
+        assert not field(shown, start).get("can_sweep")
         start_site = shown["sites"][field(shown, start)["site"]]
         end_site = shown["sites"][field(shown, end)["site"]]
         assert {"value", "formula", "link", "draw"} <= set(start_site["kinds"])
@@ -1076,7 +1062,7 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
     }
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        answer = client.post(f"{route}/authoring/trials", json=body)
+        answer = client.post(f"{route}/op/readTrialAuthoring", json=body)
         assert answer.status_code == 200, answer.text
         asked = answer.json()
         assert asked["files"] == asked["created"] == []
@@ -1093,10 +1079,10 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
             "store_choice": only_train["id"],
             "change": {"kind": "objective", "edits": [{"op": "replace", "path": "/terms/base/label", "value": "Wrong"}]},
         }
-        assert client.post(f"{route}/authoring/trials", json=altered).status_code == 422
+        assert client.post(f"{route}/op/readTrialAuthoring", json=altered).status_code == 422
         assert folders.read(project).revision == revision
         replay = body | {"store_choice": only_train["id"]}
-        response = client.post(f"{route}/authoring/trials", json=replay)
+        response = client.post(f"{route}/op/readTrialAuthoring", json=replay)
         assert response.status_code == 200, response.text
         (created,) = response.json()["created"]
         assert created["document"]["base"] == {"document": "objective"}
@@ -1111,11 +1097,11 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
         assert created["id"] not in folders.read(project).project.documents
         saved = client.patch(route, json=batch)
         assert saved.status_code == 200, saved.text
-        assert client.post(f"{route}/authoring/trials", json=replay).status_code == 409
+        assert client.post(f"{route}/op/readTrialAuthoring", json=replay).status_code == 409
         after = folders.read_plan(project, revision=saved.json()["revision"])
         assert after.plan.document_users("default", created["id"]) == {"train"}
         for step, name in (("train", "After"), ("other", "Before")):
-            view = client.post(f"{route}/authoring/trials", json={
+            view = client.post(f"{route}/op/readTrialAuthoring", json={
                 "revision": after.revision, "run": body["run"] | {"step": step},
             })
             assert view.status_code == 200, view.text
@@ -1133,7 +1119,7 @@ def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_pa
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = "/api/projects/weight"
         revision = folders.read("weight").revision
-        response = client.post(f"{route}/authoring/trials", json={
+        response = client.post(f"{route}/op/readTrialAuthoring", json={
             "revision": revision, "run": {"variant": "default", "step": "train", "row": "default"},
             "scope": {"kind": "step"},
             "change": {
@@ -1171,7 +1157,7 @@ def test_scoped_rename_asks_before_changing_an_unselected_inheritor(tmp_path):
     save_project(folders.root / "scoped-name", Project.model_validate(raw))
     revision = folders.read("scoped-name").revision
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        refused = client.post("/api/projects/scoped-name/authoring/trials", json={
+        refused = client.post("/api/projects/scoped-name/op/readTrialAuthoring", json={
             "revision": revision, "run": {"variant": "default", "step": "train", "row": "length=short"},
             "scope": {"kind": "axis_value", "axis": "length", "value": "short"},
             "change": {"kind": "objective", "edits": [
@@ -1200,7 +1186,7 @@ def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_pa
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/variants/authoring/documents/choose", json={
+        reply = client.post("/api/projects/variants/op/chooseDocument", json={
             "revision": before.revision, "run": {"variant": "treated", "step": "baseline", "row": "default"},
             "role": "task", "document": "test-task",
         })
@@ -1240,7 +1226,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
     before = folders.read_plan("check", revision=None)
     run = {"variant": variant, "step": "check", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/check/authoring/trials", json={
+        reply = client.post("/api/projects/check/op/readTrialAuthoring", json={
             "revision": before.revision, "run": run, "scope": {"kind": "step"},
             "change": {"kind": "expression", "path": "/task/variables/target/value",
                        "edit": {"kind": "text", "text": "[0.24 m, 0.05 m]"}},
@@ -1249,12 +1235,12 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
         edited = reply.json()
         assert not edited["problems"], edited["problems"]
         (created,) = edited["created"]
-        assert client.post("/api/projects/check/files", json={
+        assert client.post("/api/projects/check/op/createProjectFiles", json={
             "revision": before.revision, "files": [created],
-        }).status_code == 201
+        }).status_code == 200
         saved = client.patch("/api/projects/check", json={"revision": folders.read("check").revision, "files": edited["files"]})
         assert saved.status_code == 200, saved.text
-        view = client.post("/api/projects/check/authoring/trials", json={"revision": saved.json()["revision"], "run": run})
+        view = client.post("/api/projects/check/op/readTrialAuthoring", json={"revision": saved.json()["revision"], "run": run})
         assert view.status_code == 200, view.text
     assert view.json()["task"]["variables"]["target"]["value"] == "[0.24 m, 0.05 m]"
     assert view.json()["task_document"] == created["id"]
@@ -1306,7 +1292,7 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
             assert "checkpoint" not in port.coordinates and "update" not in port.coordinates
 
         def author(step, change=None):
-            response = client.post(f"/api/projects/{project}/authoring/trials", json={
+            response = client.post(f"/api/projects/{project}/op/readTrialAuthoring", json={
                 "revision": revision, "run": {"variant": "default", "step": step, "row": "default"},
                 "change": change,
             })
@@ -1367,7 +1353,7 @@ def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_pat
                 {"op": "replace", "path": "/terms/specific/measure", "value": 3},
             ]},
         }
-        response = client.post(f"{url}/authoring/trials", json=body)
+        response = client.post(f"{url}/op/readTrialAuthoring", json=body)
         assert response.status_code == 200, response.text
         view = response.json()
         assert view["objective_source"] == {"kind": "own", "step": "baseline"}
@@ -1480,11 +1466,9 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
     end = f"/task/epochs/{name}/end"
     with TestClient(app) as client:
         def author(change=None):
-            response = client.post(f"/api/projects/{project}/authoring/trials", json={
+            return invoked(client, f"/api/projects/{project}/op/readTrialAuthoring", {
                 "revision": revision, "run": run, "change": change,
             })
-            assert response.status_code == 200, response.text
-            return StudioTrialAuthoring.model_validate(response.json())
 
         def change(field, text):
             return author({"kind": "expression", "path": f"{end}/{field}", "edit": {
@@ -1564,11 +1548,9 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
         end = f"/task/epochs/{epoch}/end"
 
         def author(change, store_choice=None):
-            response = client.post(f"{url}/authoring/trials", json={
+            return invoked(client, f"{url}/op/readTrialAuthoring", {
                 "revision": revision, "run": run, "change": change, "store_choice": store_choice,
             })
-            assert response.status_code == 200, response.text
-            return StudioTrialAuthoring.model_validate(response.json())
 
         def until(text):
             change = {"kind": "expression", "path": f"{end}/length", "edit": {"kind": "text", "text": text}}
@@ -1597,7 +1579,7 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
         assert limit.text == "not a time"
         assert limit.problems[0].path == ("task", "epochs", epoch, "end", "limit")
         after = others(shown)
-        assert before and {path: (text, after.get(path)) for path, text in before.items() if after.get(path) != text} == {}
+        assert before and {path: (text, after.post(path + "/op/readProject", json={})) for path, text in before.items() if after.get(path) != text} == {}
         assert list(shown.task.variables) == before_variables
 
 
@@ -1639,7 +1621,7 @@ def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
             "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
         }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
         assert response.status_code == 201, response.text
-        shown = client.post(f"/api/projects/{project}/authoring/trials", json={
+        shown = client.post(f"/api/projects/{project}/op/readTrialAuthoring", json={
             "revision": folders.read(project).revision, "run": {"variant": "default", "step": "loaded-check", "row": "default"},
         })
     assert shown.status_code == 200, shown.text
@@ -1655,7 +1637,7 @@ def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):
         revision = folders.read(project).revision
         route = f"/api/projects/{project}"
         path = "/task/epochs/hold/end/length/args/0"
-        edit = client.post(f"{route}/authoring/trials", json={
+        edit = client.post(f"{route}/op/readTrialAuthoring", json={
             "revision": revision, "run": {"variant": "default", "step": "delayed-reaches", "row": "default"},
             "change": {"kind": "expression", "path": path, "edit": {"kind": "text", "text": "6 st"}},
         })
@@ -1674,7 +1656,7 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
     app = create_app(projects_dir=tmp_path)
     project = "expression-menu"
     save_project(tmp_path / project, Project.model_validate(document_project(authored_documents())))
-    url = f"/api/projects/{project}/authoring/trials"
+    url = f"/api/projects/{project}/op/readTrialAuthoring"
     run = {"variant": "default", "step": "train", "row": "default"}
     pointer = "/task/variables/target/value"
 
@@ -1691,16 +1673,12 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         monkeypatch.setattr(folders.trial_views, "remember", record_fields)
         revision = folders.read(project).revision
         request = {"revision": revision, "run": run}
-        authored = client.post(url, json=request)
-        assert authored.status_code == 200, authored.text
-        view = StudioTrialAuthoring.model_validate(authored.json())
+        view = invoked(client, url, request)
         assert all(not site.parts for site in view.sites.values())
 
-        edit = client.post(url, json=request | {"change": {
+        preview = invoked(client, url, request | {"change": {
             "kind": "expression", "path": pointer, "edit": {"kind": "text", "text": "start"},
         }})
-        assert edit.status_code == 200, edit.text
-        preview = StudioTrialAuthoring.model_validate(edit.json())
         assert preview.files and preview.revision == revision
         assert preview.view != view.view
 
@@ -1713,7 +1691,7 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
         expected = project_site(field.site, functions, field.expression).parts
 
         def menu(**updates):
-            return client.post(url + "/expression-menu", json=(request | {
+            return client.post(f"/api/projects/{project}/op/readTrialExpressionMenu", json=(request | {
                 "view": view.view, "field": pointer, "part": ["args", 0],
             } | updates))
 
@@ -1781,7 +1759,7 @@ def test_objective_add_allocates_across_based_documents_and_order_keeps_local_va
         run = {"variant": "default", "step": "train", "row": "default"}
 
         def author(change=None, *, step=None):
-            reply = client.post(f"{route}/authoring/trials", json={
+            reply = client.post(f"{route}/op/readTrialAuthoring", json={
                 "revision": revision, "run": run | ({"step": step} if step else {}),
                 "scope": {"kind": "step", "chosen_steps": ["train", "other"]}, "change": change,
             })
@@ -1822,7 +1800,7 @@ def test_task_structure_allocates_a_valid_key_without_changing_the_label(tmp_pat
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         save_project(folders.root / name, Project.model_validate(raw))
-        reply = client.post(f"/api/projects/{name}/authoring/trials", json={
+        reply = client.post(f"/api/projects/{name}/op/readTrialAuthoring", json={
             "revision": folders.read(name).revision,
             "run": {"variant": "default", "step": "train", "row": "default"},
             "change": {"kind": "structure", "changes": [{"op": "add", "member": "variable", "name": "1 rate"}]},
@@ -1845,7 +1823,7 @@ def test_order_in_a_variant_creates_a_based_collection_order(tmp_path):
         revision = folders.read(name).revision
         run = {"variant": "treated", "step": "train", "row": "default"}
         order = ["later", "effort"]
-        reply = client.post(f"{route}/authoring/trials", json={
+        reply = client.post(f"{route}/op/readTrialAuthoring", json={
             "revision": revision, "run": run,
             "change": {"kind": "objective", "edits": [{"op": "order", "path": "/terms", "order": order}]},
         })
@@ -1857,7 +1835,7 @@ def test_order_in_a_variant_creates_a_based_collection_order(tmp_path):
         saved = client.patch(route, json={"revision": revision, "files": edit["files"], "created": edit["created"]})
         assert saved.status_code == 200, saved.text
         for variant, expected in (("treated", order), ("control", list(reversed(order)))):
-            shown = client.post(f"{route}/authoring/trials", json={
+            shown = client.post(f"{route}/op/readTrialAuthoring", json={
                 "revision": saved.json()["revision"], "run": run | {"variant": variant},
             })
             assert shown.status_code == 200, shown.text

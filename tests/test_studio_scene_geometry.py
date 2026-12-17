@@ -25,7 +25,7 @@ from tests.support.application_registry import installed_component_registry
 
 
 _PROJECT = "/api/projects/scene"
-_SCENE = f"{_PROJECT}/scene/geometry"
+_SCENE = f"{_PROJECT}/op/readSceneGeometry"
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def project(tmp_path):
 
 
 def _source(client, document):
-    snapshot = client.get(_PROJECT)
+    snapshot = client.post(_PROJECT + "/op/readProject", json={})
     assert snapshot.is_success, snapshot.text
     return {
         "revision": snapshot.json()["revision"],
@@ -55,8 +55,8 @@ def _read(client, source):
 
 
 def _edit(client, document, component, path, value):
-    snapshot = client.get(_PROJECT).json()
-    response = client.post(f"{_PROJECT}/model/edit", json={
+    snapshot = client.post(_PROJECT + "/op/readProject", json={}).json()
+    response = client.post(f"{_PROJECT}/op/editModel", json={
         "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
         "document": document,
         "command": {"operation": {
@@ -206,8 +206,8 @@ def test_project_geometry_matches_the_recorded_arm_tip_and_poses_every_mechanism
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         _recorded_fixture(client, monkeypatch, arm_angles, arm_position, mass_position, mass_skeleton)
-        source = {"revision": client.get(_PROJECT).json()["revision"], "document_id": "single"}
-        route = f"{_PROJECT}/scene/geometry"
+        source = {"revision": client.post(_PROJECT + "/op/readProject", json={}).json()["revision"], "document_id": "single"}
+        route = f"{_PROJECT}/op/readSceneGeometry"
         response = client.post(route, json={
             **source, "draw": {"kind": "recorded", "result": "trial", "poses": [{
                 arm_angles: angles, mass_position: [0.2, -0.1],

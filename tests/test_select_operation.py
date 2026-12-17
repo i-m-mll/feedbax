@@ -134,7 +134,7 @@ class _NoSettings(StrictModel):
 
 
 def _wrong_coordinate(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Input", schema_ids=("test.runtime.v1",))],
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Input", schema_ids=("test.runtime.v1",))],
     params: _NoSettings,
 ) -> Annotated[Dataset, DatasetOutput("dataset", DatasetPort(
     schema_ids=("test.runtime.v1",),
@@ -246,7 +246,7 @@ def test_a_reader_of_a_selection_names_only_what_its_job_opens(registry):
     assert plan.elements[ElementKey(row, "total")].kind == "render"
 
 
-_ANY = DatasetInputPort(label="Dataset", schema_ids="any", replicates="all")
+_ANY = DatasetInputPort(kind="dataset", label="Dataset", schema_ids="any", replicates="all")
 _FIXED = DatasetPort(schema_ids=("test.output.v1",))
 
 

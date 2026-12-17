@@ -20,7 +20,7 @@ type Walkthrough = {
 };
 
 async function snapshot({ request, projectPath }: Walkthrough) {
-  const response = await request.get(projectPath);
+  const response = await request.post(projectPath + '/op/readProject', { data: {} });
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as StudioProjectSnapshot;
 }
@@ -149,7 +149,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
 
   async function addSuccessor(kind: 'Train' | 'Evaluate', id: string, producer = 'train') {
     const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === context.projectPath + '/files' && createdFiles(response.request()).some((file) => file.id === id));
+      new URL(response.url()).pathname === context.projectPath + '/op/createProjectFiles' && createdFiles(response.request()).some((file) => file.id === id));
     const card = mapCard(page, producer);
     await activate(page, card.locator('button[data-command-id="newStep"]'));
     await chooseStepKind(page, kind, true);

@@ -194,7 +194,7 @@ def project_numeric_field[View: StudioFieldView](
             first=field.literal(rule.start), last=field.literal(rule.stop), count=LiteralValue(value=rule.count),
         )
     elif isinstance(source, SampledAxis) and not isinstance(shown, UnresolvedValue) and not isinstance(source.sampler.distribution, str):
-        shown = SweepSample(draw=source.sampler.distribution, count=source.sampler.count)
+        shown = SweepSample(kind="sample", draw=source.sampler.distribution, count=source.sampler.count)
     members = []
     if isinstance(source, RangeAxis | SampledAxis) and view is not None and view.kind != "list" and view.can_list:
         try:

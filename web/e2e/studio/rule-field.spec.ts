@@ -144,17 +144,18 @@ test('a rule written before the new step\'s form lands keeps the keyboard and sa
   const inspector = windowInspector(page);
   const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const card = mapCard(page, 'train');
-  const form = `${projectPath}/authoring/train/train-2`;
+  const form = `${projectPath}/op/readTrainAuthoring`;
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await select(page, 'train');
-  const held = await hold(page, form, (_, sent) => sent.method() === 'POST');
+  const held = await hold(page, form, (body) => (body as { step: string }).step === 'train-2');
   await card.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Train');
   await held.sent;
   await rule.fill('seed=3');
   await expect(rule.locator('..')).toContainText('1/4');
-  const landed = page.waitForResponse((response) => new URL(response.url()).pathname === form);
+  const landed = page.waitForResponse((response) => new URL(response.url()).pathname === form
+    && response.request().postDataJSON().step === 'train-2');
   held.release();
   await landed;
   await expect(inspector.getByRole('combobox', { name: studioName('method'), exact: true })).toBeVisible();

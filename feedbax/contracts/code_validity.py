@@ -43,7 +43,7 @@ class SourceSnapshot(ReferenceValue):
 
 
 class SourceDifference(ReferenceValue):
-    kind: Literal["source"] = "source"
+    kind: Literal["source"]
     path: SourcePath
     before: Sha256 | None
     after: Sha256 | None

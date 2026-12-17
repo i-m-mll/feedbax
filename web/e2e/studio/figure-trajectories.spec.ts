@@ -156,7 +156,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await draws();
   await page.reload();
   await draws();
-  const reopened = await request.get(path + '/open');
+  const reopened = await request.post(path + '/op/readProjectOpened', { data: {} });
   const { snapshot } = await reopened.json() as StudioProjectDocument;
   expect(figureOf(snapshot, 'dynamics', 'hidden')).toEqual(figure);
 

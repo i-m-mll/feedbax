@@ -210,7 +210,7 @@ def _with_diagnostic(problem, settings):
 
 @operation(settings=_MomentSettings, label="Moments")
 def _measured_moments(
-    source: Annotated[Dataset, DatasetInputPort(label="Source", **_MOMENTS.model_dump())], params: _MomentSettings,
+    source: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Source", **_MOMENTS.model_dump())], params: _MomentSettings,
 ) -> Annotated[Dataset, DatasetOutput("moments", _MOMENTS, label="Moments")]:
     return Dataset.from_arrays(
         {"energy": Variable(params.scale * np.asarray(source.data("energy")), ("step",))},

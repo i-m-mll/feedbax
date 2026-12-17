@@ -63,20 +63,20 @@ def test_model_edit_accepts_256_scalars_and_refuses_289_at_the_matrix_field(stud
     address = ModelAddress.at_stored_path(("interior", "components", "plant", "fields", "A")).model_dump(mode="json")
 
     def edit(snapshot, value):
-        response = client.post(f"{_URL}/model/edit", json={
+        response = client.post(f"{_URL}/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "model", "command": {"operation": {"op": "set_field", "address": address, "value": value}},
         })
         return response.json()["result"] if response.status_code == 200 else response.json()
 
-    opened = client.get(_URL)
+    opened = client.post(_URL + "/op/readProject", json={})
     assert opened.status_code == 200, opened.text
     accepted = edit(opened.json(), _matrix(16, 0.5))
     assert accepted["status"] == "applied"
     saved = model.read_bytes()
     assert json.loads(saved)["payload"]["interior"]["components"]["plant"]["fields"]["A"] == _matrix(16, 0.5)
 
-    refused = edit(client.get(_URL).json(), _matrix(17))
+    refused = edit(client.post(_URL + "/op/readProject", json={}).json(), _matrix(17))
     (refusal,) = refused["refusals"]
     assert (refusal["code"], refusal["at"]["part"]["member"]) == ("model_edit_refused", address)
     _budget_problem(refusal["detail"], "documents/model.json", "/payload/interior/components/plant/fields/A")
@@ -105,7 +105,7 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
             "patches": [{"op": "replace", "path": path, "value": matrix}],
         })
 
-    opened = client.get(_URL)
+    opened = client.post(_URL + "/op/readProject", json={})
     assert opened.status_code == 200, opened.text
     accepted = patch(opened.json(), _matrix(16))
     assert accepted.status_code == 200, accepted.text
@@ -120,7 +120,7 @@ def test_untyped_document_settings_use_the_same_budget_on_patch_and_read(study):
     raw["payload"]["settings"]["calibration"]["matrix"] = _matrix(17)
     with changing(training):
         training.write_text(json.dumps(raw))
-    malformed = client.get(_URL)
+    malformed = client.post(_URL + "/op/readProject", json={})
     assert malformed.status_code == 422, malformed.text
     (refusal,) = malformed.json()["refusals"]
     assert refusal["code"] == "invalid_project_input"

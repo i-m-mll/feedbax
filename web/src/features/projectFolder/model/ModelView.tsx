@@ -4,10 +4,8 @@ import { MarkerType, type OnConnectStart } from '@xyflow/react';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { componentsQuery } from '@/api/components';
-import {
-  modelEditRefusal, projectModelFields, readAttachmentDefaults, readEvaluateModel, readModelProjection, reviewModelConnections,
-} from '@/api/projectFolders';
-import { answerKind } from '@/api/request';
+import { modelEditRefusal } from '@/api/projectFolders';
+import { answerKind, call } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
@@ -19,7 +17,7 @@ import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
-import { knownRun, pendingRun, type NamedRun } from '../namedRun';
+import { knownRun, pendingRun, whenKnown, type NamedRun } from '@/features/projectWindow/heldGestures';
 import { savedRunId } from '../planShares';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
@@ -73,7 +71,7 @@ import { timeText, useTimeUnit, type TimeUnit } from '@/components/timeline/time
 import { choosePick, clearSelection, selectElement, useModelSelection, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
-import { awaitedValue, commandQueue } from '../commandQueue';
+import { commandQueue } from '../commandQueue';
 import { changeRow, modelOutline, type OutlineChange, type OutlineGroup } from './modelOutline';
 import { modelMemberKey } from '../memberKeys';
 import { sweepValueRuns, type ConfirmRunRemoval } from '../runRemoval';
@@ -105,6 +103,8 @@ type Props = {
   fieldChosenSteps?: ReadonlySet<string>;
   /** Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses. */
   planCurrent: boolean;
+  /** The step whose Model the view shows; an edit waits for its compile in the saved revision. */
+  step?: string;
   fieldRows?: readonly string[];
   fieldAxes?: Record<string, string[]>;
   selectedSweepValues?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -300,7 +300,7 @@ export type ModelReadOnly =
   | { readonly kind: 'editedIn'; readonly step?: { readonly label: string; select(): void } }
   | { readonly kind: 'leavesOut'; readonly left: readonly string[]; restore(): void };
 
-export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate: evaluateRuns, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial, entry }: Props) {
+export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, step, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate: evaluateRuns, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial, entry }: Props) {
   /** The entry in scope when the request names it rather than the selected runs. */
   const entryRef = entry && !entry.runs ? entry.ref : undefined;
   const evaluate = entryRef ? undefined : evaluateRuns;
@@ -342,12 +342,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   /** The run the view was last of; while the saved revision's plan has yet to name a run, the fields drawn are of it. */
   const lastSubject = useRef(subjectRun);
   if (subjectRun) lastSubject.current = subjectRun;
-  const subjectId = subjectRun && JSON.stringify(subjectRun);
-  const [plan] = useState(() => awaitedValue<{ revision: string; chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>());
-  useEffect(() => {
-    plan.set(planCurrent && !runsPending
-      ? { revision: saved.revision, chosenSteps: fieldChosenSteps ?? new Set(), subject: subjectRun } : undefined);
-  }, [plan, planCurrent, runsPending, saved.revision, fieldChosenSteps, subjectId]);
+  /** What an edit reads of the saved revision's plan, as last rendered. */
+  const planned = useRef<{ chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>({ chosenSteps: new Set() });
+  planned.current = { chosenSteps: fieldChosenSteps ?? new Set(), subject: subjectRun };
+  /** What an edit reads of the plan once the view's step has compiled in the saved revision. */
+  const plan = () => whenKnown(step === undefined ? {} : { compiled: [step] }, () => planned.current);
   const [modelIssue, setIssue] = useState<{ document: string; address?: ModelAddress; reason: string }>();
   const issue = modelIssue?.document === model?.id ? modelIssue : undefined;
   const [libraryItem, setLibraryItem] = useState<LibraryEntry>();
@@ -402,7 +401,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const timeUnit = useTimeUnit();
   const projection = useQuery({
     queryKey: ['model-projection', saved.project_id, projectionBody],
-    ...projectRead(editor, saved.revision, (signal) => readModelProjection(saved.project_id, projectionBody!, signal)),
+    ...projectRead(editor, saved.revision, (signal) => call('readModelProjection', projectionBody!, { project: saved.project_id, signal })),
     enabled: active && !!projectionBody && (planCurrent || !('run' in projectionBody)),
     placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], projectionBody) ? previous : undefined,
   });
@@ -445,7 +444,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   ]), [projection.data, readSignals]);
   const attachments = useQuery({
     queryKey: ['model-evaluate-model', saved.project_id, readBody],
-    ...projectRead(editor, saved.revision, (signal) => readEvaluateModel(saved.project_id, readBody!, signal)),
+    ...projectRead(editor, saved.revision, (signal) => call('readEvaluateModel', readBody!, { project: saved.project_id, signal })),
     enabled: active && !!model && !!readBody && planCurrent,
     placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], readBody) ? previous : undefined,
   });
@@ -532,7 +531,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   type FieldBody = typeof fieldBodies[number];
   const fieldQueries = useQueries({ queries: fieldBodies.map((fieldBody) => ({
     queryKey: ['model-fields', saved.project_id, fieldBody],
-    ...projectRead(editor, fieldBody.revision, (signal) => projectModelFields(saved.project_id, fieldBody, signal)),
+    ...projectRead(editor, fieldBody.revision, (signal) => call('readModelFields', fieldBody, { project: saved.project_id, signal })),
     enabled: active && !runsPending && (planCurrent || !fieldBody.run),
   })) });
   const fieldsError = fieldQueries.find((query) => query.error)?.error ?? null;
@@ -557,15 +556,15 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!canEditField) return studioReason('unavailable', studioName('field'));
     const from = document.activeElement;
     return run(async () => {
-      const { chosenSteps, subject } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      const { chosenSteps, subject } = await plan();
       // An edit made on a run the saved revision has since stopped naming is not applied to another run.
       if (fieldBody.run && savedRunId(fieldBody.run) !== (subject && savedRunId(subject))) return undefined;
       const current = editor.getSnapshot().saved;
       try {
         const result = await sendWithStore(askStore, editedAt(from), () => editor.flush(),
-          (store_choice) => projectModelFields(saved.project_id, {
+          (store_choice) => call('readModelFields', {
             ...fieldBody, revision: current.revision, address, edit, chosen_steps: [...chosenSteps], store_choice,
-          }, editor.signal), (answer) => answer.store_choices);
+          }, { project: saved.project_id, signal: editor.signal }), (answer) => answer.store_choices);
         if (!result) return undefined;
         if (!result.command && !result.files?.length && !result.created?.length) return result.problems?.[0]?.reason;
         if (result.command) {
@@ -828,7 +827,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!reviewBody || !model) return;
     const { source } = drawing!;
     const request = new AbortController();
-    const answer = reviewModelConnections(saved.project_id, reviewBody, request.signal);
+    const answer = call('reviewModelConnections', reviewBody, { project: saved.project_id, signal: request.signal });
     const pending = { source, reviewed: answer, request };
     if (drawing!.by === 'drop') {
       void connectTo(pending, drawing!.target);
@@ -875,7 +874,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const arrangement = unplaced && arranged && layoutEdits.has(operation.op)
       ? { op: 'place_cards' as const, placements: placements(arranged) } : undefined;
     return run(async () => {
-        const { subject, chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+        const { subject, chosenSteps } = await plan();
         const scope = subject && { step: subject.step, chosen_steps: [...chosenSteps], ...selectedRuns(subject) };
         const reviewed = editor.getSnapshot().saved;
         setIssue(undefined);
@@ -920,7 +919,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           let changed: ModelAddress;
           let shown = model.id;
           const { scope } = readBody;
-          const { chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+          const { chosenSteps } = await plan();
           const applied = await editModel(from, name, model.id, {
             operation: difference.op === 'set_field' ? difference : { op: 'set_attachment', difference },
           }, editor.getSnapshot().saved, {
@@ -1558,9 +1557,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   async function operandDefault(address: ModelAddress, item: Attachment, name: string) {
     const operation = item.kind === 'intervention' && operationOf(item);
     if (!projectionBody || !operation || address.element.kind !== 'attachment') return undefined;
-    const { operands } = await readAttachmentDefaults(saved.project_id, {
+    const { operands } = await call('readModelAttachmentDefaults', {
       ...projectionBody, owner: at(address, address.element.parent), operation,
-    }, editor.signal);
+    }, { project: saved.project_id, signal: editor.signal });
     return operands[name] && readSource(graph, operands[name]);
   }
   function attachmentCommands(address: ModelAddress) {

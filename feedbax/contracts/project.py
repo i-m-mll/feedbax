@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from feedbax.contracts.artifact_custody import ContentTreeRef
@@ -18,7 +18,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_inputs import (
     DocumentReference as DocumentReference, InputBinding, NonemptyText, Pointer as Pointer, ProjectName,
 )
-from feedbax.contracts.project_sweep import PatchPath, Sweep, TrialSetField, merge_named
+from feedbax.contracts.project_sweep import PatchPath, SetAxis, Sweep, TrialSetField, merge_named
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
 from feedbax.contracts.train_guard import Guard
 
@@ -595,6 +595,32 @@ def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetF
     return fields
 
 
+def step_sets(steps: Mapping[str, Step], name: str) -> frozenset[str]:
+    """The Sets step ``name`` uses, through its bases: across runs, by an axis of a sweep, and in trials."""
+    lineage = step_lineage(steps, name)
+    return frozenset(
+        {field.axis.set for field in step_set_fields(steps, name).values()}
+        | {axis.set for member in lineage if (sweep := steps[member].sweep) is not None
+           for axis in sweep.axes.values() if isinstance(axis, SetAxis)}
+    )
+
+
+def document_references(value: Any, at: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], DocumentReference]]:
+    """Each reference to a document a stored value holds, with its path in the value."""
+    if isinstance(value, dict):
+        if isinstance(value.get("document"), str):
+            try:
+                yield at, DocumentReference.model_validate(value)
+                return
+            except ValidationError:
+                pass
+        for key, item in value.items():
+            yield from document_references(item, (*at, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from document_references(item, (*at, str(index)))
+
+
 def _chain_keep(steps: Mapping[str, Step], chain: Sequence[str]) -> bool | None:
     return next((keep for member in chain if (keep := steps[member].keep) is not None), None)
 
@@ -616,13 +642,15 @@ def step_kept_outputs(steps: Mapping[str, Step], name: str) -> tuple[bool | None
     return _chain_keep(steps, chain), marked
 
 
-def restated_keep(steps: Mapping[str, Step]) -> dict[str, Step]:
-    """Each step of ``steps`` that restates its ``keep`` or a ``keep_outputs`` entry, as it would be with neither
-    restated: a value equal to the one it would take from its base chain, or the kind's default, is not held."""
+def restated_keep(steps: Mapping[str, Step], names: Iterable[str] | None = None) -> dict[str, Step]:
+    """Each step of ``steps``, or of its ``names``, that restates its ``keep`` or a ``keep_outputs`` entry, as it would
+    be with neither restated: a value equal to the one it would take from its base chain, or the kind's default, is
+    not held."""
     from feedbax.contracts.outputs import EVALUATE_STATES
 
     changed = {}
-    for name, step in steps.items():
+    for name in steps if names is None else names:
+        step = steps[name]
         if step.keep is None and not step.keep_outputs:
             continue
         base = step.base

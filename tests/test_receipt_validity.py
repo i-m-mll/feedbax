@@ -59,7 +59,7 @@ def test_code_registry_and_environment_differences_are_a_notice_and_only_evidenc
     )
     files = observe_files(trace_files(trace), catalog=catalog)
     assert notice is not None
-    assert RegistryDifference(before=before, after=after) in notice.code
+    assert RegistryDifference(kind="registry", before=before, after=after) in notice.code
     assert {difference.path for difference in notice.code if difference.kind == "source"} == {driver}
     assert [change.distribution for change in notice.environment] == ["jax"]
     receipt = store.store_object(b"receipt")
@@ -67,7 +67,7 @@ def test_code_registry_and_environment_differences_are_a_notice_and_only_evidenc
     made_otherwise = decide_validity(receipt, form_differences=(), file_differences=files)
     assert (made_otherwise.state, made_otherwise.reasons) == ("current", ())
 
-    changed = FileDifference(path=SourcePath(scope="project", path="data.csv"), before="0" * 64, after="1" * 64)
+    changed = FileDifference(kind="file", path=SourcePath(scope="project", path="data.csv"), before="0" * 64, after="1" * 64)
     stale = decide_validity(receipt, form_differences=(), file_differences=(changed,))
     assert (stale.state, stale.reasons) == ("stale", (changed,))
 

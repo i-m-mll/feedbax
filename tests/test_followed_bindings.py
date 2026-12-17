@@ -450,7 +450,7 @@ def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, t
     review = folders.read_plan("budgets", revision=None)
     high = _by_arm(review.plan)["a-high"].key
     edit = input_binding_edit(folders, "budgets", "replay", StudioInputBindingRequest.model_validate({
-        "revision": review.revision, "run": {"variant": high.variant, "step": "replay", "row": high.row},
+        "step": "replay", "revision": review.revision, "run": {"variant": high.variant, "step": "replay", "row": high.row},
         "rows": [high.row], "role": "budget",
         "binding": {"step": "calibration-low", "element": "crossing", "product": "budget"},
     }))

@@ -49,13 +49,13 @@ def studio(tmp_path):
 
 
 def _snapshot(client):
-    response = client.get(URL)
+    response = client.post(URL + "/op/readProject", json={})
     assert response.status_code == 200, response.text
     return response.json()
 
 
 def _command(client, snapshot, command, status=200):
-    response = client.post(f"{URL}/members/command", json={
+    response = client.post(f"{URL}/op/commandProjectMember", json={
         "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
         "command": command,
     })
@@ -92,7 +92,7 @@ def _replay(client, before, after):
     if before["declaration"]["authored_revision"] != after["declaration"]["authored_revision"]:
         addresses.append(DECLARATION)
     replay = replay_body(client, after, before, *addresses, url=URL)
-    return client.post(f"{URL}/history/replay", json=replay | {
+    return client.post(f"{URL}/op/replayProject", json=replay | {
         "presentation": {"before": after["presentation_revision"], "after": before["presentation"]},
     })
 
@@ -100,27 +100,27 @@ def _replay(client, before, after):
 def test_service_names_a_new_step_against_its_reviewed_revision(studio):
     client, _ = studio
     root = "/api/projects/names"
-    created = client.post("/api/projects", json={"name": "names"})
-    assert created.status_code == 201, created.text
+    created = client.post("/api/op/newProject", json={"name": "names"})
+    assert created.status_code == 200, created.text
     revision = created.json()["snapshot"]["revision"]
     member = {"kind": "step", "step": "train"}
-    first = client.post(f"{root}/members/name", json={"revision": revision, "member": member})
+    first = client.post(f"{root}/op/nameProjectMember", json={"revision": revision, "member": member})
     assert first.status_code == 200, first.text
     assert first.json() == {"id": "train", "label": "Train"}
-    saved = client.post(f"{root}/files", json={
+    saved = client.post(f"{root}/op/createProjectFiles", json={
         "revision": revision,
         "files": [{"kind": "step", "id": first.json()["id"], "step": {
             "kind": "train", "label": first.json()["label"], "base": {"inline": {}},
         }}],
     })
-    assert saved.status_code == 201, saved.text
+    assert saved.status_code == 200, saved.text
     assert saved.json()["steps"]["train"]["label"] == "Train"
-    second = client.post(f"{root}/members/name", json={
+    second = client.post(f"{root}/op/nameProjectMember", json={
         "revision": saved.json()["revision"], "member": member,
     })
     assert second.status_code == 200, second.text
     assert second.json() == {"id": "train-2", "label": "Train 2"}
-    assert client.post(f"{root}/members/name", json={"revision": revision, "member": member}).status_code == 409
+    assert client.post(f"{root}/op/nameProjectMember", json={"revision": revision, "member": member}).status_code == 409
 
 
 def test_a_step_using_a_duplicate_diverges_alone(studio):
@@ -134,7 +134,7 @@ def test_a_step_using_a_duplicate_diverges_alone(studio):
         **snapshot["project"]["documents"]["task"], "label": "Task 2",
     }
 
-    response = client.post(f"{URL}/authoring/documents/choose", json={
+    response = client.post(f"{URL}/op/chooseDocument", json={
         "revision": result["snapshot"]["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
         "role": "task", "document": copy,
     })
@@ -143,7 +143,7 @@ def test_a_step_using_a_duplicate_diverges_alone(studio):
     response = client.patch(URL, json={"revision": view["revision"], "files": view["files"]})
     assert response.status_code == 200, response.text
     assert list(response.json()["steps"]) == ["train"]
-    used = client.get(URL).json()
+    used = client.post(URL + "/op/readProject", json={}).json()
     assert used["project"]["steps"]["train"]["base"]["inline"]["trial_documents"]["task"] == {"document": copy}
     assert used["project"]["steps"]["train-b"] == snapshot["project"]["steps"]["train-b"]
 
@@ -169,7 +169,7 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
     original = json.loads(files["documents/reach-model.json"])
     assert json.loads(files["documents/arm.json"]) == original | {"label": "Reach model 2"}
     run = {"variant": "default", "step": "train-b", "row": "default"}
-    response = client.post(f"{URL}/authoring/documents/choose", json={
+    response = client.post(f"{URL}/op/chooseDocument", json={
         "revision": result["snapshot"]["revision"], "run": run,
         "role": "model", "document": "arm",
     })
@@ -187,7 +187,7 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
     assert {run.key.step for run in plan.runs} == {"train", "train-b"}
     assert not plan.diagnostics, plan.diagnostics
 
-    response = client.post(f"{URL}/authoring/trials", json={"revision": revision, "run": run})
+    response = client.post(f"{URL}/op/readTrialAuthoring", json={"revision": revision, "run": run})
     assert response.status_code == 200, response.text
     authored = response.json()
     assert authored["model"] == "arm" and not authored["problems"]
@@ -195,7 +195,7 @@ def test_a_step_uses_a_duplicated_model_whose_links_and_measures_resolve(studio)
 
 def test_choosing_a_document_of_another_role_is_refused(studio):
     client, _ = studio
-    response = client.post(f"{URL}/authoring/documents/choose", json={
+    response = client.post(f"{URL}/op/chooseDocument", json={
         "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
         "role": "model", "document": "task",
     })
@@ -397,7 +397,7 @@ def test_detach_leaves_the_evaluation_that_reads_the_model_running(based):
     assert "base" not in saved["project"]["documents"]["model-2"]
     assert not detached["problems"]
     assert requests(saved["revision"]) == before
-    state = client.post(f"{URL}/model/evaluate-model", json={
+    state = client.post(f"{URL}/op/readEvaluateModel", json={
         "revision": saved["revision"], "scope": {"kind": "step"},
         "run": {"variant": "default", "step": "baseline", "row": "default"},
     })
@@ -417,7 +417,7 @@ def _train_reads(client, snapshot, trial_documents):
 
 def _choose(client, revision, role, document):
     """Choose ``document`` as ``train``'s ``role`` and save it; the revision saved."""
-    response = client.post(f"{URL}/authoring/documents/choose", json={
+    response = client.post(f"{URL}/op/chooseDocument", json={
         "revision": revision, "run": {"variant": "default", "step": "train", "row": "default"},
         "scope": {"kind": "step"}, "role": role, "document": document,
     })
@@ -475,7 +475,7 @@ def test_a_wrong_typed_objective_member_is_a_problem_at_that_member(studio):
 
 def test_trial_authoring_does_not_choose_documents(studio):
     client, _ = studio
-    response = client.post(f"{URL}/authoring/trials", json={
+    response = client.post(f"{URL}/op/readTrialAuthoring", json={
         "revision": _snapshot(client)["revision"], "run": {"variant": "default", "step": "train", "row": "default"},
         "change": {"kind": "select_document", "role": "model", "document": "reach-model"},
     })

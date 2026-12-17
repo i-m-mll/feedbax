@@ -324,9 +324,11 @@ def _evaluated(datasets: Mapping[str, Dataset], formulas: tuple[_Formula, ...]) 
 @operation(settings=ComputeParameters, label="Compute", input_roles={"inputs": _roles}, reads=_reads)
 def compute(
     dataset: Annotated[Dataset, DatasetInputPort(
+        kind="dataset",
         label="Dataset", schema_ids="any", selectors=_SHAPE, reads_across=ReadsAcross(settings=("shape",)),
     )],
     inputs: Annotated[Mapping[str, Dataset], DatasetInputPort(
+        kind="dataset",
         label="Input", schema_ids="any", family=True, selectors=_SHAPE, reads_across=ReadsAcross(settings=("shape",)),
     )],
     params: ComputeParameters,

@@ -24,14 +24,14 @@ def studio(tmp_path):
 
 
 def _snapshot(client):
-    response = client.get(URL)
+    response = client.post(URL + "/op/readProject", json={})
     assert response.status_code == 200, response.text
     return response.json()
 
 
 def _command(client, command, status=200):
     snapshot = _snapshot(client)
-    response = client.post(f"{URL}/members/command", json={
+    response = client.post(f"{URL}/op/commandProjectMember", json={
         "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
         "command": command,
     })
@@ -107,7 +107,7 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
         {"step": "missing_evaluate"},
     ]
     revision = merged["members"]["revision"]
-    response = client.post(f"{URL}/authoring/analyze", json={
+    response = client.post(f"{URL}/op/readAnalyzeAuthoring", json={
         "revision": revision,
         "key": {"variant": "default", "step": "analyze", "row": "default"},
     })

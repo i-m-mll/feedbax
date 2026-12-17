@@ -35,7 +35,7 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
     if (sent.method() === 'GET') return route.fallback();
     if (path === '/train-runs') {
       writes.push('run ' + (sent.postDataJSON() as { run_keys: { step: string }[] }).run_keys.map(({ step }) => step).join(','));
-    } else if (path === '/members/command' || path === '/history/replay') {
+    } else if (path === '/op/commandProjectMember' || path === '/op/replayProject') {
       writes.push(path);
     } else return route.fallback();
     if (writes.length === 1) {
@@ -54,11 +54,11 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
   await page.keyboard.press('Meta+R');
   // While the save is held, nothing made after it has run.
   await expect(modelTab).toHaveAttribute('aria-selected', 'false');
-  expect(writes).toEqual(['/members/command']);
+  expect(writes).toEqual(['/op/commandProjectMember']);
   release();
 
   // The duplicate saves, Undo removes the copy, Redo restores it, the Model view opens, and Run runs the copy it selects.
-  await expect.poll(() => writes).toEqual(['/members/command', '/history/replay', '/history/replay', 'run train-2']);
+  await expect.poll(() => writes).toEqual(['/op/commandProjectMember', '/op/replayProject', '/op/replayProject', 'run train-2']);
   await expect(modelTab).toHaveAttribute('aria-selected', 'true');
   expect(await steps()).toEqual(['baseline', 'train', 'train-2']);
 });
@@ -145,7 +145,7 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
   await expect(runsTable(page).getByText(studioRunStatus('not_run'), { exact: true }).first()).toBeVisible();
   // The plan of the duplicate's revision does not arrive until released.
   const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
+  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/commandProjectMember`);
   await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
   await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   expect((await saved).ok()).toBe(true);
@@ -155,7 +155,7 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
 test('entering a Model composite while an edit saves happens at once', async ({ page, request, studio }) => {
   const { projectPath, configuration } = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'sweep');
-  const opened = await request.get(`${projectPath}/open`);
+  const opened = await request.post(`${projectPath}/op/readProjectOpened`, { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   await page.goto(`/?project=${encodeURIComponent((await opened.json()).snapshot.project_id)}`);
   await mapStep(page, 'baseline').click();
@@ -163,7 +163,7 @@ test('entering a Model composite while an edit saves happens at once', async ({ 
   const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.locator('[data-id="wrapper"] header')).toBeVisible();
   // The duplicate's save is held, so the workspace stays unsettled.
-  const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/members/command`);
+  const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/op/commandProjectMember`);
   await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
   await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Duplicate Step Evaluate\b/ }).click();
   await model.locator('[data-id="wrapper"] header').dblclick();
@@ -184,7 +184,7 @@ test('Rename chosen from an Analyze canvas menu while an edit saves opens a fiel
   await expect(summarize).toBeVisible();
 
   // The step's rename saves while held; the operation's Rename, made meanwhile, waits for it and the state it leaves.
-  const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/members/command`);
+  const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/op/commandProjectMember`);
   await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
   const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('Rename Step');
@@ -196,7 +196,7 @@ test('Rename chosen from an Analyze canvas menu while an edit saves opens a fiel
   await page.getByRole('menuitem', { name: /^Rename\b/ }).click();
   const operationName = analysis.getByRole('textbox', { name: 'Rename Summarize', exact: true });
   await expect(operationName).toHaveCount(0);
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
+  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/commandProjectMember`);
   release();
   expect((await saved).ok()).toBe(true);
   await expect(page.locator('[data-map-step="analyze"]').getByText('Velocity', { exact: true })).toBeVisible();

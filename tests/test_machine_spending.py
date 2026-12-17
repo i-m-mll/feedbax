@@ -44,7 +44,7 @@ class _Owner:
         session = uuid4()
         request = SessionRequest(
             id=session, target="runpod", profile="gpu", resources={}, environment="0" * 64,
-            lifecycle=KeepOpen(), maximum_microusd=ceiling_microusd,
+            lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=ceiling_microusd,
         )
         quote = StudioMachineQuote(
             id=session, machine="GPU", resources={}, hourly_microusd=DOLLAR, ceiling_microusd=ceiling_microusd,
@@ -175,7 +175,7 @@ def _studio(tmp_path, venue: _MeteredVenue, clock: list[int]):
     )
     driver = SessionDriver(tmp_path / "controller", venue, verify_authorization=approval.verify, clock_ms=lambda: clock[0])
     profile = SessionTargetProfile(
-        kind="session", id="gpu", label="GPU", driver=venue.target, resources={"compute": 1}, lifecycle=KeepOpen(),
+        kind="session", id="gpu", label="GPU", driver=venue.target, resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"),
         maximum_microusd=3 * DOLLAR,
     )
     owner = StudioRemoteRuns(
@@ -191,7 +191,7 @@ def _studio(tmp_path, venue: _MeteredVenue, clock: list[int]):
         session = uuid4()
         request = SessionRequest(
             id=session, target=venue.target, profile=profile.id, resources=profile.resources, environment=ENVIRONMENT,
-            lifecycle=KeepOpen(), maximum_microusd=profile.maximum_microusd,
+            lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=profile.maximum_microusd,
         )
         authorization = approval(StudioMachineQuote(
             id=session, machine=profile.label, resources={}, hourly_microusd=venue.rate,

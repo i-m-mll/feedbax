@@ -18,7 +18,7 @@ test('a Select is authored by values, range and typed run-time values along the 
   ));
   const path = '/api/projects/' + project;
   const read = page.waitForResponse((response) => response.ok()
-    && new URL(response.url()).pathname === path + '/authoring/analyze');
+    && new URL(response.url()).pathname === path + '/op/readAnalyzeAuthoring');
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'analyze').click();
   await tab(page, 'analysis').click();
@@ -48,7 +48,7 @@ test('a Select is authored by values, range and typed run-time values along the 
     await edit();
     const response = await saved;
     expect(response.ok(), await response.text()).toBe(true);
-    const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
+    const { snapshot } = await (await request.post(path + '/op/readProjectOpened', { data: {} })).json() as StudioProjectDocument;
     return (payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select as OperationElement).params;
   }
   /** Chooses a class by its place in the schema: Position, Range, Values. */

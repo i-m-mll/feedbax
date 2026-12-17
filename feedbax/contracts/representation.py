@@ -87,7 +87,7 @@ class RepresentationContractModel(BaseModel):
 class RepresentationParamPathBinding(RepresentationContractModel):
     """Bind a representation value to a component parameter path."""
 
-    kind: Literal["param_path"] = "param_path"
+    kind: Literal["param_path"]
     path: str
     expected_type: Optional[str] = None
     dim: Optional[int] = None
@@ -96,7 +96,7 @@ class RepresentationParamPathBinding(RepresentationContractModel):
 class RepresentationStateAnchorSelectorBinding(RepresentationContractModel):
     """Bind a representation value to a state or named object selector."""
 
-    kind: Literal["selector"] = "selector"
+    kind: Literal["selector"]
     selector: StudioSelectorRef
     anchor_subpath: Optional[RepresentationAnchorSubpath] = None
     dim: Optional[int] = None
@@ -115,7 +115,7 @@ class RepresentationStateAnchorSelectorBinding(RepresentationContractModel):
 class RepresentationTrialSpecPathBinding(RepresentationContractModel):
     """Bind a representation value to a trial-spec path."""
 
-    kind: Literal["trial_spec_path"] = "trial_spec_path"
+    kind: Literal["trial_spec_path"]
     path: str
     expected_type: Optional[str] = None
     dim: Optional[int] = None
@@ -124,7 +124,7 @@ class RepresentationTrialSpecPathBinding(RepresentationContractModel):
 class RepresentationLiteralBinding(RepresentationContractModel):
     """Bind a representation value to a JSON literal."""
 
-    kind: Literal["literal"] = "literal"
+    kind: Literal["literal"]
     value: ParamValue
     dim: Optional[int] = None
 

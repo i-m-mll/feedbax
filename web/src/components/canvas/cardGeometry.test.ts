@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { kinkUnder, route, separate, spread, type Box, type Point } from './cardGeometry';
+import { kinkUnder, route, separate, spread, type Box, type Point, type RoutedWire } from './cardGeometry';
 
 const options = { clearance: 10, bend: 40 };
 const right = (box: Box): Point => ({ x: box.x + box.width, y: box.y + box.height / 2 });
@@ -114,6 +114,20 @@ describe('spread', () => {
     const shown = spread(new Map([['a', { net: 'a', points: a }], ['b', { net: 'b', points: b }]]), [], 6);
     expect(crossings(a, b)).toBeGreaterThan(0);
     expect(crossings(shown.get('a')!, shown.get('b')!)).toBe(0);
+  });
+
+  it('nests two wires from a card back to itself that share every corner, whichever is listed first', () => {
+    // Both leave on the right, pass under the card and enter on the left, on the same lines; the lower pair of ports is innermost.
+    const card = { x: 0, y: 0, width: 180, height: 118 };
+    const loop = (from: number, to: number) => [
+      { x: 180, y: from }, { x: 196, y: from }, { x: 196, y: 134 }, { x: -16, y: 134 }, { x: -16, y: to }, { x: 0, y: to },
+    ];
+    const wires: [string, RoutedWire][] = [['outer', { net: 'a', points: loop(84, 40) }], ['inner', { net: 'b', points: loop(106, 62) }]];
+    for (const listed of [wires, [...wires].reverse()]) {
+      const shown = spread(new Map(listed), [card], 6);
+      expect(crossings(shown.get('outer')!, shown.get('inner')!)).toBe(0);
+      expect(shown.get('inner')![2].y).toBeLessThan(shown.get('outer')![2].y);
+    }
   });
 
   it('straightens a step between two runs of a wire when no card stands within the gap, and keeps it when one does', () => {

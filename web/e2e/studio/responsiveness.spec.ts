@@ -109,10 +109,10 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   expect(typing.updates.length).toBeGreaterThan(0);
 
   const prepared = page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === `${projectPath}/model/fields` &&
+    new URL(response.url()).pathname === `${projectPath}/op/readModelFields` &&
     Boolean(response.request().postDataJSON().edit), { timeout: 8_000 });
   const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === `${projectPath}/model/edit`, { timeout: 8_000 });
+    new URL(response.url()).pathname === `${projectPath}/op/editModel`, { timeout: 8_000 });
   const savedEdit = saved.then(async (response) => {
     const acknowledgedAt = performance.now();
     expect(response.ok(), await response.text()).toBe(true);
@@ -130,7 +130,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const projected = page.waitForResponse(async (response) => {
     const request = response.request();
     if (!response.ok() || request.method() !== 'POST' ||
-      new URL(response.url()).pathname !== `${projectPath}/model/fields`) return false;
+      new URL(response.url()).pathname !== `${projectPath}/op/readModelFields`) return false;
     const body = request.postDataJSON();
     return !body.edit && body.revision === (await savedEdit).members.revision;
   }, { timeout: 12_000 });
@@ -313,7 +313,7 @@ async function measureDrag(page: Page, model: Locator, context: CDPSession, proj
     const hit = await header.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), start);
     expect(hit).toBe(true);
     const saved = page.waitForResponse((response) =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === projectPath + '/model/edit');
+      response.request().method() === 'POST' && new URL(response.url()).pathname === projectPath + '/op/editModel');
     void saved.catch(() => {});
     await startSamples(card, 'drag', 'drag-100-' + repetition);
     await page.mouse.down();

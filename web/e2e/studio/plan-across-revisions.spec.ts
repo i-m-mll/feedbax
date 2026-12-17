@@ -81,11 +81,11 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
    * Makes `edit` with the next plan read held, and `gesture` while it is held; releases it and returns the controls
    * added or removed from the edit until the gesture's revision is drawn.
    */
-  async function heldEdit(revision: string, edit: () => Promise<void>, gesture: () => Promise<void>, readPath: string) {
+  async function heldEdit(revision: string, edit: () => Promise<void>, gesture: () => Promise<void>, readPath: string, step?: string) {
     const held = await holdNext(revision);
     const projection = projectPath + readPath;
     const heldRead = await hold(page, projection,
-      (body) => (body as { revision: string }).revision !== revision);
+      (body) => (body as { revision: string }).revision !== revision && (step === undefined || (body as { step: string }).step === step));
     const before = patches.length;
     await watchControls(page);
     const edited = saved();
@@ -147,7 +147,7 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
   await expect(inspector.getByRole('button', { name: 'Seed kind: Value', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: studioName('play'), exact: true })).toBeVisible();
   await every.fill('3');
-  const evaluate = await heldEdit(snapshot.revision, () => every.press('Enter'), () => page.keyboard.press('Meta+Z'), '/authoring/train/evaluate');
+  const evaluate = await heldEdit(snapshot.revision, () => every.press('Enter'), () => page.keyboard.press('Meta+Z'), '/op/readTrainAuthoring', 'evaluate');
   expect(evaluate.changes).toEqual([]);
   await expect(every).toHaveValue('2');
 
@@ -161,9 +161,9 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
   await expect(inspector.getByRole('button', { name: 'Step kind: Value', exact: true })).toBeVisible();
   await expect(page.locator('footer.studio-window-bottom').getByRole('group', { name: studioName('clock'), exact: true })
     .getByRole('button', { name: /^Trial / })).toBeVisible();
-  const train = await heldEdit(evaluate.revision, () => page.keyboard.press('Meta+Shift+Z'), () => page.keyboard.press('Meta+Z'), '/model/projection');
+  const train = await heldEdit(evaluate.revision, () => page.keyboard.press('Meta+Shift+Z'), () => page.keyboard.press('Meta+Z'), '/op/readModelProjection');
   expect(train.changes).toEqual([]);
-  const { project } = await (await request.get(projectPath)).json();
+  const { project } = await (await request.post(projectPath + '/op/readProject', { data: {} })).json();
   expect(project.steps.evaluate.inputs.subject.checkpoint).toEqual([{ every: 2 }]);
 });
 
@@ -194,7 +194,7 @@ test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces 
   await activate(page, control.getByRole('button', { name: 'Mass kind: Value', exact: true }));
   await activateMenuItem(page, page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }));
   await expect(value).toBeEditable();
-  const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
+  const { revision } = await (await page.request.post(projectPath + '/op/readProject', { data: {} })).json() as StudioProjectSnapshot;
 
   const heldPlan = await holdPlan(page, projectPath, ({ searchParams }) => searchParams.get('revision') !== revision);
   const saved = page.waitForResponse((response) =>
@@ -210,7 +210,7 @@ test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces 
 
   const plan = page.waitForResponse((reply) => new URL(reply.url()).pathname === `${projectPath}/train-runs` &&
     new URL(reply.url()).searchParams.get('revision') === next);
-  const resumed = page.waitForResponse((reply) => new URL(reply.url()).pathname === projectPath + '/model/evaluate-model' &&
+  const resumed = page.waitForResponse((reply) => new URL(reply.url()).pathname === projectPath + '/op/readEvaluateModel' &&
     (reply.request().postDataJSON() as { revision: string }).revision === next);
   heldPlan.release();
   await plan;

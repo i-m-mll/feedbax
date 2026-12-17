@@ -173,6 +173,7 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
             if published.receipt.attempt != calibration:
                 return inspect(observer, view, published, **kwargs)
             return ReceiptValidity(receipt=published.ref, state="stale", reasons=(FileDifference(
+                kind="file",
                 path=SourcePath(scope="project", path="calibration.csv"), before="a" * 64, after="b" * 64,
             ),))
 
@@ -212,6 +213,7 @@ def test_a_run_without_start_long_starts_no_train_whose_result_is_not_current(bu
             if published.receipt.attempt != calibration:
                 return inspect(observer, view, published, **kwargs)
             return ReceiptValidity(receipt=published.ref, state="stale", reasons=(FileDifference(
+                kind="file",
                 path=SourcePath(scope="project", path="calibration.csv"), before="a" * 64, after="b" * 64,
             ),))
 

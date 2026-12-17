@@ -12,9 +12,9 @@ const defaultRun: StudioSavedTrainKey = { variant: 'default', step: 'train', row
  */
 export async function trialView(request: APIRequestContext, projectId: string, run = defaultRun): Promise<StudioTrialAuthoring> {
   const path = `/api/projects/${encodeURIComponent(projectId)}`;
-  let { revision } = await (await request.get(path)).json() as StudioProjectSnapshot;
+  let { revision } = await (await request.post(path + '/op/readProject', { data: {} })).json() as StudioProjectSnapshot;
   for (;;) {
-    const response = await request.post(`${path}/authoring/trials`, { data: { revision, run } });
+    const response = await request.post(`${path}/op/readTrialAuthoring`, { data: { revision, run } });
     if (response.status() === 409) {
       const { refusals } = await response.json() as { refusals: { current?: string }[] };
       const current = refusals.find((refusal) => refusal.current !== undefined)?.current;

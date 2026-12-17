@@ -52,7 +52,7 @@ export async function appendManagedFiles(
   let revision = initial.revision;
   const projectPath = `/api/projects/${initial.project_id}`;
   for (const file of files) {
-    const saved = await request.post(`${origin}${projectPath}/files`, { data: { revision, files: [file] } });
+    const saved = await request.post(`${origin}${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
     expect(saved.status(), await saved.text()).toBe(201);
     ({ revision } = await saved.json() as StudioProjectMembers);
   }

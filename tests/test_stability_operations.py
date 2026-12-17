@@ -205,7 +205,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline
         return response.json()
 
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
-        revision = expect(client.get(url))["revision"]
+        revision = expect(client.post(url + "/op/readProject", json={}))["revision"]
         imported = expect(client.post(f"{url}/loaded-models/import", params={
             "revision": revision, "name": "ensemble", "model": "pair",
         }, content=archive, headers={"Content-Type": "application/octet-stream"}), 201)

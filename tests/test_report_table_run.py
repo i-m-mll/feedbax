@@ -172,7 +172,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).raise_for_status().json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).raise_for_status().json()["revision"]
 
         def run(steps):
             response = client.post(f"{url}/train-runs", json={
@@ -219,8 +219,8 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
             served = client.get(report_url).raise_for_status()
             assert "script-src 'none'" in served.headers["content-security-policy"]
             assert [window.get(read_url).raise_for_status().headers.get_list("x-frame-options") for read_url in (
-                report_url, report_url.replace("report.html", "report.md"), table["result"]["products"]["table"], url,
-            )] == [["SAMEORIGIN"], ["DENY"], ["DENY"], ["DENY"]], "Studio draws the Report alone in a frame"
+                report_url, report_url.replace("report.html", "report.md"), table["result"]["products"]["table"],
+            )] == [["SAMEORIGIN"], ["DENY"], ["DENY"]], "Studio draws the Report alone in a frame"
             html = served.text
             markdown = client.get(report_url.replace("report.html", "report.md")).raise_for_status().text
             table_html = _html_table(html)
@@ -232,7 +232,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
         run(("rollout", "analyze", "report"))
         table, report = views()
         read(table, report["light"], ("Quiet", "Shifted"))
-        authoring = client.post(f"{url}/authoring/analyze", json={
+        authoring = client.post(f"{url}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
         }).raise_for_status().json()
         assert [column["header"] for column in authoring["table_values"]["values"]["columns"]] == [
@@ -310,7 +310,7 @@ def test_a_repeated_report_writes_one_figure_and_one_table_per_run(inline_host, 
     url = f"/api/projects/{project}"
     save_project(tmp_path / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).raise_for_status().json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).raise_for_status().json()["revision"]
         response = client.post(f"{url}/train-runs", json={
             "revision": revision, "token": token("repeated-report"),
             "run_keys": [{"variant": "default", "step": step, "row": row} for step, row in (

@@ -4,7 +4,7 @@ import type { ModelEditResponse, StudioTrialAuthoringRequest } from '../../src/g
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelPortTypesSecondsOutput, modelPortTypesUnwiredInputs } from './fixtures/seeds/modelPortTypes';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { windowInspector } from './fixtures/page';
+import { windowInspector, modelOperation } from './fixtures/page';
 
 const opacity = (handle: Locator) => handle.evaluate((element) => Number(getComputedStyle(element).opacity));
 
@@ -16,7 +16,7 @@ test('a drag dims the input that states another type yet still stores a wire to 
   const source = model.locator('[data-id="@inputs"] [data-handleid="output:target_pos"]');
   const command = model.locator('[data-id="@outputs"] [data-handleid="input:command"]');
   const post = (operation: 'connections' | 'edit') => page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${operation}`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/${modelOperation[operation]}`);
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
@@ -60,7 +60,7 @@ test("a port's + asks for a term on that port, and a refusal lands on the port",
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const port = model.locator('[data-id="@outputs"] [data-handleid="input:command"]').locator('..');
   const relates: StudioTrialAuthoringRequest[] = [];
-  await page.route('**/authoring/trials', async (route) => {
+  await page.route('**/op/readTrialAuthoring', async (route) => {
     const body = route.request().postDataJSON() as StudioTrialAuthoringRequest;
     if (body.change?.kind !== 'relate') return route.fallback();
     relates.push(body);
@@ -87,7 +87,7 @@ test("a struct port's + offers its fields, relates the one chosen, and marks the
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const port = model.locator('[data-id="plant"] [data-handleid="output:effector"]').locator('..');
   const related = page.waitForResponse((response) => response.request().method() === 'POST'
-    && response.url().endsWith('/authoring/trials')
+    && response.url().endsWith('/op/readTrialAuthoring')
     && (response.request().postDataJSON() as StudioTrialAuthoringRequest).change?.kind === 'relate');
 
   await page.goto(`/?project=${snapshot.project_id}`);
@@ -122,7 +122,7 @@ test('wiring a task signal keeps the Inputs order', async ({ page, request }) =>
   const before = await names();
   const last = inputs.locator('[data-handleid^="output:@task:"]').last();
   const edited = page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/edit`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   const from = (await last.boundingBox())!;
   const to = (await model.locator('[data-id="cell"] [data-handleid="input:input"]').boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

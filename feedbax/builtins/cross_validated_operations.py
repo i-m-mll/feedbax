@@ -30,10 +30,12 @@ _VARIANCE_INPUT = _INPUT.model_copy(update={
     "selectors": {"over": "dimension"}, "reads_across": ReadsAcross(settings=("over",)),
 })
 _PRODUCT_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Vectors", schema_ids="any", selectors={"unit": "dimension", "over": "dimension", "between": "dimensions"},
     reads_across=ReadsAcross(settings=("unit", "over", "between"), accepts_counts=True),
 )
 _SCALE_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Scale", schema_ids="any", family=True,
     selectors={"unit": "dimension", "over": "dimension", "pair": "dimension"},
     reads_across=ReadsAcross(settings=("unit", "over", "pair")),

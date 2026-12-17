@@ -48,7 +48,7 @@ def increment(state, ctx):
 
 
 @operation(settings=Settings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
-def read_weight(model: Annotated[Graph, ModelPort(label="Model")], params: Settings) -> Annotated[
+def read_weight(model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: Settings) -> Annotated[
     Dataset, DatasetOutput("weight", DatasetPort(schema_ids=("checkpoint_probe.weight.v1",)), label="Weight"),
 ]:
     return Dataset.from_arrays(
@@ -57,7 +57,7 @@ def read_weight(model: Annotated[Graph, ModelPort(label="Model")], params: Setti
 
 
 @operation(settings=Settings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
-def read_row(model: Annotated[Graph, ModelPort(label="Model")], params: Settings) -> Annotated[
+def read_row(model: Annotated[Graph, ModelPort(kind="model", label="Model")], params: Settings) -> Annotated[
     Dataset, DatasetOutput("row", DatasetPort(
         schema_ids=("checkpoint_probe.row.v1",),
         variables={"weight": FieldDescriptor(dims=("unit",), dtype="float", label="Weight")},

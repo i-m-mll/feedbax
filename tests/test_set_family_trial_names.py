@@ -40,7 +40,7 @@ def test_evaluate_trial_names_project_authored_labels_without_changing_requests(
         save_project(root, Project.model_validate(content))
 
     def read(client):
-        revision = client.get("/api/projects/campaign").json()["revision"]
+        revision = client.post("/api/projects/campaign/op/readProject", json={}).json()["revision"]
         window = whole_train_runs(client, "campaign", revision)["window_map"]
         [run] = [row for row in window["rows"] if row["key"]["step"] == "kick-check"]
         [saved] = [row for row in window["evaluations"] if row["key"]["step"] == "kick-check"]

@@ -49,9 +49,9 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
     provider = LocalVenueProvider(tmp_path / "venue")
     ready = SessionTargetProfile(
         kind="session", id="demo", label="Demo venue", driver=provider.target, resources={"compute": 1},
-        lifecycle=KeepOpen(), maximum_microusd=1000,
+        lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=1000,
     )
-    idle = ready.model_copy(update={"id": "idle", "lifecycle": CloseWhenIdle(seconds=30)})
+    idle = ready.model_copy(update={"id": "idle", "lifecycle": CloseWhenIdle(kind="close-when-idle", seconds=30)})
     missing = ready.model_copy(update={"id": "missing", "driver": "unregistered"})
     registry = TargetRegistry((ready, idle, missing), (provider,))
     catalog = registry.catalog(kinds=("train",), session_submission=True)

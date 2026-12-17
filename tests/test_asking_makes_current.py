@@ -138,7 +138,7 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
         stale_attempts: set[str] = set()
         inspect = ProjectValidity.inspect
-        changed = FileDifference(path=SourcePath(scope="project", path="responses.csv"), before="a" * 64, after="b" * 64)
+        changed = FileDifference(kind="file", path=SourcePath(scope="project", path="responses.csv"), before="a" * 64, after="b" * 64)
 
         def stale(receipt):
             return receipt.request.id == high.request_id or receipt.attempt in stale_attempts
@@ -268,7 +268,7 @@ def test_a_run_is_judged_long_by_the_setting_its_home_stores_at_each_submission(
     upstream = {node.request_id for key, node in review.plan.elements.items() if key.run.step == "calibration"}
     trains = [run.key for run in review.plan.runs]
     inspect = ProjectValidity.inspect
-    changed = FileDifference(path=SourcePath(scope="project", path="classes.csv"), before="a" * 64, after="b" * 64)
+    changed = FileDifference(kind="file", path=SourcePath(scope="project", path="classes.csv"), before="a" * 64, after="b" * 64)
 
     def out_of_date(observer, view, published, **kwargs):
         if published.receipt.request.id not in upstream:

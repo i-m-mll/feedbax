@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, render } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { holdWhile, useCommandSource, useHeldGestures, useWindowCommands } from './heldGestures';
+import {
+  editedRun, heldRunOf, holdEdit, holdSelection, holdWhile, namedRunOf, pendingRun, useCommandSource, useHeldGestures,
+  useWindowCommands, type ReadState,
+} from './heldGestures';
 import { bindStudioCommand, type StudioCommand } from './studioCommands';
 
 interface State {
@@ -53,41 +56,96 @@ it('skips a held gesture that no longer applies and still runs the next', () => 
 
 // Catches: a Run made before the statuses it reads are checked that is dropped, run twice, or passed by a later gesture,
 // and a Run kept although the check it waits for failed.
-it('keeps a gesture that waits, and those after it, once settled, and drops one whose command takes none', () => {
+it('keeps a gesture whose reads are pending, and those after it, once settled, and drops one whose read failed', () => {
   const log: string[] = [];
   let commands: Record<string, StudioCommand> = {};
-  function Workspace({ settled, hold }: { settled: boolean; hold?: 'wait' | 'never' }) {
-    useHeldGestures(settled, false);
+  function Workspace({ settled, check }: { settled: boolean; check: ReadState }) {
+    useHeldGestures(settled, false, () => check);
     commands = {
-      run: bindStudioCommand('run', () => log.push('run'), { enabled: hold !== 'never', hold }),
+      run: bindStudioCommand('run', () => log.push('run'), { enabled: check !== 'failed', reads: { checked: ['train'] } }),
       undo: bindStudioCommand('undo', () => log.push('undo')),
     };
     return null;
   }
-  const view = render(<Workspace settled={false} hold="wait" />);
-  const update = (settled: boolean, hold?: 'wait' | 'never') => act(() => view.rerender(<Workspace settled={settled} hold={hold} />));
+  const view = render(<Workspace settled={false} check="pending" />);
+  const update = (settled: boolean, check: ReadState) => act(() => view.rerender(<Workspace settled={settled} check={check} />));
   const invoke = (id: string) => act(() => commands[id].run());
   invoke('run');
-  update(true, 'wait');
+  update(true, 'pending');
   expect(log).toEqual([]);
-  update(true);
-  update(true);
+  update(true, 'known');
+  update(true, 'known');
   expect(log).toEqual(['run']);
   log.length = 0;
 
-  update(false, 'wait');
+  update(false, 'pending');
   invoke('run');
   invoke('undo');
-  update(true, 'wait');
+  update(true, 'pending');
   expect(log).toEqual([]);
-  update(true);
+  update(true, 'known');
   expect(log).toEqual(['run', 'undo']);
 
-  update(true, 'wait');
+  update(true, 'pending');
   invoke('run');
-  update(true, 'never');
-  update(true);
+  update(true, 'failed');
+  update(true, 'known');
   expect(log).toEqual(['run', 'undo']);
+});
+
+/** A workspace whose steps are compiled or pending as `pending` says, with an edit and a selection change to make. */
+function stepsWorkspace(log: string[]) {
+  function Workspace({ pending }: { pending: readonly string[] }) {
+    useHeldGestures(true, false, (part, step) => part === 'compiled' && pending.includes(step) ? 'pending' : 'known');
+    return null;
+  }
+  const view = render(<Workspace pending={[]} />);
+  return {
+    pending: (steps: readonly string[]) => act(() => view.rerender(<Workspace pending={steps} />)),
+    edit: (step: string) => act(() => holdEdit(() => log.push(`edit ${step}`), { compiled: [step] })),
+    select: (step: string) => act(() => holdSelection(() => log.push(`select ${step}`))),
+  };
+}
+
+// Catches: an edit on a compiled step held for the compile of another, and one on a pending step made before it has runs.
+it('makes an edit on a compiled step at once while another step is pending, and one on the pending step once it compiles', () => {
+  const log: string[] = [];
+  const { pending, edit } = stepsWorkspace(log);
+  pending(['evaluate']);
+  edit('train');
+  expect(log).toEqual(['edit train']);
+  edit('evaluate');
+  expect(log).toEqual(['edit train']);
+  pending([]);
+  expect(log).toEqual(['edit train', 'edit evaluate']);
+});
+
+// Catches: a selection change that passes a held edit, which then acts on the other selection, and one that waits for a
+// window command, which acts on the selection it finds.
+it('holds a selection change behind a held edit, and not behind a held window command', () => {
+  const log: string[] = [];
+  const { pending, edit, select } = stepsWorkspace(log);
+  pending(['evaluate']);
+  edit('evaluate');
+  select('train');
+  expect(log).toEqual([]);
+  pending([]);
+  expect(log).toEqual(['edit evaluate', 'select train']);
+
+  log.length = 0;
+  let run: StudioCommand | undefined;
+  function Window({ check }: { check: ReadState }) {
+    useHeldGestures(true, false, () => check);
+    run = bindStudioCommand('run', () => log.push('run'), { reads: { checked: ['train'] } });
+    useWindowCommands([run]);
+    return null;
+  }
+  const view = render(<Window check="pending" />);
+  act(() => run!.run());
+  act(() => holdSelection(() => log.push('select evaluate')));
+  expect(log).toEqual(['select evaluate']);
+  act(() => view.rerender(<Window check="known" />));
+  expect(log).toEqual(['select evaluate', 'run']);
 });
 
 it('discards what is held when a save fails', () => {
@@ -206,4 +264,60 @@ it('outside a workspace, holds a gesture made while a request is in flight and r
   await act(() => vi.runAllTimersAsync());
   expect(log).toEqual(['stop']);
   vi.useRealTimers();
+});
+
+describe('namedRunOf', () => {
+  const row = { key: { variant: 'default', step: 'train', row: 'default' } };
+  it('is pending, not absent, while the shown plan is of another revision', () => {
+    expect(namedRunOf(row, false, false)).toBe(pendingRun);
+    expect(namedRunOf(undefined, false, false)).toBe(pendingRun);
+  });
+  it('is pending, not absent, while the step is pending in the saved revision\'s plan', () => {
+    expect(namedRunOf(undefined, true, true)).toBe(pendingRun);
+  });
+  it('is the row\'s run, or none, once the step has compiled in the saved revision\'s plan', () => {
+    expect(namedRunOf(row, true, false)).toEqual(row.key);
+    expect(namedRunOf(undefined, true, false)).toBeUndefined();
+  });
+});
+
+describe('an edit on a pending run', () => {
+  const drawn = { variant: 'default', step: 'train', row: 'default' };
+  /** A workspace whose step is pending until `arrive` gives the runs the saved revision names. */
+  function pendingPlan() {
+    let named: readonly (typeof drawn)[] | undefined;
+    function Workspace({ compiled }: { compiled: boolean }) {
+      useHeldGestures(true, false, () => compiled ? 'known' : 'pending');
+      return null;
+    }
+    const view = render(<Workspace compiled={false} />);
+    return {
+      heldRun: heldRunOf(() => named ?? []),
+      arrive(runs: readonly (typeof drawn)[]) {
+        named = runs;
+        act(() => view.rerender(<Workspace compiled />));
+      },
+    };
+  }
+
+  it('leaves the control enabled on the drawn run', () => {
+    expect(editedRun(pendingRun, drawn)).toEqual(drawn);
+    expect(editedRun(pendingRun, undefined)).toBeUndefined();
+  });
+  it('is applied once, after the step arrives, to the run the saved revision names', async () => {
+    const plan = pendingPlan();
+    const applied: unknown[] = [];
+    const edit = plan.heldRun(drawn).then((run) => { applied.push(run); });
+    await Promise.resolve();
+    expect(applied).toEqual([]);
+    plan.arrive([{ ...drawn, row: 'other' }, drawn]);
+    await edit;
+    expect(applied).toEqual([drawn]);
+  });
+  it('is applied to no run when the saved revision has none of its key', async () => {
+    const plan = pendingPlan();
+    const edit = plan.heldRun(drawn);
+    plan.arrive([{ ...drawn, row: 'other' }]);
+    expect(await edit).toBeUndefined();
+  });
 });

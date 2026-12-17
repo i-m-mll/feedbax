@@ -13,7 +13,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   const runsPath = projectPath + '/train-runs';
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'managed-fields');
   const save = async () => {
-    const response = await request.get(projectPath + '/open');
+    const response = await request.post(projectPath + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return ((await response.json()) as StudioProjectDocument).snapshot;
   };
@@ -48,7 +48,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   const fieldResponse = (hasEdit: boolean) => page.waitForResponse((response) => {
-    if (response.request().method() !== 'POST' || !new URL(response.url()).pathname.endsWith('/model/fields')) return false;
+    if (response.request().method() !== 'POST' || !new URL(response.url()).pathname.endsWith('/op/readModelFields')) return false;
     const body = response.request().postDataJSON();
     return body?.owner?.element?.id === 'training-scale' && body?.run?.step === 'train' && Boolean(body.edit) === hasEdit;
   });

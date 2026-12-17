@@ -48,14 +48,14 @@ function endField(view: TrialView, task: StoredTaskDocument, key: string, commit
   const length = at('length', label, 'end');
   const condition = at('condition', studioName('endCondition'), 'endCondition');
   const kinds = [
-    ...length.kinds.filter(({ kind }) => 'length' in end || kind !== 'sweep'),
+    ...length.kinds.filter(({ kind }) => end.kind === 'length' || kind !== 'sweep'),
     { kind: 'until' as const, enabled: !!length.commit, names: [
       ...condition.names, ...length.names.filter(({ id }) => !condition.names.some((name) => name.id === id)),
     ] },
     { kind: 'rest' as const, enabled: !!length.commit },
   ];
-  if ('length' in end) return { ...length, kinds };
-  if ('condition' in end) {
+  if (end.kind === 'length') return { ...length, kinds };
+  if (end.kind === 'until') {
     const limit = at('limit', studioName('atMost'), 'atMost');
     return {
       ...length, kind: 'until', text: untilText(condition.text ?? '', limit.text ?? ''), structure: undefined, kinds,

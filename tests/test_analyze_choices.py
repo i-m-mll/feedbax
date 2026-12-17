@@ -139,7 +139,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.post("/api/projects/choices/authoring/analyze", json={
+        response = client.post("/api/projects/choices/op/readAnalyzeAuthoring", json={
             "revision": folders.read("choices").revision,
             "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
@@ -216,7 +216,7 @@ class _Settings(StrictModel):
 
 def test_an_operation_with_an_unlabelled_output_field_is_refused():
     def unnamed(
-        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+        data: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Data", schema_ids=("tests.data",))], params: _Settings,
     ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(
         schema_ids=("tests.result",), variables={"value": FieldDescriptor(dims=(), dtype="float")},
     ), label="Result")]:
@@ -239,7 +239,7 @@ def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolv
     })
 
     def declare(
-        data: Annotated[Dataset, DatasetInputPort(label="Data", schema_ids=("tests.data",))], params: _Settings,
+        data: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Data", schema_ids=("tests.data",))], params: _Settings,
     ) -> Annotated[Dataset, DatasetOutput(
         "result", port, label="Result", resolve=lambda _inputs, _params: port, resolved_dtypes=resolved_dtypes,
     )]:
@@ -267,7 +267,7 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(inl
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.post("/api/projects/choices/authoring/analyze", json={
+        response = client.post("/api/projects/choices/op/readAnalyzeAuthoring", json={
             "revision": folders.read("choices").revision,
             "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
@@ -316,7 +316,7 @@ def test_a_chosen_model_output_meets_a_port_that_declares_its_element_axis():
     from feedbax.web.services.analyze_choices import _port_choices
 
     command, matrix = "/v1/model/output/command", "/v1/model/output/gain"
-    expected = DatasetInputPort(label="Trials", schema_ids=("tests.data",), selected_variables={
+    expected = DatasetInputPort(kind="dataset", label="Trials", schema_ids=("tests.data",), selected_variables={
         "command": FieldDescriptor(dims=("trial", "transition", chosen_axis(0))),
     })
 

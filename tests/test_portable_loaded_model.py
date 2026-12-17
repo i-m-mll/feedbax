@@ -81,12 +81,12 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         wires = model["interior"]["wires"]
         wires["sensed-target"] = wires.pop("target")
         save_project(folders.root / project, revised)
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         after = folders.read_plan(project, revision=revision).plan
         assert [row.request_id for row in after.runs if row.key.step == run["step"]] == [request_id]
         assert pin.read_bytes() == pinned
 
-        view = expect(client.post(f"{path}/model/projection", json={
+        view = expect(client.post(f"{path}/op/readModelProjection", json={
             "revision": revision, "run": run, "document": model_key,
         }))["resolved_model"]
         assert {key: item["label"] for key, item in view["interior"]["components"].items()} == {
@@ -96,7 +96,7 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         assert view["ports"]["inputs"][wire["source"]["port"]]["label"] == "Desired position"
         assert view["interior"]["components"][wire["target"]["component"]]["label"] == "Feedback controller"
 
-        task_view = expect(client.post(f"{path}/authoring/trials", json={"revision": revision, "run": run}))
+        task_view = expect(client.post(f"{path}/op/readTrialAuthoring", json={"revision": revision, "run": run}))
         assert {port["id"]: port["name"] for port in task_view["inputs"]} == {"target_pos": "Desired position"}
         assert any(
             output["address"]["element"].get("end") == {"owner": "outputs", "port": "command"}
@@ -105,8 +105,8 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
 
         del wires["sensed-target"]
         save_project(folders.root / project, revised)
-        revision = expect(client.get(path))["revision"]
-        view = expect(client.post(f"{path}/model/evaluate-model", json={
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
+        view = expect(client.post(f"{path}/op/readEvaluateModel", json={
             "revision": revision, "run": run, "scope": {"kind": "step"},
         }))
         assert view["resolved_model"] is None
@@ -188,7 +188,7 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         root = tmp_path / "original"
         assert len(list((root / "models").glob("*.model.json"))) == 1
         assert load(client, "original", archive, revision=revision).status_code == 409
-        current = expect(client.get("/api/projects/original"))["revision"]
+        current = expect(client.post("/api/projects/original/op/readProject", json={}))["revision"]
         projection = next((root / "models").glob("*.model.json"))
         projection.unlink()
         rmtree(root / "results")
@@ -198,7 +198,7 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         authored = deepcopy(folders.read("original").project)
         authored.documents["point-mass"].payload["step_seconds"] = "0.02 s"
         save_project(folders.root / "original", authored)
-        latest = expect(client.get("/api/projects/original"))["revision"]
+        latest = expect(client.post("/api/projects/original/op/readProject", json={}))["revision"]
         store = ImmutableArtifactBlobProvider(root / "results")
         changed = _different_archive(tmp_path / "other", archive, first, components)
         assert load(client, "original", changed, revision=latest).status_code == 422

@@ -39,7 +39,7 @@ def _driver(root, provider):
 def _request(provider, *, maximum=120_000):
     return SessionRequest(
         id=uuid4(), target=provider.target, resources={"compute": 1}, environment=ENVIRONMENT,
-        lifecycle=KeepOpen(), maximum_microusd=maximum,
+        lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=maximum,
     )
 
 

@@ -183,7 +183,7 @@ one element of."""
 class CoordinateValues(SharedModel):
     """A setting selects values of one declared dataset coordinate."""
 
-    kind: Literal["coordinate_value"] = "coordinate_value"
+    kind: Literal["coordinate_value"]
     coordinate: str = Field(min_length=1)
 
 
@@ -196,7 +196,7 @@ type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]
 class DependentDatasetSelector(SharedModel):
     """A selector whose choices depend on another named setting of the operation."""
 
-    kind: Literal["by_setting"] = "by_setting"
+    kind: Literal["by_setting"]
     setting: SelectorSetting
     selector: DirectDatasetSelector
 
@@ -225,7 +225,7 @@ class ReadsAcross(SharedModel):
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
-    kind: Literal["dataset"] = "dataset"
+    kind: Literal["dataset"]
     reads_across: ReadsAcross | None = Field(default=None, exclude_if=lambda value: value is None)
     """What the operation reads across, stated by an operation that is a map along every other dimension and is
     given those dimensions whole. Plan takes such an input's stack whole. An input that does not state it is read by
@@ -305,7 +305,7 @@ class ModelLiteralChoice(StrictModel):
 
 class ModelPort(StrictModel):
     label: str = Field(pattern=r"\S")
-    kind: Literal["model"] = "model"
+    kind: Literal["model"]
     selectors: dict[str, ModelSelector] = Field(default_factory=dict, exclude_if=lambda value: not value)
     literal_choices: dict[str, tuple[ModelLiteralChoice, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
@@ -319,7 +319,7 @@ class ObjectiveWhen(StrictModel):
 
 class TaskPort(StrictModel):
     label: str = Field(pattern=r"\S")
-    kind: Literal["task"] = "task"
+    kind: Literal["task"]
     task_key: str | None = None
     objective: Literal["always"] | ObjectiveWhen | None = Field(default=None, exclude_if=lambda value: value is None)
     seed_parameter: str | None = Field(default=None, exclude_if=lambda value: value is None)

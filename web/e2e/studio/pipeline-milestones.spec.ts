@@ -180,7 +180,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   await select(page, 'train');
   const inspector = windowInspector(page);
   const train = mapCard(page, 'train');
-  const created = responseFor(page, projectPath + '/files');
+  const created = responseFor(page, projectPath + '/op/createProjectFiles');
   await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   expect((await created).status()).toBe(201);
@@ -310,7 +310,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   }
   await rule.click({ button: 'right' });
   await expect(freeze).toBeEnabled();
-  const preparing = responseFor(page, projectPath + '/authoring/subset-to-rows');
+  const preparing = responseFor(page, projectPath + '/op/prepareSubsetToRows');
   const frozen = await saveWhere(() => freeze.click());
   const prepared = await preparing;
   expect(prepared.ok(), await prepared.text()).toBe(true);
@@ -323,7 +323,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
     source_step_id: 'train',
     subset: { terms: { rule: written, bound_ranks: expected.map(({ key: { variant, row } }, index) => ({ key: keys[index], variant, row })) } },
   });
-  const staleFreeze = await request.post(projectPath + '/authoring/subset-to-rows', { data: preparedBody });
+  const staleFreeze = await request.post(projectPath + '/op/prepareSubsetToRows', { data: preparedBody });
   expect(staleFreeze.status()).toBe(409);
   const replanned = (await readPlan()).window_map!.evaluations!.filter(({ key }) => key.step === 'evaluate');
   expect(replanned.map(({ key }) => key)).toEqual(completed.map(({ key }) => key));
@@ -366,7 +366,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
 
   await chooseSweepValue(train, 'Learning Rate', '0.001');
   await chooseSweepValue(train, 'Learning Rate', '0.002', true);
-  const created = responseFor(page, projectPath + '/files');
+  const created = responseFor(page, projectPath + '/op/createProjectFiles');
   await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   const response = await created;
@@ -457,7 +457,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await select(page, 'train');
   await fast.click();
   await slow.click({ modifiers: ['Shift'] });
-  const second = responseFor(page, projectPath + '/files');
+  const second = responseFor(page, projectPath + '/op/createProjectFiles');
   await palette(page, 'newStep');
   await chooseStepKind(page, 'Evaluate');
   const secondCreated = await second;
@@ -581,7 +581,7 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   expect(scoped.rows.filter(({ status }) => status === 'stale').map(({ key }) => key.row))
     .toEqual([...picked, ...groupStale].map(({ key }) => key.row));
 
-  const current = await request.get(projectPath);
+  const current = await request.post(projectPath + '/op/readProject', { data: {} });
   const saved = await current.json() as StudioProjectSnapshot;
   const authorSeed = await request.patch(projectPath, { data: { revision: saved.revision, files: [{
     address: { kind: 'step', id: 'train' },
@@ -597,7 +597,7 @@ test('M2 pivots saved Evaluate Tasks and edits scoped Train Model fields', { tag
   const newRows = widened.rows.filter(({ key }) => key.row.endsWith('seed=three'));
   expect(newRows.map(({ status }) => status)).toEqual(['not_run', 'not_run', 'not_run']);
   const sourceFor = async (row: StudioSavedTrainKey) => {
-    const result = await request.post(projectPath + '/model/fields', { data: {
+    const result = await request.post(projectPath + '/op/readModelFields', { data: {
       revision: widened.revision, run: row, document: 'reach-model', owner: { composites: [], element: { kind: 'component', id: 'plant' } },
     } });
     expect(result.ok(), await result.text()).toBe(true);

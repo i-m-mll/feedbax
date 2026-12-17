@@ -1,20 +1,19 @@
 import {
-  commandProjectMember, createProjectFiles, nameProjectMember, createProjectFolder, editModel, openProjectFolder, patchProjectFolder, readProjectFiles, readProjectFolder,
-  readProjectMembers, renameProjectFolder, replayProjectHistory,
-  undoModel, writeProjectPresentation,
+  commandProjectMember, createProjectFiles, patchProjectFolder, readProjectFolder,
+  readProjectMembers, renameProjectFolder, replayProjectHistory, writeProjectPresentation,
 } from '@/api/projectFolders';
-import { answerKind } from '@/api/request';
+import { Answered, answerKind, call, callReceived } from '@/api/request';
 import { representedDocumentMoved } from '@/features/projectWindow/studioTitleBar';
 import type { PresentationDocument, StudioProjectOpened } from '@/generated/studioContracts';
 import { watchProjectFolder } from '@/jobs/watchProjectFolder';
 import { ProjectEditController } from './projectEditController';
 
 export async function openProjectEditor(projectId: string, signal: AbortSignal) {
-  return bindProjectEditor(await openProjectFolder(projectId, signal), signal);
+  return bindProjectEditor(await callReceived('readProjectOpened', {}, { project: projectId, signal }), signal);
 }
 
 export async function newProjectEditor(name: string, signal: AbortSignal) {
-  const created = await createProjectFolder({ name });
+  const created = await callReceived('newProject', { name }, {});
   return openProjectEditor(created.snapshot.project_id, signal);
 }
 
@@ -42,8 +41,15 @@ export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSi
         throw error;
       }
     },
-    readMembers: readProjectMembers, readFiles: readProjectFiles, write: patchProjectFolder, rename: renameProjectFolder, create: createProjectFiles,
-    replay: replayProjectHistory, memberCommand: commandProjectMember, nameMember: nameProjectMember, editModel, undoModel,
+    readMembers: readProjectMembers, write: patchProjectFolder, rename: renameProjectFolder, create: createProjectFiles,
+    readFiles: async (project, body, signal) => {
+      const read = await call('readProjectFiles', body, { project, signal });
+      return read instanceof Answered ? read.refusal : read;
+    },
+    replay: replayProjectHistory, memberCommand: commandProjectMember,
+    nameMember: (project, body, signal) => call('nameProjectMember', body, { project, signal }),
+    editModel: (project, body) => callReceived('editModel', body, { project }),
+    undoModel: (project, body) => callReceived('undoModel', body, { project }),
   });
   let unwatch: () => void;
   try {

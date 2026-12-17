@@ -22,7 +22,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   const element = (name: string) => analysis.getByRole('group', { name: 'Select ' + name, exact: true });
 
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }

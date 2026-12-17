@@ -1,38 +1,18 @@
 import { useLayoutEffect, useRef } from 'react';
-import { projectWindowViews } from './projectWindowState';
 import {
-  commandInContext, nativeFileShortcuts, studioCommandContext, type StudioCommand, type StudioCommandId,
+  commandInContext, commandRecords, studioCommandContext, studioMenus, type StudioCommand, type StudioCommandId,
   unboundStudioCommand,
 } from './studioCommands';
 
-const groups = {
-  App: ['settings'],
-  File: ['rename'],
-  Edit: [
-    'undo', 'redo', 'addComponent', 'connectPorts', 'modelSelectAll', 'modelRemove',
-    'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
-    'flip', 'arrange', 'enter', 'leave', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
-    'keepResult', 'stopKeepingResult', 'removeKeptResult',
-  ],
-  View: [
-    'commandPalette', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer', 'showInspector',
-    'splitDetails', 'switchSlot', ...projectWindowViews, 'back', 'forward', 'nextRegion', 'previousRegion',
-    'clearFocus', 'collapseAll', 'lock', 'fitView', 'zoomIn', 'zoomOut', 'activity', 'problems', 'retry',
-    'themeSystem', 'themeLight', 'themeDark',
-  ],
-  Run: ['run', 'runUntil', 'runAgain', 'runWithChanges', 'stop', 'resume', 'resumeUntil', 'forceStop', 'openRun', 'promoteSideRun', 'dismissSideRun', 'dismissAllRuns', 'recomputeResult'],
-  Plan: ['newStep', 'newSweep', 'useSet', 'pivot'],
-} as const satisfies Record<string, readonly StudioCommandId[]>;
-const sections = Object.entries(groups) as [keyof typeof groups, readonly StudioCommandId[]][];
+const sections = studioMenus.map((title) => [title, (Object.keys(commandRecords) as StudioCommandId[])
+  .filter((id) => commandRecords[id].menu === title)] as const);
 const menuIds = new Set<StudioCommandId>(sections.flatMap(([, ids]) => ids));
-const documentClipboard = new Set<StudioCommandId>(['modelSelectAll', 'modelCut', 'modelCopy', 'modelPaste']);
 const nativeCommandEvent = 'studio-native-command';
 type Context = ReturnType<typeof studioCommandContext>;
 
 function accelerator(command: StudioCommand) {
   const shortcut = command.shortcut;
-  // Escape also cancels controls and dialogs inside the webview.
-  if (!shortcut || command.id === 'clearFocus' || command.id === 'addComponent') return undefined;
+  if (!shortcut || commandRecords[command.id].accelerator === false) return undefined;
   return [
     shortcut.control && 'Ctrl', shortcut.alt && 'Alt', shortcut.shift && 'Shift',
     shortcut.primary && 'Cmd', shortcut.key,
@@ -41,7 +21,7 @@ function accelerator(command: StudioCommand) {
 
 export function nativeOwnsShortcut(command: StudioCommand, event: KeyboardEvent) {
   if (!window.__FEEDBAX_STUDIO_MENU__) return false;
-  if (command.id in nativeFileShortcuts) return true;
+  if (commandRecords[command.id].fileShortcut) return true;
   return menuIds.has(command.id) && !!accelerator(command) && (!command.shortcut?.primary || event.metaKey);
 }
 
@@ -51,7 +31,7 @@ export function studioMenuPresentation(commands: readonly StudioCommand[], conte
     textEditing: context.editable,
     sections: sections.map(([title, ids]) => ({
       title,
-      items: ids.filter((id) => !documentClipboard.has(id) || bindings.has(id)).map((id) => {
+      items: ids.filter((id) => !commandRecords[id].whenBound || bindings.has(id)).map((id) => {
         const command = bindings.get(id) ??
           unboundStudioCommand(id);
         return {

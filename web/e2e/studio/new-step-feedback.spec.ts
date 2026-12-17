@@ -8,7 +8,7 @@ test('a chosen step is drawn on the map before the Service has saved it', async 
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   await page.goto(`/?project=${snapshot.project_id}`);
   const held: Route[] = [];
-  const files = (url: URL) => url.pathname === `${projectPath}/files`;
+  const files = (url: URL) => url.pathname === `${projectPath}/op/createProjectFiles`;
   await page.route(files, (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     held.push(route);

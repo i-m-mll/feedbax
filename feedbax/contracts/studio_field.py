@@ -216,6 +216,7 @@ class TrainFieldView(StudioFieldView):
 
 
 class TrainFieldRequest(StudioRunSelection):
+    step: ProjectName
     revision: Sha256
     store_choice: Sha256 | None = None
     field: str | None = None

@@ -6,124 +6,197 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
-import type { AppearanceCommandId } from '@/appearance/appearance';
+import { appearanceChoices, type AppearanceCommandId } from '@/appearance/appearance';
 import { studioLabel } from '@/help/StudioName';
 import { helpAttributes } from '@/help/studioHelp';
-import { bindGesture, invokeGesture, rebindGesture, type HeldTarget } from './heldGestures';
+import { bindGesture, invokeGesture, rebindGesture, type Reads } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
 const primary = (key: string, modifiers: Omit<Shortcut, 'key' | 'primary'> = {}): Shortcut => ({
   key, primary: true, ...modifiers,
 });
 
-const shortcuts = {
-  commandPalette: primary('K'),
-  settings: primary(','),
-  undo: primary('Z'),
-  redo: primary('Z', { shift: true }),
-  run: primary('R'),
-  stop: primary('.'),
-  showMap: primary('1', { control: true }),
-  showBoth: primary('2', { control: true }),
-  showDetails: primary('3', { control: true }),
-  showSteps: primary('S', { control: true }),
-  showDrawer: primary('0'),
-  showInspector: primary('0', { alt: true }),
-  splitDetails: primary('\\'),
-  switchSlot: primary('\\', { alt: true }),
-  back: primary('['),
-  forward: primary(']'),
-  nextRegion: { key: 'F6' },
-  previousRegion: { key: 'F6', shift: true },
-  clearFocus: { key: 'Escape' },
-  isolate: { key: 'I' },
-  showAllSteps: { key: 'Escape' },
-  addComponent: { key: 'A', shift: true },
-  modelSelectAll: primary('A'),
-  modelRemove: { key: 'Backspace' },
-  renameStep: { key: 'F2' },
-  renameElement: { key: 'F2' },
-  modelRename: { key: 'F2' },
-  modelDuplicate: primary('D'),
-  modelGroup: primary('G'),
-  modelUngroup: primary('G', { shift: true }),
-  modelCopy: primary('C'),
-  modelCut: primary('X'),
-  modelPaste: primary('V'),
-  leave: primary('ArrowUp'),
-  selectTool: { key: 'V' },
-  relate: { key: 'R' },
-  removePastResults: primary('Backspace', { alt: true }),
-} satisfies Partial<Record<StudioNameId, Shortcut>>;
+/** The glyphs commands are drawn with, by name. */
+const glyphs = {
+  ArrowLeft, ArrowRight, ArrowRightToLine, ChevronLast, CommandGlyph, Grid2x2, OctagonX, PanelLeft, PanelRight, Play,
+  RotateCw, SlidersHorizontal, Square, SquareArrowOutUpRight, StepForward,
+} satisfies Record<string, LucideIcon>;
 
-/** Keys of the desktop app's File menu, which owns them; in a browser the browser owns them, so these have none. */
-export const nativeFileShortcuts = {
-  openProject: primary('O'),
-  closeProject: primary('W'),
-} satisfies Partial<Record<StudioNameId, Shortcut>>;
-
-const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
-  back: ArrowLeft,
-  forward: ArrowRight,
-  showSteps: PanelLeft,
-  commandPalette: CommandGlyph,
-  showDrawer: PanelLeft,
-  showInspector: PanelRight,
-  run: Play,
-  stop: Square,
-  forceStop: OctagonX,
-  resume: StepForward,
-  runAgain: RotateCw,
-  runUntil: ArrowRightToLine,
-  resumeUntil: ChevronLast,
-  runWithChanges: SlidersHorizontal,
-  openRun: SquareArrowOutUpRight,
-  pivot: Grid2x2,
-};
-
-export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
-  'newStep' | 'newSweep' | 'useSet' | 'useSetInTrials' | 'duplicateStep' | 'editBaseRuns' | 'setBaseOptional' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'runAgain' | 'runUntil' | 'resumeUntil' | 'runWithChanges' | 'promoteSideRun' | 'dismissSideRun' | 'keepResult' | 'stopKeepingResult' | 'showKeep' | 'removeKeptResult' | 'recomputeResult' | 'restoreRemoval' | 'emptyTrash' | 'addGuard' | 'removeGuard' | 'forceStop' | 'activity' | 'problems' | 'retry' |
-  'pivot' | 'pin' | 'dismiss' | 'dismissAllRuns' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'closeOtherGroups' | 'hideGroup' |
-  'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
-  'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
-  'isolateUpstream' | 'isolateDownstream' | 'unfold' |
-  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'openProject' | 'closeProject' | 'editHelp';
-
-const selectionCommands = new Set<StudioCommandId>([
-  'run', 'runAgain', 'runUntil', 'runWithChanges', 'promoteSideRun', 'dismissSideRun', 'keepResult', 'stopKeepingResult', 'removeKeptResult', 'recomputeResult', 'stop', 'forceStop', 'resume', 'resumeUntil', 'openRun', 'newStep', 'newSweep', 'useSet', 'useSetInTrials', 'pivot',
-  'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'editBlockRuns', 'editRepeatLayout', 'moveEarlier', 'moveLater', 'remove',
-  'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
-  'renameStep', 'renameElement', 'duplicateStep', 'editBaseRuns', 'setBaseOptional', 'duplicateRun', 'split', 'merge', 'group', 'ungroup', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
-  'modelCopy', 'modelCut', 'modelPaste', 'isolate', 'isolateUpstream', 'isolateDownstream',
-]);
+/** The menus of the desktop app, in their order. */
+export const studioMenus = ['App', 'File', 'Edit', 'View', 'Run', 'Plan'] as const;
 
 /**
- * Commands that change only how the window shows the workspace, such as which view, region or Model graph it shows.
- * They read nothing the workspace is settling, so one runs at once while the workspace is unsettled, unless a gesture
- * made before it is still held.
+ * What Studio declares of a command, whatever binds it. Each command has one record; the desktop menus list the
+ * commands of each in the records' order.
  */
-const viewCommands = new Set<StudioCommandId>([
-  ...projectWindowViews, 'commandPalette', 'settings', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer',
-  'showInspector', 'splitDetails', 'switchSlot', 'pin', 'back', 'forward', 'nextRegion', 'previousRegion', 'activity', 'problems',
-  'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes', 'editHelp',
-  'isolate', 'isolateUpstream', 'isolateDownstream', 'showAllSteps', 'unfold', 'collapseGroup', 'closeOtherGroups',
-]);
-
-function commandShortcut(id: StudioCommandId): Shortcut | undefined {
-  const viewPosition = projectWindowViews.indexOf(id as ProjectWindowView) + 1;
-  return (shortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] ??
-    (globalThis.window?.__FEEDBAX_STUDIO_MENU__ ? (nativeFileShortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] : undefined) ??
-    (viewPosition > 0 && viewPosition <= 9 ? primary(String(viewPosition)) : undefined);
+export interface CommandRecord {
+  readonly shortcut?: Shortcut;
+  /** Its key in the desktop app, whose File menu owns it; in a browser the browser owns it. */
+  readonly fileShortcut?: Shortcut;
+  readonly glyph?: keyof typeof glyphs;
+  /** It acts on the selection, which Activity has none of. */
+  readonly selection?: true;
+  /**
+   * It changes only how the window shows the workspace, such as which view, region or Model graph it shows, and reads
+   * nothing the workspace is settling: it runs at once while the workspace is unsettled, unless a gesture made before
+   * it is held.
+   */
+  readonly view?: true;
+  /** It acts on a canvas's selection, so a focused text field keeps its key. */
+  readonly canvas?: true;
+  readonly menu?: typeof studioMenus[number];
+  /** Its menu item takes no key: Escape also cancels controls and dialogs inside the webview, and A types. */
+  readonly accelerator?: false;
+  /** Its menu item is listed only while something binds it, as a document's clipboard commands are. */
+  readonly whenBound?: true;
+  /** The action of a job it asks for, which the job allows or not. */
+  readonly job?: 'checkpoint' | 'force' | 'resume';
 }
 
-/** Each command that has a key, by its shown name and key, once each: the views first, then the others. */
+const viewRecords = Object.fromEntries(projectWindowViews.map((id, index) => [id, {
+  view: true, menu: 'View', ...index < 9 && { shortcut: primary(String(index + 1)) },
+}])) as Record<ProjectWindowView, CommandRecord>;
+
+const appearanceRecords = Object.fromEntries(Object.entries(appearanceChoices).flatMap(([choice, { commands }]) =>
+  Object.values(commands).map((id) => [id, choice === 'theme' ? { menu: 'View' } : {}]))) as Record<AppearanceCommandId, CommandRecord>;
+
+const records = {
+  settings: { shortcut: primary(','), view: true, menu: 'App' },
+  rename: { menu: 'File' },
+  undo: { shortcut: primary('Z'), menu: 'Edit' },
+  redo: { shortcut: primary('Z', { shift: true }), menu: 'Edit' },
+  addComponent: { shortcut: { key: 'A', shift: true }, selection: true, canvas: true, menu: 'Edit', accelerator: false },
+  connectPorts: { selection: true, menu: 'Edit' },
+  modelSelectAll: { shortcut: primary('A'), selection: true, canvas: true, menu: 'Edit', whenBound: true },
+  modelRemove: { shortcut: { key: 'Backspace' }, selection: true, canvas: true, menu: 'Edit' },
+  modelRename: { shortcut: { key: 'F2' }, selection: true, canvas: true, menu: 'Edit' },
+  modelDuplicate: { shortcut: primary('D'), selection: true, canvas: true, menu: 'Edit' },
+  modelGroup: { shortcut: primary('G'), selection: true, canvas: true, menu: 'Edit' },
+  modelUngroup: { shortcut: primary('G', { shift: true }), selection: true, canvas: true, menu: 'Edit' },
+  modelCopy: { shortcut: primary('C'), selection: true, canvas: true, menu: 'Edit', whenBound: true },
+  modelCut: { shortcut: primary('X'), selection: true, canvas: true, menu: 'Edit', whenBound: true },
+  modelPaste: { shortcut: primary('V'), selection: true, canvas: true, menu: 'Edit', whenBound: true },
+  flip: { selection: true, menu: 'Edit' },
+  arrange: { selection: true, menu: 'Edit' },
+  enter: { selection: true, view: true, menu: 'Edit' },
+  leave: { shortcut: primary('ArrowUp'), selection: true, view: true, canvas: true, menu: 'Edit' },
+  addDelay: { selection: true, menu: 'Edit' },
+  addHold: { selection: true, menu: 'Edit' },
+  addIntervention: { selection: true, menu: 'Edit' },
+  addProbe: { selection: true, menu: 'Edit' },
+  addWaypoint: { selection: true, menu: 'Edit' },
+  removeWaypoint: { selection: true, menu: 'Edit' },
+  keepResult: { selection: true, menu: 'Edit' },
+  stopKeepingResult: { selection: true, menu: 'Edit' },
+  removeKeptResult: { selection: true, menu: 'Edit' },
+  commandPalette: { shortcut: primary('K'), glyph: 'CommandGlyph', view: true, menu: 'View' },
+  showMap: { shortcut: primary('1', { control: true }), view: true, menu: 'View' },
+  showBoth: { shortcut: primary('2', { control: true }), view: true, menu: 'View' },
+  showDetails: { shortcut: primary('3', { control: true }), view: true, menu: 'View' },
+  showSteps: { shortcut: primary('S', { control: true }), glyph: 'PanelLeft', view: true, menu: 'View' },
+  showDrawer: { shortcut: primary('0'), glyph: 'PanelLeft', view: true, menu: 'View' },
+  showInspector: { shortcut: primary('0', { alt: true }), glyph: 'PanelRight', view: true, menu: 'View' },
+  splitDetails: { shortcut: primary('\\'), view: true, menu: 'View' },
+  switchSlot: { shortcut: primary('\\', { alt: true }), view: true, menu: 'View' },
+  ...viewRecords,
+  back: { shortcut: primary('['), glyph: 'ArrowLeft', view: true, menu: 'View' },
+  forward: { shortcut: primary(']'), glyph: 'ArrowRight', view: true, menu: 'View' },
+  nextRegion: { shortcut: { key: 'F6' }, view: true, menu: 'View' },
+  previousRegion: { shortcut: { key: 'F6', shift: true }, view: true, menu: 'View' },
+  clearFocus: { shortcut: { key: 'Escape' }, menu: 'View', accelerator: false },
+  collapseAll: { selection: true, menu: 'View' },
+  lock: { selection: true, menu: 'View' },
+  fitView: { view: true, menu: 'View' },
+  zoomIn: { view: true, menu: 'View' },
+  zoomOut: { view: true, menu: 'View' },
+  activity: { view: true, menu: 'View' },
+  problems: { view: true, menu: 'View' },
+  retry: { menu: 'View' },
+  ...appearanceRecords,
+  run: { shortcut: primary('R'), glyph: 'Play', selection: true, menu: 'Run' },
+  runUntil: { glyph: 'ArrowRightToLine', selection: true, menu: 'Run' },
+  runAgain: { glyph: 'RotateCw', selection: true, menu: 'Run' },
+  runWithChanges: { glyph: 'SlidersHorizontal', selection: true, menu: 'Run' },
+  stop: { shortcut: primary('.'), glyph: 'Square', selection: true, menu: 'Run', job: 'checkpoint' },
+  resume: { glyph: 'StepForward', selection: true, menu: 'Run', job: 'resume' },
+  resumeUntil: { glyph: 'ChevronLast', selection: true, menu: 'Run' },
+  forceStop: { glyph: 'OctagonX', selection: true, menu: 'Run', job: 'force' },
+  openRun: { glyph: 'SquareArrowOutUpRight', selection: true, menu: 'Run' },
+  promoteSideRun: { selection: true, menu: 'Run' },
+  dismissSideRun: { selection: true, menu: 'Run' },
+  dismissAllRuns: { menu: 'Run' },
+  recomputeResult: { selection: true, menu: 'Run' },
+  newStep: { selection: true, menu: 'Plan' },
+  newSweep: { selection: true, menu: 'Plan' },
+  useSet: { selection: true, menu: 'Plan' },
+  pivot: { glyph: 'Grid2x2', selection: true, menu: 'Plan' },
+  isolate: { shortcut: { key: 'I' }, selection: true, view: true, canvas: true },
+  showAllSteps: { shortcut: { key: 'Escape' }, view: true },
+  renameStep: { shortcut: { key: 'F2' }, selection: true, canvas: true },
+  renameElement: { shortcut: { key: 'F2' }, selection: true, canvas: true },
+  selectTool: { shortcut: { key: 'V' }, view: true },
+  relate: { shortcut: { key: 'R' }, view: true },
+  removePastResults: { shortcut: primary('Backspace', { alt: true }) },
+  useSetInTrials: { selection: true },
+  duplicateStep: { selection: true },
+  editBaseRuns: { selection: true },
+  setBaseOptional: { selection: true },
+  duplicateRun: { selection: true },
+  export: {},
+  removeValue: {},
+  addEntry: {},
+  split: { selection: true },
+  merge: { selection: true },
+  saveSet: {},
+  inlineSet: {},
+  toField: {},
+  toSweep: {},
+  followRun: {},
+  showKeep: {},
+  restoreRemoval: {},
+  emptyTrash: {},
+  addGuard: {},
+  removeGuard: {},
+  pin: { view: true },
+  dismiss: {},
+  group: { selection: true },
+  ungroup: { selection: true },
+  renameGroup: {},
+  moveGroup: {},
+  collapseGroup: { view: true },
+  closeOtherGroups: { view: true },
+  hideGroup: {},
+  portTypes: { view: true },
+  addText: { selection: true },
+  addFigure: { selection: true },
+  addTable: { selection: true },
+  editBlockRuns: { selection: true },
+  editRepeatLayout: { selection: true },
+  moveEarlier: { selection: true },
+  moveLater: { selection: true },
+  remove: { selection: true },
+  isolateUpstream: { selection: true, view: true },
+  isolateDownstream: { selection: true, view: true },
+  unfold: { view: true },
+  openProject: { fileShortcut: primary('O') },
+  closeProject: { fileShortcut: primary('W') },
+  editHelp: { view: true },
+} satisfies Record<string, CommandRecord>;
+
+export type StudioCommandId = keyof typeof records;
+
+/** The record of each command. */
+export const commandRecords: Readonly<Record<StudioCommandId, CommandRecord>> = records;
+
+function commandShortcut(id: StudioCommandId): Shortcut | undefined {
+  const { shortcut, fileShortcut } = commandRecords[id];
+  return shortcut ?? (globalThis.window?.__FEEDBAX_STUDIO_MENU__ ? fileShortcut : undefined);
+}
+
+/** Each command that has a key, by its shown name and key, once each, in the records' order. */
 export function studioShortcuts() {
-  const ids = [
-    ...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[],
-    ...Object.keys(nativeFileShortcuts) as (keyof typeof nativeFileShortcuts)[],
-  ];
   const rows = new Map<string, ReturnType<typeof studioLabel> & { keys: string }>();
-  for (const id of ids) {
+  for (const id of Object.keys(commandRecords) as StudioCommandId[]) {
     const shortcut = commandShortcut(id);
     if (!shortcut) continue;
     const row = { ...studioLabel(id), keys: shortcutLabel(shortcut) };
@@ -162,24 +235,27 @@ interface BindingOptions {
    * than by the subject, which is a shown name and can change before the gesture runs.
    */
   instance?: string;
-  /** How a gesture made on the command is held, when not only until the workspace settles. */
-  hold?: HeldTarget['hold'];
+  /** The steps it reads: a gesture made on it waits while one is pending, and is dropped if one has failed. */
+  reads?: Reads;
+  /** Whether a gesture made on it also waits for a status not yet known that is not a step's. */
+  awaits?: boolean;
 }
 
 function studioCommand<Id extends StudioCommandId>(
   id: Id, perform: () => void, options: BindingOptions, bound: boolean,
 ): StudioCommand & { readonly id: Id } {
-  const { name = id, subject, keyboard = true, glyph = glyphs[id], instance = '', reason } = options;
+  const record: CommandRecord = commandRecords[id];
+  const { name = id, subject, keyboard = true, glyph = record.glyph && glyphs[record.glyph], instance = '', reason } = options;
   const enabled = reason === undefined && (options.enabled ?? true);
   const shortcut = commandShortcut(id);
   const label = studioAccessibleName(name, subject);
   const command = {
-    id, name, ...enabled ? { enabled } : { enabled, reason }, selectionScoped: selectionCommands.has(id),
+    id, name, ...enabled ? { enabled } : { enabled, reason }, selectionScoped: !!record.selection,
     shortcut: keyboard ? shortcut : undefined, title: studioName(name), label, glyph, instance: instance || undefined, subject,
     run: () => invokeGesture(command),
   } as StudioCommand & { readonly id: Id };
   const key = bound ? JSON.stringify([id, name, instance || label]) : '';
-  bindGesture(command, key, { enabled, hold: options.hold, perform }, viewCommands.has(id));
+  bindGesture(command, key, { enabled, reads: options.reads, awaits: options.awaits, perform }, !!record.view);
   return command;
 }
 
@@ -242,22 +318,14 @@ export function studioCommandContext(target: EventTarget | null, paletteOpen: bo
   };
 }
 
-/** Commands that act on a canvas's selection; a focused text field keeps their keys. */
-const canvasCommands = new Set<StudioCommandId>([
-  'renameStep', 'renameElement', 'isolate', 'addComponent', 'leave', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup',
-  'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
-]);
-
 /** Inside a text field, window commands still run from their chords; text-editing chords and canvas commands do not. */
 export function commandInContext(command: StudioCommand, context: ReturnType<typeof studioCommandContext>) {
   if (context.dialog && !(context.paletteOpen && command.id === 'commandPalette')) return false;
   const shortcut = commandShortcut(command.id);
-  if (context.editable && (canvasCommands.has(command.id) || (shortcut && editsText(shortcut)))) return false;
+  if (context.editable && (commandRecords[command.id].canvas || (shortcut && editsText(shortcut)))) return false;
   return !(context.activity && command.selectionScoped);
 }
 
-const jobAction = { stop: 'checkpoint', forceStop: 'force', resume: 'resume' } as const;
-
-export function jobAllowsCommand(job: { allowed_actions?: readonly string[] }, command: keyof typeof jobAction) {
-  return !!job.allowed_actions?.includes(jobAction[command]);
+export function jobAllowsCommand(job: { allowed_actions?: readonly string[] }, command: 'stop' | 'forceStop' | 'resume') {
+  return !!job.allowed_actions?.includes(commandRecords[command].job!);
 }

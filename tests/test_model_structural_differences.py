@@ -55,10 +55,10 @@ def test_a_removed_component_carries_its_base_wiring_and_its_reset_restores_it(t
     removal = {"/interior/components/spare": {"op": "remove"}, "/interior/wires/spare-wire": {"op": "remove"}}
     folders = _project(tmp_path, removal | {"/interior/wires/plant-wire/target": _REWIRED})
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        snapshot = client.get(_URL).json()
+        snapshot = client.post(_URL + "/op/readProject", json={}).json()
         revision = snapshot["revision"]
         (row,) = folders.read_plan("ghost", revision=revision).plan.rows
-        response = client.post(f"{_URL}/model/projection", json={
+        response = client.post(f"{_URL}/op/readModelProjection", json={
             "revision": revision, "document": "variant",
             "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
         })
@@ -71,7 +71,7 @@ def test_a_removed_component_carries_its_base_wiring_and_its_reset_restores_it(t
         assert removed["wires"] == {"spare-wire": _SPARE_WIRE} and removed["position"] == {"x": 40.0, "y": 80.0}
         assert rewired["previous"]["target"] == {"owner": "component", "component": "plant", "port": "force"}
 
-        reply = client.post(f"{_URL}/model/edit", json={
+        reply = client.post(f"{_URL}/op/editModel", json={
             "revision": revision, "presentation_revision": snapshot["presentation_revision"], "document": "variant",
             "command": {"operation": {"op": "reset_difference", "address": _SPARE.model_dump(mode="json")}},
         })
@@ -103,10 +103,10 @@ def test_a_set_reset_restores_a_removed_component_in_base_order(tmp_path):
     save_project(folders.root / "ghost", Project.model_validate(raw))
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        snapshot = client.get(_URL).json()
+        snapshot = client.post(_URL + "/op/readProject", json={}).json()
         before = folders.read_plan("ghost", revision=snapshot["revision"]).plan
         selected = next(row.key for row in before.rows if row.key.row == "arm=drop")
-        reply = client.post(f"{_URL}/model/edit", json={
+        reply = client.post(f"{_URL}/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "reach-model", "step": "train", "rows": [selected.row], "axes": {"arm": ["drop"]},
             "command": {"operation": {"op": "reset_difference", "address": _SPARE.model_dump(mode="json")}},

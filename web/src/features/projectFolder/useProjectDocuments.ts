@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { importLoadedModel } from '@/api/projectFolders';
-import { catalogEntries, chooseStudioDocument, useAuthoringCatalog } from '@/api/studioAuthoring';
-import { concernsProject } from '@/api/request';
+import { catalogEntries, useAuthoringCatalog } from '@/api/studioAuthoring';
+import { call, concernsProject } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioName, type StudioNameId,
@@ -207,7 +207,7 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
       return [{ address: { kind: 'step', id: stepId }, patches: [{ op: 'replace', path: '/base/document', value: document }] }];
     }
     if (!run || role === 'loaded_model') return [];
-    const result = await chooseStudioDocument(projectId, { revision, run, scope, role, document }, editor.signal);
+    const result = await call('chooseDocument', { revision, run, scope, role, document }, { project: projectId, signal: editor.signal });
     return result.files;
   }
 

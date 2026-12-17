@@ -40,7 +40,7 @@ class StudioRunRuleRequest(StrictModel):
 
 
 class StudioRunRuleChosen(StrictModel):
-    kind: Literal["chosen"] = "chosen"
+    kind: Literal["chosen"]
     runs: list[RowKey]
     """The producer's chosen rows, or its candidates while a ranking or metric condition remains unresolved."""
     count: int
@@ -49,7 +49,7 @@ class StudioRunRuleChosen(StrictModel):
 
 
 class StudioRunRuleRefused(StrictModel):
-    kind: Literal["refused"] = "refused"
+    kind: Literal["refused"]
     reason: str
     span: TextSpan | None = Field(default=None, exclude_if=lambda span: span is None)
 

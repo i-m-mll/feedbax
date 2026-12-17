@@ -5,7 +5,7 @@ import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold } from './fixtures/heldRequest';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { windowInspector } from './fixtures/page';
+import { palette, windowInspector } from './fixtures/page';
 
 test.use({ studioBackend: 'held' });
 
@@ -71,6 +71,27 @@ test('a step compiled first is drawn and inspected while the others keep what th
   await expect.poll(() => submitted.length).toBe(1);
   await page.evaluate(() => new Promise(requestAnimationFrame));
   expect(submitted).toHaveLength(1);
+});
+
+// Catches: a gesture on a compiled step held until every step of the plan has compiled.
+test('New Step on a compiled step opens at once while another step is still to compile', async ({ page, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'plan-steps-gesture',
+  ));
+  // The backend compiles Train and then no other step until the gate is removed.
+  const gate = join(studio.home, 'compile-gate');
+  await writeFile(gate, 'train');
+  try {
+    await page.goto(`/?project=${encodeURIComponent(project)}`);
+    await expect(mapCard(page, 'baseline')).toHaveAttribute('aria-busy', 'true');
+    await expect(mapCard(page, 'train')).not.toHaveAttribute('aria-busy', 'true');
+    await mapStep(page, 'train').click();
+    await palette(page, 'newStep');
+    await expect(page.getByRole('menu').locator('[data-step-insert]:not([data-disabled])').first()).toBeVisible();
+    await expect(mapCard(page, 'baseline')).toHaveAttribute('aria-busy', 'true');
+  } finally {
+    await rm(gate, { force: true });
+  }
 });
 
 // Catches: a step whose event arrives before an older reply that lists it as pending, left pending until something

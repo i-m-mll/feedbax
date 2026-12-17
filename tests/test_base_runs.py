@@ -273,7 +273,7 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "continued", Project.model_validate(data))
     edit = prepare_train_start(folders, "continued", "next", StudioTrainStartRequest(
-        revision=folders.read("continued").revision, source=StepReference(step="fit", checkpoint="last"),
+        step="next", revision=folders.read("continued").revision, source=StepReference(step="fit", checkpoint="last"),
     ))
     assert not edit.problems
     step = data["steps"]["next"]

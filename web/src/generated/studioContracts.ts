@@ -33,8 +33,8 @@ export type AcausalConnectionSpec = {
 };
 
 export type AcausalGraphSpec = {
-  "schema_id"?: "feedbax.spec.acausal_graph";
-  "schema_version"?: "feedbax.spec.acausal_graph.v2";
+  "schema_id": "feedbax.spec.acausal_graph";
+  "schema_version": "feedbax.spec.acausal_graph.v2";
   "physical_domain": "translational" | "rotational" | "planar_multibody" | "spatial_multibody";
   "nodes"?: Record<string, ComponentSpec>;
   "connections"?: Array<AcausalConnectionSpec>;
@@ -415,7 +415,7 @@ export type BringSignalIn = {
 };
 
 export type CallValue = {
-  "kind"?: "call";
+  "kind": "call";
   "function": string;
   "args"?: Array<Expression>;
   "kwargs"?: Record<string, Expression>;
@@ -536,7 +536,7 @@ export type CheckpointsNotSaved = {
 };
 
 export type CloseWhenIdle = {
-  "kind"?: "close-when-idle";
+  "kind": "close-when-idle";
   "seconds": number;
 };
 
@@ -761,7 +761,7 @@ export type CooccurringSetTrials = {
 export type CoordinateScalar = string | number | boolean | null;
 
 export type CoordinateValues = {
-  "kind"?: "coordinate_value";
+  "kind": "coordinate_value";
   "coordinate": string;
 };
 
@@ -820,7 +820,7 @@ export type DatasetInputPort = {
   "element_sizes"?: Record<string, number>;
   "working"?: Array<Array<string>>;
   "label": string;
-  "kind"?: "dataset";
+  "kind": "dataset";
   "reads_across"?: ReadsAcross | null;
   "takes"?: Takes;
   "replicates"?: "map" | "all";
@@ -894,7 +894,7 @@ export type DependencyEnded = {
 };
 
 export type DependentDatasetSelector = {
-  "kind"?: "by_setting";
+  "kind": "by_setting";
   "setting": SelectorSetting;
   "selector": DirectDatasetSelector;
 };
@@ -975,7 +975,7 @@ export type DocumentSubject = InitialModelReference_DocumentReference_ | LoadedM
 export type DrawCadence = "run" | "trial";
 
 export type DrawValue = {
-  "kind"?: "draw";
+  "kind": "draw";
   "family": string;
   "args": Array<Expression>;
   "per"?: DrawCadence;
@@ -1351,7 +1351,7 @@ export type FigureTraceMeta = {
 };
 
 export type FileDifference = {
-  "kind"?: "file";
+  "kind": "file";
   "path": SourcePath;
   "before": string | null;
   "after": string | null;
@@ -1423,8 +1423,8 @@ export type GraphMetadata = {
 };
 
 export type GraphSpec = {
-  "schema_id"?: "feedbax.spec.graph";
-  "schema_version"?: "feedbax.spec.graph.v6";
+  "schema_id": "feedbax.spec.graph";
+  "schema_version": "feedbax.spec.graph.v6";
   "step_seconds"?: number | null;
   "nodes"?: Record<string, ComponentSpec>;
   "wires"?: Array<WireSpec>;
@@ -1612,7 +1612,7 @@ export type InputDefault = {
 };
 
 export type InputDifference = {
-  "kind"?: "input";
+  "kind": "input";
   "role": string;
   "member": string;
   "before": ContentRef | null;
@@ -1774,7 +1774,7 @@ export type KeepOfRow = {
 };
 
 export type KeepOpen = {
-  "kind"?: "keep-open";
+  "kind": "keep-open";
 };
 
 export type KeptOutput = {
@@ -1803,7 +1803,7 @@ export type LeafComponent = {
 };
 
 export type Length = {
-  "kind"?: "length";
+  "kind": "length";
   "length": Expression;
   "max_steps"?: number | null;
 };
@@ -1848,7 +1848,7 @@ export type ListedSetTrials = {
 };
 
 export type LiteralValue = {
-  "kind"?: "literal";
+  "kind": "literal";
   "value": Scalar | string;
   "unit"?: string | null;
 };
@@ -2237,7 +2237,7 @@ export type ModelPhysicalPortProjection = {
 
 export type ModelPort = {
   "label": string;
-  "kind"?: "model";
+  "kind": "model";
   "selectors"?: Record<string, ModelSelector>;
   "literal_choices"?: Record<string, Array<ModelLiteralChoice>>;
 };
@@ -2417,7 +2417,7 @@ export type MuscleWrap = {
 export type Name = string;
 
 export type NameValue = {
-  "kind"?: "name";
+  "kind": "name";
   "reference": string;
 };
 
@@ -2469,6 +2469,10 @@ export type NoFeedbax = {
 };
 
 export type NoRequest = {
+
+};
+
+export type NoResponse = {
 
 };
 
@@ -2681,7 +2685,7 @@ export type OutputExceedsBudget = {
 };
 
 export type OutputFormDifference = {
-  "kind"?: "output_form";
+  "kind": "output_form";
   "role": string;
   "before": string;
   "after": string;
@@ -3116,7 +3120,7 @@ export type RegistryBinding = {
 };
 
 export type RegistryDifference = {
-  "kind"?: "registry";
+  "kind": "registry";
   "before": RegistryBinding;
   "after": RegistryBinding | null;
 };
@@ -3366,7 +3370,7 @@ export type RepresentationFrameProvider = {
 };
 
 export type RepresentationLiteralBinding = {
-  "kind"?: "literal";
+  "kind": "literal";
   "value": number | string | boolean | Array<JsonValue> | Record<string, JsonValue> | null;
   "dim"?: number | null;
 };
@@ -3388,7 +3392,7 @@ export type RepresentationMusclePathSpec = {
 };
 
 export type RepresentationParamPathBinding = {
-  "kind"?: "param_path";
+  "kind": "param_path";
   "path": string;
   "expected_type"?: string | null;
   "dim"?: number | null;
@@ -3432,7 +3436,7 @@ export type RepresentationSpec = {
 };
 
 export type RepresentationStateAnchorSelectorBinding = {
-  "kind"?: "selector";
+  "kind": "selector";
   "selector": StudioSelectorRef;
   "anchor_subpath"?: "position" | "velocity" | "orientation" | "origin" | "insertion" | "center" | "endpoint" | "target" | "path" | null;
   "dim"?: number | null;
@@ -3446,7 +3450,7 @@ export type RepresentationStyleSpec = {
 };
 
 export type RepresentationTrialSpecPathBinding = {
-  "kind"?: "trial_spec_path";
+  "kind": "trial_spec_path";
   "path": string;
   "expected_type"?: string | null;
   "dim"?: number | null;
@@ -3464,7 +3468,7 @@ export type ResetDifference = {
 };
 
 export type Rest = {
-  "kind"?: "rest";
+  "kind": "rest";
 };
 
 export type ResultsUnread = {
@@ -3880,7 +3884,7 @@ export type SelectionValueMissing = {
 export type SelectorSetting = string;
 
 export type SequenceValue = {
-  "kind"?: "sequence";
+  "kind": "sequence";
   "rule": "span" | "linspace" | "geomspace";
   "first": Expression;
   "last": Expression;
@@ -4245,7 +4249,7 @@ export type SolverConfigSpec = {
 };
 
 export type SourceDifference = {
-  "kind"?: "source";
+  "kind": "source";
   "path": SourcePath;
   "before": string | null;
   "after": string | null;
@@ -4527,7 +4531,7 @@ export type StoredLeafComponent = {
 };
 
 export type StoredLength = {
-  "kind"?: "length";
+  "kind": "length";
   "length": StoredExpression;
   "max_steps"?: number | null;
 };
@@ -4732,7 +4736,7 @@ export type StoredTrajectoryLayer = {
 };
 
 export type StoredUntil = {
-  "kind"?: "until";
+  "kind": "until";
   "condition": StoredExpression;
   "limit": StoredTime;
 };
@@ -5226,11 +5230,20 @@ export type StudioDocumentChoiceRequest = {
 };
 
 export type StudioDrawValue = {
-  "kind"?: "draw";
+  "kind": "draw";
   "family": string;
   "args": Array<Expression>;
   "per": DrawCadence;
   "weights"?: Array<WeightPart> | null;
+};
+
+export type StudioEntryKeys = {
+  "keys": Array<string>;
+};
+
+export type StudioEntryRange = {
+  "first"?: number;
+  "count"?: number | null;
 };
 
 export type StudioErrorReport = {
@@ -5519,6 +5532,7 @@ export type StudioInputBindingRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "role": string;
   "binding": InputBinding;
@@ -6549,14 +6563,14 @@ export type StudioRunRuleCheck = {
 };
 
 export type StudioRunRuleChosen = {
-  "kind"?: "chosen";
+  "kind": "chosen";
   "runs": Array<string>;
   "count": number;
   "conditional"?: boolean;
 };
 
 export type StudioRunRuleRefused = {
-  "kind"?: "refused";
+  "kind": "refused";
   "reason": string;
   "span"?: TextSpan | null;
 };
@@ -6856,13 +6870,6 @@ export type StudioSetIndexValue = {
   "value": AuthoredExpressionValue;
 };
 
-export type StudioSetMember = {
-  "key": string;
-  "label": string;
-  "indices": Record<string, string>;
-  "variables": Array<StudioSetMemberValue>;
-};
-
 export type StudioSetMemberValue = {
   "label": string;
   "value": AuthoredExpressionValue;
@@ -6894,6 +6901,17 @@ export type StudioSetPlacedMember = {
   "ordinal": number;
 };
 
+export type StudioSetTrialFit = {
+  "entries": number;
+  "fitting": number;
+};
+
+export type StudioSetTrialFitRequest = {
+  "revision": string;
+  "step": string;
+  "set": string;
+};
+
 export type StudioSetUse = {
   "set": string;
   "axis": string;
@@ -6922,19 +6940,19 @@ export type StudioSetVariableOrigin = {
 export type StudioSetView = {
   "set": string;
   "label": string;
+  "count": number;
   "variable_labels": Array<string>;
   "models": Array<StudioSetViewModel>;
-  "placements"?: Array<StudioSetField>;
 };
 
 export type StudioSetViewEntry = {
+  "ordinal": number;
   "key": string;
   "label": string;
   "over"?: Array<StudioSetIndex>;
   "combination"?: "cross" | "zip";
   "member_names"?: string | null;
   "member_count"?: number | null;
-  "members"?: Array<StudioSetMember>;
   "variables"?: Array<StudioSetVariable>;
   "changes"?: Array<StudioSetChange>;
   "problems"?: Array<string>;
@@ -6951,6 +6969,7 @@ export type StudioSetViewRequest = {
   "step": string;
   "set": string;
   "run"?: StudioSavedTrainKey | null;
+  "entries"?: StudioEntryRange | StudioEntryKeys;
 };
 
 export type StudioSetsOffered = {
@@ -7192,6 +7211,7 @@ export type StudioTrainAuthoringRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "store_choice"?: Sha256 | null;
   "change"?: StudioAuthoringChange | null;
@@ -7249,6 +7269,7 @@ export type StudioTrainStartEdit = {
 };
 
 export type StudioTrainStartRequest = {
+  "step": string;
   "revision": Sha256;
   "source"?: StepReference | LoadedModelReference | null;
 };
@@ -7648,12 +7669,12 @@ export type SweepExceptionTerms = {
 };
 
 export type SweepList = {
-  "kind"?: "list";
+  "kind": "list";
   "members": Array<Expression>;
 };
 
 export type SweepSample = {
-  "kind"?: "sample";
+  "kind": "sample";
   "draw": DrawValue;
   "count": number;
 };
@@ -7736,7 +7757,7 @@ export type TaskEpochShare = {
 
 export type TaskPort = {
   "label": string;
-  "kind"?: "task";
+  "kind": "task";
   "task_key"?: string | null;
   "objective"?: "always" | ObjectiveWhen | null;
   "seed_parameter"?: string | null;
@@ -7841,6 +7862,7 @@ export type TrainFieldRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "store_choice"?: Sha256 | null;
   "field"?: string | null;
@@ -8195,7 +8217,7 @@ export type UnreachableTarget = {
 };
 
 export type UnresolvedValue = {
-  "kind"?: "unresolved";
+  "kind": "unresolved";
   "text": string;
 };
 
@@ -8206,7 +8228,7 @@ export type UnsupportedPlan = {
 };
 
 export type Until = {
-  "kind"?: "until";
+  "kind": "until";
   "condition": Expression;
   "limit": TimeValue;
 };
@@ -10628,6 +10650,62 @@ export const operations = {
     "response": "StudioHelp",
     "answers": []
   },
+  "readAuthoringCatalog": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioAuthoringCatalog",
+    "answers": []
+  },
+  "readTrainAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrainAuthoringRequest",
+    "response": "StudioTrainAuthoring",
+    "answers": []
+  },
+  "prepareTrainStart": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrainStartRequest",
+    "response": "StudioTrainStartEdit",
+    "answers": []
+  },
+  "prepareInputBinding": {
+    "project": true,
+    "writes": false,
+    "request": "StudioInputBindingRequest",
+    "response": "StudioInputBindingEdit",
+    "answers": []
+  },
+  "readTrainFields": {
+    "project": true,
+    "writes": false,
+    "request": "TrainFieldRequest",
+    "response": "TrainFieldResponse",
+    "answers": []
+  },
+  "prepareCheckpointRuleEdit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioCheckpointRuleRequest",
+    "response": "StudioCheckpointRuleEdit",
+    "answers": []
+  },
+  "checkRunRule": {
+    "project": true,
+    "writes": false,
+    "request": "StudioRunRuleRequest",
+    "response": "StudioRunRuleCheck",
+    "answers": []
+  },
+  "prepareSubsetToRows": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSubsetToRowsRequest",
+    "response": "StudioSubsetToRowsEdit",
+    "answers": []
+  },
   "prepareSetEdit": {
     "project": true,
     "writes": false,
@@ -10640,6 +10718,13 @@ export const operations = {
     "writes": false,
     "request": "StudioSetViewRequest",
     "response": "StudioSetView",
+    "answers": []
+  },
+  "readSetTrialFit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetTrialFitRequest",
+    "response": "StudioSetTrialFit",
     "answers": []
   },
   "readSetMembers": {
@@ -10655,6 +10740,206 @@ export const operations = {
     "request": "StudioSetsOfferedRequest",
     "response": "StudioSetsOffered",
     "answers": []
+  },
+  "reviewRemovedRuns": {
+    "project": true,
+    "writes": false,
+    "request": "StudioRemovedRunsRequest",
+    "response": "StudioRemovedRuns",
+    "answers": []
+  },
+  "readTrialAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrialAuthoringRequest",
+    "response": "StudioTrialAuthoring",
+    "answers": []
+  },
+  "chooseDocument": {
+    "project": true,
+    "writes": false,
+    "request": "StudioDocumentChoiceRequest",
+    "response": "StudioDocumentChoice",
+    "answers": []
+  },
+  "readTrialExpressionMenu": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrialExpressionMenuRequest",
+    "response": "ExpressionPartSite",
+    "answers": [
+      "trial_view_unavailable"
+    ]
+  },
+  "readAnalyzeAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAnalyzeRequest",
+    "response": "StudioAnalyzeAuthoring",
+    "answers": []
+  },
+  "readAnalyzeValues": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAnalyzeValuesRequest",
+    "response": "StudioAnalyzeValues",
+    "answers": []
+  },
+  "readSceneGeometry": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSceneGeometryRequest",
+    "response": "StudioSceneGeometryResponse",
+    "answers": []
+  },
+  "listProjectExamples": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectExamples",
+    "answers": []
+  },
+  "readProject": {
+    "project": true,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectSnapshot",
+    "answers": []
+  },
+  "readProjectMembers": {
+    "project": true,
+    "writes": false,
+    "request": "StudioProjectMembersRead",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "replayProject": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectReplay",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "reviewModelConnections": {
+    "project": true,
+    "writes": false,
+    "request": "ModelConnectionReviewRequest",
+    "response": "ModelConnectionReview",
+    "answers": []
+  },
+  "readModelProjection": {
+    "project": true,
+    "writes": false,
+    "request": "ModelProjectionRequest",
+    "response": "ModelProjection",
+    "answers": []
+  },
+  "editModel": {
+    "project": true,
+    "writes": true,
+    "request": "ModelEditRequest",
+    "response": "ModelEditResponse",
+    "answers": []
+  },
+  "readModelAttachmentDefaults": {
+    "project": true,
+    "writes": false,
+    "request": "ModelAttachmentDefaultsRequest",
+    "response": "ModelAttachmentDefaults",
+    "answers": []
+  },
+  "readModelFields": {
+    "project": true,
+    "writes": false,
+    "request": "ModelFieldRequest",
+    "response": "ModelFieldResponse",
+    "answers": []
+  },
+  "undoModel": {
+    "project": true,
+    "writes": true,
+    "request": "ModelUndoRequest",
+    "response": "ModelEditResponse",
+    "answers": []
+  },
+  "readEvaluateModel": {
+    "project": true,
+    "writes": false,
+    "request": "EvaluateModelRequest",
+    "response": "EvaluateModelState",
+    "answers": []
+  },
+  "writeProjectPresentation": {
+    "project": true,
+    "writes": true,
+    "request": "StudioPresentationWrite",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "listProjects": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectList",
+    "answers": []
+  },
+  "newProject": {
+    "project": false,
+    "writes": true,
+    "request": "StudioProjectNew",
+    "response": "StudioProjectDocument",
+    "answers": []
+  },
+  "deleteProject": {
+    "project": true,
+    "writes": true,
+    "request": "NoRequest",
+    "response": "NoResponse",
+    "answers": []
+  },
+  "readProjectOpened": {
+    "project": true,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectOpened",
+    "answers": []
+  },
+  "renameProject": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectRename",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "createProjectFiles": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectCreateFiles",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "readProjectFiles": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAuthoredFilesRead",
+    "response": "StudioAuthoredFiles",
+    "answers": [
+      "file_revision_unavailable"
+    ]
+  },
+  "nameProjectMember": {
+    "project": true,
+    "writes": false,
+    "request": "StudioMemberNameRequest",
+    "response": "StudioMemberName",
+    "answers": []
+  },
+  "commandProjectMember": {
+    "project": true,
+    "writes": true,
+    "request": "StudioMemberCommand",
+    "response": "StudioMemberCommandResult",
+    "answers": []
   }
 } as const satisfies { readonly [id: string]: OperationEntry };
 
@@ -10665,38 +10950,44 @@ export const readPaths: readonly string[] = [
   "/api/op/listComponents",
   "/api/op/readComponent",
   "/api/op/readHelp",
+  "/api/op/readAuthoringCatalog",
+  "/api/projects/{project}/op/readTrainAuthoring",
+  "/api/projects/{project}/op/prepareTrainStart",
+  "/api/projects/{project}/op/prepareInputBinding",
+  "/api/projects/{project}/op/readTrainFields",
+  "/api/projects/{project}/op/prepareCheckpointRuleEdit",
+  "/api/projects/{project}/op/checkRunRule",
+  "/api/projects/{project}/op/prepareSubsetToRows",
   "/api/projects/{project}/op/prepareSetEdit",
   "/api/projects/{project}/op/readSetView",
+  "/api/projects/{project}/op/readSetTrialFit",
   "/api/projects/{project}/op/readSetMembers",
   "/api/projects/{project}/op/readSetsOffered",
+  "/api/projects/{project}/op/reviewRemovedRuns",
+  "/api/projects/{project}/op/readTrialAuthoring",
+  "/api/projects/{project}/op/chooseDocument",
+  "/api/projects/{project}/op/readTrialExpressionMenu",
+  "/api/projects/{project}/op/readAnalyzeAuthoring",
+  "/api/projects/{project}/op/readAnalyzeValues",
+  "/api/projects/{project}/op/readSceneGeometry",
+  "/api/op/listProjectExamples",
+  "/api/projects/{project}/op/readProject",
+  "/api/projects/{project}/op/readProjectMembers",
+  "/api/projects/{project}/op/reviewModelConnections",
+  "/api/projects/{project}/op/readModelProjection",
+  "/api/projects/{project}/op/readModelAttachmentDefaults",
+  "/api/projects/{project}/op/readModelFields",
+  "/api/projects/{project}/op/readEvaluateModel",
+  "/api/op/listProjects",
+  "/api/projects/{project}/op/readProjectOpened",
+  "/api/projects/{project}/op/readProjectFiles",
+  "/api/projects/{project}/op/nameProjectMember",
   "/api/projects/{project_id}/run-details",
   "/api/projects/{project_id}/result-keeping/edit",
   "/api/projects/{project_id}/result-keeping/planned-outputs",
   "/api/projects/{project_id}/result-keeping/outputs",
   "/api/projects/{project_id}/evaluate-replay",
   "/api/projects/{project_id}/evaluate-objective",
-  "/api/projects/{project_id}/authoring/train/{step_id}",
-  "/api/projects/{project_id}/authoring/train/{step_id}/start",
-  "/api/projects/{project_id}/authoring/steps/{step_id}/input",
-  "/api/projects/{project_id}/authoring/train/{step_id}/fields",
-  "/api/projects/{project_id}/authoring/checkpoint-rule",
-  "/api/projects/{project_id}/authoring/run-rule",
-  "/api/projects/{project_id}/authoring/subset-to-rows",
-  "/api/projects/{project_id}/authoring/removed-runs",
-  "/api/projects/{project_id}/authoring/trials",
-  "/api/projects/{project_id}/authoring/documents/choose",
-  "/api/projects/{project_id}/authoring/trials/expression-menu",
-  "/api/projects/{project_id}/authoring/analyze",
-  "/api/projects/{project_id}/authoring/analyze-values",
-  "/api/projects/{project_id}/scene/geometry",
-  "/api/projects/{project_id}/members",
-  "/api/projects/{project_id}/model/connections",
-  "/api/projects/{project_id}/model/projection",
-  "/api/projects/{project_id}/model/attachment-defaults",
-  "/api/projects/{project_id}/model/fields",
-  "/api/projects/{project_id}/model/evaluate-model",
-  "/api/projects/{project_id}/files/read",
-  "/api/projects/{project_id}/members/name",
   "/api/execution/task-trials/sample"
 ];
 
@@ -11076,17 +11367,17 @@ function arrayScalarInvalid(value: unknown, dtype: string, nonfinite: string): b
   return dtype in floatMax && Math.abs(value) > floatMax[dtype];
 }
 
-export const AcausalConnectionSpecSchema: z.ZodType<AcausalConnectionSpec> = z.lazy(() =>
+export const AcausalConnectionSpecSchema: z.ZodType<AcausalConnectionSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "a": z.tuple([z.string(), z.string()]),
     "b": z.tuple([z.string(), z.string()]),
   }).strict().superRefine((value, ctx) => { if (value.a[0] === value.b[0] && value.a[1] === value.b[1]) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "AcausalConnectionSpec endpoints must be distinct" }); })
 );
 
-export const AcausalGraphSpecSchema: z.ZodType<AcausalGraphSpec> = z.lazy(() =>
+export const AcausalGraphSpecSchema: z.ZodType<AcausalGraphSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "schema_id": z.literal("feedbax.spec.acausal_graph").optional(),
-    "schema_version": z.literal("feedbax.spec.acausal_graph.v2").optional(),
+    "schema_id": z.literal("feedbax.spec.acausal_graph").default("feedbax.spec.acausal_graph"),
+    "schema_version": z.literal("feedbax.spec.acausal_graph.v2").default("feedbax.spec.acausal_graph.v2"),
     "physical_domain": z.union([z.literal("translational"), z.literal("rotational"), z.literal("planar_multibody"), z.literal("spatial_multibody")]),
     "nodes": z.record(z.string(), ComponentSpecSchema).optional(),
     "connections": z.array(AcausalConnectionSpecSchema).optional(),
@@ -11099,7 +11390,7 @@ export const AcausalGraphSpecSchema: z.ZodType<AcausalGraphSpec> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.acausal_graph", "schema_version": "feedbax.spec.acausal_graph.v2", "nodes": {}, "connections": [], "wrap_geometries": {}}, ...input }; if ((value.physical_domain === 'spatial_multibody') !== (value.mujoco_asset != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A MuJoCo asset binding is required exactly for spatial multibody" }); if (value.physical_domain !== 'planar_multibody' && (value.planar_dynamics != null || value.solver.planar_substeps != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Planar dynamics and substeps require planar multibody" }); if (value.physical_domain !== 'planar_multibody' && Object.keys(value.wrap_geometries ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wrap geometry overlays require a planar multibody graph" }); if (Object.values(value.nodes ?? {}).some((node) => Object.values(node.params ?? {}).some(containsArrayValueEnvelope))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "AcausalGraphSpec does not support component-param array value schemas" }); })
 );
 
-export const AcceleratorUnavailableSchema: z.ZodType<AcceleratorUnavailable> = z.lazy(() =>
+export const AcceleratorUnavailableSchema: z.ZodType<AcceleratorUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("runtime_unavailable"),
     "at": PlaceSchema.optional(),
@@ -11107,14 +11398,14 @@ export const AcceleratorUnavailableSchema: z.ZodType<AcceleratorUnavailable> = z
   }).strict()
 );
 
-export const ActivityReleaseDiffersSchema: z.ZodType<ActivityReleaseDiffers> = z.lazy(() =>
+export const ActivityReleaseDiffersSchema: z.ZodType<ActivityReleaseDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("activity_release_differs"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AddComponentSchema: z.ZodType<AddComponent> = z.lazy(() =>
+export const AddComponentSchema: z.ZodType<AddComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add_component"),
     "graph": ModelAddressSchema,
@@ -11126,7 +11417,7 @@ export const AddComponentSchema: z.ZodType<AddComponent> = z.lazy(() =>
   }).strict()
 );
 
-export const AddIndexValueSchema: z.ZodType<AddIndexValue> = z.lazy(() =>
+export const AddIndexValueSchema: z.ZodType<AddIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -11138,7 +11429,7 @@ export const AddIndexValueSchema: z.ZodType<AddIndexValue> = z.lazy(() =>
   }).strict()
 );
 
-export const AddMemberSchema: z.ZodType<AddMember> = z.lazy(() =>
+export const AddMemberSchema: z.ZodType<AddMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add"),
     "member": MemberSchema,
@@ -11149,7 +11440,7 @@ export const AddMemberSchema: z.ZodType<AddMember> = z.lazy(() =>
   }).strict()
 );
 
-export const AddModelAttachmentSchema: z.ZodType<AddModelAttachment> = z.lazy(() =>
+export const AddModelAttachmentSchema: z.ZodType<AddModelAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "op": z.literal("add"),
@@ -11158,7 +11449,7 @@ export const AddModelAttachmentSchema: z.ZodType<AddModelAttachment> = z.lazy(()
   }).strict().superRefine((value, ctx) => { if (value.address.element.kind !== "attachment") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Expected an attachment address" }); if (value.attachment.kind === "hold" && value.address.element.kind === "attachment" && value.address.element.parent.kind !== "wire") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Hold requires a wire" }); })
 );
 
-export const AddPortSchema: z.ZodType<AddPort> = z.lazy(() =>
+export const AddPortSchema: z.ZodType<AddPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add_port"),
     "graph": ModelAddressSchema,
@@ -11167,7 +11458,7 @@ export const AddPortSchema: z.ZodType<AddPort> = z.lazy(() =>
   }).strict()
 );
 
-export const AddSetEntrySchema: z.ZodType<AddSetEntry> = z.lazy(() =>
+export const AddSetEntrySchema: z.ZodType<AddSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("add_set_entry"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -11177,7 +11468,7 @@ export const AddSetEntrySchema: z.ZodType<AddSetEntry> = z.lazy(() =>
   }).strict().superRefine((value, ctx) => { if ((value.axis == null) === (value.set == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "An entry is added to the Set of an axis or to a named Set" }); })
 );
 
-export const AddValidationColumnSchema: z.ZodType<AddValidationColumn> = z.lazy(() =>
+export const AddValidationColumnSchema: z.ZodType<AddValidationColumn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add_validation_column"),
     "member": z.union([z.literal("variable"), z.literal("epoch")]),
@@ -11185,7 +11476,7 @@ export const AddValidationColumnSchema: z.ZodType<AddValidationColumn> = z.lazy(
   }).strict()
 );
 
-export const AddValidationIndexValueSchema: z.ZodType<AddValidationIndexValue> = z.lazy(() =>
+export const AddValidationIndexValueSchema: z.ZodType<AddValidationIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add_validation_index_value"),
     "trial": z.string(),
@@ -11195,7 +11486,7 @@ export const AddValidationIndexValueSchema: z.ZodType<AddValidationIndexValue> =
   }).strict()
 );
 
-export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(() =>
+export const AddValidationTrialSchema: z.ZodType<AddValidationTrial, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("add_validation_trial"),
     "name": z.string().min(1),
@@ -11203,7 +11494,7 @@ export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(()
   }).strict()
 );
 
-export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing> = z.lazy(() =>
+export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("address_names_nothing"),
     "at": PlaceSchema.optional(),
@@ -11211,7 +11502,7 @@ export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing> = z.lazy(
   }).strict()
 );
 
-export const AdmissionChangedSchema: z.ZodType<AdmissionChanged> = z.lazy(() =>
+export const AdmissionChangedSchema: z.ZodType<AdmissionChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("admission_changed"),
     "at": PlaceSchema.optional(),
@@ -11219,14 +11510,14 @@ export const AdmissionChangedSchema: z.ZodType<AdmissionChanged> = z.lazy(() =>
   }).strict()
 );
 
-export const AdmissionLostSchema: z.ZodType<AdmissionLost> = z.lazy(() =>
+export const AdmissionLostSchema: z.ZodType<AdmissionLost, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("admission_lost"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected> = z.lazy(() =>
+export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("admission_rejected"),
     "at": PlaceSchema.optional(),
@@ -11235,28 +11526,28 @@ export const AdmissionRejectedSchema: z.ZodType<AdmissionRejected> = z.lazy(() =
   }).strict()
 );
 
-export const AdmittedByEarlierReleaseSchema: z.ZodType<AdmittedByEarlierRelease> = z.lazy(() =>
+export const AdmittedByEarlierReleaseSchema: z.ZodType<AdmittedByEarlierRelease, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("admitted_by_earlier_release"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AdmittedElsewhereSchema: z.ZodType<AdmittedElsewhere> = z.lazy(() =>
+export const AdmittedElsewhereSchema: z.ZodType<AdmittedElsewhere, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("admitted_elsewhere"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AgainWithoutRunsSchema: z.ZodType<AgainWithoutRuns> = z.lazy(() =>
+export const AgainWithoutRunsSchema: z.ZodType<AgainWithoutRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("again_without_runs"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AmbiguousRunSchema: z.ZodType<AmbiguousRun> = z.lazy(() =>
+export const AmbiguousRunSchema: z.ZodType<AmbiguousRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("ambiguous_run"),
     "at": PlaceSchema.optional(),
@@ -11264,7 +11555,7 @@ export const AmbiguousRunSchema: z.ZodType<AmbiguousRun> = z.lazy(() =>
   }).strict()
 );
 
-export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
+export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": AnalysisInputsSchema.optional(),
     "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
@@ -11273,11 +11564,11 @@ export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const AnalysisInputsSchema: z.ZodType<AnalysisInputs> = z.lazy(() =>
+export const AnalysisInputsSchema: z.ZodType<AnalysisInputs, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema, AnalyzeDefinitionInputSchema]))
 );
 
-export const AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
+export const AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": AnalysisInputsSchema.optional(),
     "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
@@ -11286,32 +11577,32 @@ export const AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__Docu
   }).strict()
 );
 
-export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(() =>
+export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("dataset"),
     "cardinality": z.union([z.literal("one"), z.literal("many")]).optional(),
   }).strict()
 );
 
-export const AnalyzeDefinitionInputSchema: z.ZodType<AnalyzeDefinitionInput> = z.lazy(() =>
+export const AnalyzeDefinitionInputSchema: z.ZodType<AnalyzeDefinitionInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("definition"),
   }).strict()
 );
 
-export const AnalyzeModelInputSchema: z.ZodType<AnalyzeModelInput> = z.lazy(() =>
+export const AnalyzeModelInputSchema: z.ZodType<AnalyzeModelInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("model"),
   }).strict()
 );
 
-export const AnalyzeTaskInputSchema: z.ZodType<AnalyzeTaskInput> = z.lazy(() =>
+export const AnalyzeTaskInputSchema: z.ZodType<AnalyzeTaskInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("task"),
   }).strict()
 );
 
-export const ApplySetSchema: z.ZodType<ApplySet> = z.lazy(() =>
+export const ApplySetSchema: z.ZodType<ApplySet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("apply_set"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -11320,7 +11611,7 @@ export const ApplySetSchema: z.ZodType<ApplySet> = z.lazy(() =>
   }).strict()
 );
 
-export const AssemblyViewUIStateSchema: z.ZodType<AssemblyViewUIState> = z.lazy(() =>
+export const AssemblyViewUIStateSchema: z.ZodType<AssemblyViewUIState, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "active_view": z.union([z.literal("graph"), z.literal("assembly"), z.literal("split")]).optional(),
     "expanded_rows": z.array(z.string()).optional(),
@@ -11329,7 +11620,7 @@ export const AssemblyViewUIStateSchema: z.ZodType<AssemblyViewUIState> = z.lazy(
   }).strict()
 );
 
-export const AttachmentElementSchema: z.ZodType<AttachmentElement> = z.lazy(() =>
+export const AttachmentElementSchema: z.ZodType<AttachmentElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("attachment"),
     "parent": z.union([WireElementSchema, PortElementSchema]),
@@ -11337,21 +11628,21 @@ export const AttachmentElementSchema: z.ZodType<AttachmentElement> = z.lazy(() =
   }).strict()
 );
 
-export const AttemptAlreadyRunningSchema: z.ZodType<AttemptAlreadyRunning> = z.lazy(() =>
+export const AttemptAlreadyRunningSchema: z.ZodType<AttemptAlreadyRunning, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("attempt_already_running"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AttemptNotOfRowSchema: z.ZodType<AttemptNotOfRow> = z.lazy(() =>
+export const AttemptNotOfRowSchema: z.ZodType<AttemptNotOfRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("attempt_not_of_row"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const AttemptProvenanceSchema: z.ZodType<AttemptProvenance> = z.lazy(() =>
+export const AttemptProvenanceSchema: z.ZodType<AttemptProvenance, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "feedbax_commit": z.string().min(1),
     "feedbax_dirty": z.boolean(),
@@ -11362,26 +11653,26 @@ export const AttemptProvenanceSchema: z.ZodType<AttemptProvenance> = z.lazy(() =
   }).strict()
 );
 
-export const AuthoredCheckpointRuleSchema: z.ZodType<AuthoredCheckpointRule> = z.lazy(() =>
+export const AuthoredCheckpointRuleSchema: z.ZodType<AuthoredCheckpointRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.string(), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, UpdateRuleSchema])
 );
 
-export const AuthoredExpressionTextSchema: z.ZodType<AuthoredExpressionText> = z.lazy(() =>
+export const AuthoredExpressionTextSchema: z.ZodType<AuthoredExpressionText, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().max(8192)
 );
 
-export const AuthoredExpressionValueSchema: z.ZodType<AuthoredExpressionValue> = z.lazy(() =>
+export const AuthoredExpressionValueSchema: z.ZodType<AuthoredExpressionValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ScalarSchema, AuthoredExpressionTextSchema])
 );
 
-export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(() =>
+export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("document"), z.literal("step"), z.literal("variant"), z.literal("presentation"), z.literal("declaration")]),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const AuthoredFileExistsSchema: z.ZodType<AuthoredFileExists> = z.lazy(() =>
+export const AuthoredFileExistsSchema: z.ZodType<AuthoredFileExists, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("authored_file_exists"),
     "at": PlaceSchema.optional(),
@@ -11389,7 +11680,7 @@ export const AuthoredFileExistsSchema: z.ZodType<AuthoredFileExists> = z.lazy(()
   }).strict()
 );
 
-export const AuthoredFileMissingSchema: z.ZodType<AuthoredFileMissing> = z.lazy(() =>
+export const AuthoredFileMissingSchema: z.ZodType<AuthoredFileMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("authored_file_missing"),
     "at": PlaceSchema.optional(),
@@ -11397,7 +11688,7 @@ export const AuthoredFileMissingSchema: z.ZodType<AuthoredFileMissing> = z.lazy(
   }).strict()
 );
 
-export const AuthoredGraphVariationSchema: z.ZodType<AuthoredGraphVariation> = z.lazy(() =>
+export const AuthoredGraphVariationSchema: z.ZodType<AuthoredGraphVariation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("authored_graph_variation"),
     "at": PlaceSchema.optional(),
@@ -11405,36 +11696,36 @@ export const AuthoredGraphVariationSchema: z.ZodType<AuthoredGraphVariation> = z
   }).strict()
 );
 
-export const AuthoredValueSchema: z.ZodType<AuthoredValue> = z.lazy(() =>
+export const AuthoredValueSchema: z.ZodType<AuthoredValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([FollowedValueSchema, jsonValueSchema])
 );
 
-export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_> = z.lazy(() =>
+export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "entries": z.array(StudioAuthoringDeclarationSchema),
     "origins": z.record(z.string(), StudioAuthoringOriginSchema),
   }).strict()
 );
 
-export const AxisSchema: z.ZodType<Axis> = z.lazy(() =>
+export const AxisSchema: z.ZodType<Axis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([NamedAxisSchema, InputAxisSchema, ListedAxisSchema, RangeAxisSchema, SampledAxisSchema, CheckpointRuleAxisSchema, SetAxisSchema])
 );
 
-export const AxisConditionSchema: z.ZodType<AxisCondition> = z.lazy(() =>
+export const AxisConditionSchema: z.ZodType<AxisCondition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "rule": z.string().optional(),
     "rows": z.union([z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).min(1), z.null()]).optional(),
   }).strict()
 );
 
-export const AxisGroupSchema: z.ZodType<AxisGroup> = z.lazy(() =>
+export const AxisGroupSchema: z.ZodType<AxisGroup, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axes": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
     "mode": z.union([z.literal("cross"), z.literal("zip")]),
   }).strict()
 );
 
-export const AxisLabelsSchema: z.ZodType<AxisLabels> = z.lazy(() =>
+export const AxisLabelsSchema: z.ZodType<AxisLabels, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.union([z.string(), z.null()]).optional(),
     "y": z.union([z.string(), z.null()]).optional(),
@@ -11442,11 +11733,11 @@ export const AxisLabelsSchema: z.ZodType<AxisLabels> = z.lazy(() =>
   }).strict()
 );
 
-export const AxisSelectionClauseSchema: z.ZodType<AxisSelectionClause> = z.lazy(() =>
+export const AxisSelectionClauseSchema: z.ZodType<AxisSelectionClause, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SelectedAxisValueSchema).min(1)).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })
 );
 
-export const AxisValueSchema: z.ZodType<AxisValue> = z.lazy(() =>
+export const AxisValueSchema: z.ZodType<AxisValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "task_variables": StoredMembers_StoredVariable_Schema.optional(),
     "task_links": StoredAddressedMembers_StoredMemberKey_Schema.optional(),
@@ -11456,7 +11747,7 @@ export const AxisValueSchema: z.ZodType<AxisValue> = z.lazy(() =>
   }).strict()
 );
 
-export const AxisValueRunsSchema: z.ZodType<AxisValueRuns> = z.lazy(() =>
+export const AxisValueRunsSchema: z.ZodType<AxisValueRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("axis_value"),
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -11464,7 +11755,7 @@ export const AxisValueRunsSchema: z.ZodType<AxisValueRuns> = z.lazy(() =>
   }).strict()
 );
 
-export const BackendExitedSchema: z.ZodType<BackendExited> = z.lazy(() =>
+export const BackendExitedSchema: z.ZodType<BackendExited, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_exited"),
     "at": PlaceSchema.optional(),
@@ -11473,7 +11764,7 @@ export const BackendExitedSchema: z.ZodType<BackendExited> = z.lazy(() =>
   }).strict()
 );
 
-export const BackendFailedSchema: z.ZodType<BackendFailed> = z.lazy(() =>
+export const BackendFailedSchema: z.ZodType<BackendFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_failed"),
     "at": PlaceSchema.optional(),
@@ -11481,14 +11772,14 @@ export const BackendFailedSchema: z.ZodType<BackendFailed> = z.lazy(() =>
   }).strict()
 );
 
-export const BackendUnavailableSchema: z.ZodType<BackendUnavailable> = z.lazy(() =>
+export const BackendUnavailableSchema: z.ZodType<BackendUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const BadExternalContentSchema: z.ZodType<BadExternalContent> = z.lazy(() =>
+export const BadExternalContentSchema: z.ZodType<BadExternalContent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("bad_external_content"),
     "at": PlaceSchema.optional(),
@@ -11496,7 +11787,7 @@ export const BadExternalContentSchema: z.ZodType<BadExternalContent> = z.lazy(()
   }).strict()
 );
 
-export const BadPointerSchema: z.ZodType<BadPointer> = z.lazy(() =>
+export const BadPointerSchema: z.ZodType<BadPointer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("bad_pointer"),
     "at": PlaceSchema.optional(),
@@ -11504,7 +11795,7 @@ export const BadPointerSchema: z.ZodType<BadPointer> = z.lazy(() =>
   }).strict()
 );
 
-export const BadReferenceSchema: z.ZodType<BadReference> = z.lazy(() =>
+export const BadReferenceSchema: z.ZodType<BadReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("bad_reference"),
     "at": PlaceSchema.optional(),
@@ -11513,7 +11804,7 @@ export const BadReferenceSchema: z.ZodType<BadReference> = z.lazy(() =>
   }).strict()
 );
 
-export const BandEncodingsSchema: z.ZodType<BandEncodings> = z.lazy(() =>
+export const BandEncodingsSchema: z.ZodType<BandEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
@@ -11523,7 +11814,7 @@ export const BandEncodingsSchema: z.ZodType<BandEncodings> = z.lazy(() =>
   }).strict()
 );
 
-export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
+export const BandStyleSchema: z.ZodType<BandStyle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
@@ -11534,23 +11825,23 @@ export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
   }).strict()
 );
 
-export const BarrierCheckpointSchema: z.ZodType<BarrierCheckpoint> = z.lazy(() =>
+export const BarrierCheckpointSchema: z.ZodType<BarrierCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "barrier": z.string().min(1),
   }).strict()
 );
 
-export const BaseSchema: z.ZodType<Base> = z.lazy(() =>
+export const BaseSchema: z.ZodType<Base, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([InlineBaseSchema, DocumentReferenceSchema, StepBaseSchema, RunBaseSchema, ExternalBaseSchema])
 );
 
-export const BaseRunsSchema: z.ZodType<BaseRuns> = z.lazy(() =>
+export const BaseRunsSchema: z.ZodType<BaseRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "rule": z.string(),
   }).strict()
 );
 
-export const BasedDocumentSchema: z.ZodType<BasedDocument> = z.lazy(() =>
+export const BasedDocumentSchema: z.ZodType<BasedDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema": z.string().min(1),
     "label": z.string().min(1),
@@ -11559,19 +11850,19 @@ export const BasedDocumentSchema: z.ZodType<BasedDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const BatchCheckpointSchema: z.ZodType<BatchCheckpoint> = z.lazy(() =>
+export const BatchCheckpointSchema: z.ZodType<BatchCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "at": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const BestCheckpointSchema: z.ZodType<BestCheckpoint> = z.lazy(() =>
+export const BestCheckpointSchema: z.ZodType<BestCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "best_by": z.string().min(1),
   }).strict()
 );
 
-export const BlockedInputSchema: z.ZodType<BlockedInput> = z.lazy(() =>
+export const BlockedInputSchema: z.ZodType<BlockedInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("blocked_input"),
     "at": PlaceSchema.optional(),
@@ -11580,7 +11871,7 @@ export const BlockedInputSchema: z.ZodType<BlockedInput> = z.lazy(() =>
   }).strict()
 );
 
-export const BoundRankSchema: z.ZodType<BoundRank> = z.lazy(() =>
+export const BoundRankSchema: z.ZodType<BoundRank, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string().min(1),
     "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$")),
@@ -11588,7 +11879,7 @@ export const BoundRankSchema: z.ZodType<BoundRank> = z.lazy(() =>
   }).strict()
 );
 
-export const BringSignalInSchema: z.ZodType<BringSignalIn> = z.lazy(() =>
+export const BringSignalInSchema: z.ZodType<BringSignalIn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("bring_signal_in"),
     "source_graph": ModelAddressSchema,
@@ -11597,16 +11888,16 @@ export const BringSignalInSchema: z.ZodType<BringSignalIn> = z.lazy(() =>
   }).strict()
 );
 
-export const CallValueSchema: z.ZodType<CallValue> = z.lazy(() =>
+export const CallValueSchema: z.ZodType<CallValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("call").optional(),
+    "kind": z.literal("call").default("call"),
     "function": z.string(),
     "args": z.array(ExpressionSchema).optional(),
     "kwargs": z.record(z.string(), ExpressionSchema).optional(),
   }).strict()
 );
 
-export const CannotResumeSchema: z.ZodType<CannotResume> = z.lazy(() =>
+export const CannotResumeSchema: z.ZodType<CannotResume, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("cannot_resume"),
     "at": PlaceSchema.optional(),
@@ -11615,7 +11906,7 @@ export const CannotResumeSchema: z.ZodType<CannotResume> = z.lazy(() =>
   }).strict()
 );
 
-export const CannotRunRequestSchema: z.ZodType<CannotRunRequest> = z.lazy(() =>
+export const CannotRunRequestSchema: z.ZodType<CannotRunRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("cannot_run"),
     "at": PlaceSchema.optional(),
@@ -11623,21 +11914,21 @@ export const CannotRunRequestSchema: z.ZodType<CannotRunRequest> = z.lazy(() =>
   }).strict()
 );
 
-export const CanvasPositionSpecSchema: z.ZodType<CanvasPositionSpec> = z.lazy(() =>
+export const CanvasPositionSpecSchema: z.ZodType<CanvasPositionSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
   }).strict()
 );
 
-export const CanvasSizeSpecSchema: z.ZodType<CanvasSizeSpec> = z.lazy(() =>
+export const CanvasSizeSpecSchema: z.ZodType<CanvasSizeSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "width": z.number().finite(),
     "height": z.number().finite(),
   }).strict()
 );
 
-export const CanvasViewportSpecSchema: z.ZodType<CanvasViewportSpec> = z.lazy(() =>
+export const CanvasViewportSpecSchema: z.ZodType<CanvasViewportSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
@@ -11645,7 +11936,7 @@ export const CanvasViewportSpecSchema: z.ZodType<CanvasViewportSpec> = z.lazy(()
   }).strict()
 );
 
-export const CellSchema: z.ZodType<Cell> = z.lazy(() =>
+export const CellSchema: z.ZodType<Cell, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "first_epoch": z.string(),
@@ -11654,7 +11945,7 @@ export const CellSchema: z.ZodType<Cell> = z.lazy(() =>
   }).strict()
 );
 
-export const ChangeModelAttachmentSchema: z.ZodType<ChangeModelAttachment> = z.lazy(() =>
+export const ChangeModelAttachmentSchema: z.ZodType<ChangeModelAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "op": z.literal("change"),
@@ -11663,7 +11954,7 @@ export const ChangeModelAttachmentSchema: z.ZodType<ChangeModelAttachment> = z.l
   }).strict().superRefine((value, ctx) => { if (value.address.element.kind !== "attachment") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Expected an attachment address" }); })
 );
 
-export const CheckoutRemovedSchema: z.ZodType<CheckoutRemoved> = z.lazy(() =>
+export const CheckoutRemovedSchema: z.ZodType<CheckoutRemoved, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkout_removed"),
     "at": PlaceSchema.optional(),
@@ -11671,20 +11962,20 @@ export const CheckoutRemovedSchema: z.ZodType<CheckoutRemoved> = z.lazy(() =>
   }).strict()
 );
 
-export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches> = z.lazy(() =>
+export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "batches": z.array(z.number().int().safe().min(0).max(9007199254740991)).min(1).max(64),
   }).strict()
 );
 
-export const CheckpointCadenceSchema: z.ZodType<CheckpointCadence> = z.lazy(() =>
+export const CheckpointCadenceSchema: z.ZodType<CheckpointCadence, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "every_k": z.number().int().safe().gt(0).max(9007199254740991),
     "through": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 );
 
-export const CheckpointIncompatibleSchema: z.ZodType<CheckpointIncompatible> = z.lazy(() =>
+export const CheckpointIncompatibleSchema: z.ZodType<CheckpointIncompatible, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("incompatible_checkpoint"),
     "at": PlaceSchema.optional(),
@@ -11692,7 +11983,7 @@ export const CheckpointIncompatibleSchema: z.ZodType<CheckpointIncompatible> = z
   }).strict()
 );
 
-export const CheckpointMethodNeededSchema: z.ZodType<CheckpointMethodNeeded> = z.lazy(() =>
+export const CheckpointMethodNeededSchema: z.ZodType<CheckpointMethodNeeded, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_method_needed"),
     "at": PlaceSchema.optional(),
@@ -11700,7 +11991,7 @@ export const CheckpointMethodNeededSchema: z.ZodType<CheckpointMethodNeeded> = z
   }).strict()
 );
 
-export const CheckpointMisfitSchema: z.ZodType<CheckpointMisfit> = z.lazy(() =>
+export const CheckpointMisfitSchema: z.ZodType<CheckpointMisfit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_misfit"),
     "at": PlaceSchema.optional(),
@@ -11708,7 +11999,7 @@ export const CheckpointMisfitSchema: z.ZodType<CheckpointMisfit> = z.lazy(() =>
   }).strict()
 );
 
-export const CheckpointReplicatesDifferSchema: z.ZodType<CheckpointReplicatesDiffer> = z.lazy(() =>
+export const CheckpointReplicatesDifferSchema: z.ZodType<CheckpointReplicatesDiffer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_replicates_differ"),
     "at": PlaceSchema.optional(),
@@ -11716,11 +12007,11 @@ export const CheckpointReplicatesDifferSchema: z.ZodType<CheckpointReplicatesDif
   }).strict()
 );
 
-export const CheckpointRuleSchema: z.ZodType<CheckpointRule> = z.lazy(() =>
+export const CheckpointRuleSchema: z.ZodType<CheckpointRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ValidCheckpointRuleSchema, UnresolvedValueSchema])
 );
 
-export const CheckpointRuleAxisSchema: z.ZodType<CheckpointRuleAxis> = z.lazy(() =>
+export const CheckpointRuleAxisSchema: z.ZodType<CheckpointRuleAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -11730,21 +12021,21 @@ export const CheckpointRuleAxisSchema: z.ZodType<CheckpointRuleAxis> = z.lazy(()
   }).strict()
 );
 
-export const CheckpointStateMismatchSchema: z.ZodType<CheckpointStateMismatch> = z.lazy(() =>
+export const CheckpointStateMismatchSchema: z.ZodType<CheckpointStateMismatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_state_mismatch"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const CheckpointUnavailableSchema: z.ZodType<CheckpointUnavailable> = z.lazy(() =>
+export const CheckpointUnavailableSchema: z.ZodType<CheckpointUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const CheckpointUnreadableSchema: z.ZodType<CheckpointUnreadable> = z.lazy(() =>
+export const CheckpointUnreadableSchema: z.ZodType<CheckpointUnreadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoint_unreadable"),
     "at": PlaceSchema.optional(),
@@ -11752,7 +12043,7 @@ export const CheckpointUnreadableSchema: z.ZodType<CheckpointUnreadable> = z.laz
   }).strict()
 );
 
-export const CheckpointsNotSavedSchema: z.ZodType<CheckpointsNotSaved> = z.lazy(() =>
+export const CheckpointsNotSavedSchema: z.ZodType<CheckpointsNotSaved, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("checkpoints_not_saved"),
     "at": PlaceSchema.optional(),
@@ -11760,18 +12051,18 @@ export const CheckpointsNotSavedSchema: z.ZodType<CheckpointsNotSaved> = z.lazy(
   }).strict()
 );
 
-export const CloseWhenIdleSchema: z.ZodType<CloseWhenIdle> = z.lazy(() =>
+export const CloseWhenIdleSchema: z.ZodType<CloseWhenIdle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("close-when-idle").optional(),
+    "kind": z.literal("close-when-idle"),
     "seconds": z.number().int().safe().gt(0),
   }).strict()
 );
 
-export const CodeDifferenceSchema: z.ZodType<CodeDifference> = z.lazy(() =>
+export const CodeDifferenceSchema: z.ZodType<CodeDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SourceDifferenceSchema, RegistryDifferenceSchema])
 );
 
-export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
+export const CollapseGraphSchema: z.ZodType<CollapseGraph, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("collapse_graph"),
     "graph": ModelAddressSchema,
@@ -11779,7 +12070,7 @@ export const CollapseGraphSchema: z.ZodType<CollapseGraph> = z.lazy(() =>
   }).strict()
 );
 
-export const CollectedAttemptUnreadableSchema: z.ZodType<CollectedAttemptUnreadable> = z.lazy(() =>
+export const CollectedAttemptUnreadableSchema: z.ZodType<CollectedAttemptUnreadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("collected_attempt_unreadable"),
     "at": PlaceSchema.optional(),
@@ -11787,25 +12078,25 @@ export const CollectedAttemptUnreadableSchema: z.ZodType<CollectedAttemptUnreada
   }).strict()
 );
 
-export const CollectionDiffersSchema: z.ZodType<CollectionDiffers> = z.lazy(() =>
+export const CollectionDiffersSchema: z.ZodType<CollectionDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("collection_conflict"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
+export const ColorEncodingSchema: z.ZodType<ColorEncoding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "field": z.union([NameSchema, VariableBindingSchema]),
     "scale": NameSchema,
   }).strict()
 );
 
-export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
+export const CombinationSchema: z.ZodType<Combination, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
 );
 
-export const CommandFailedSchema: z.ZodType<CommandFailed> = z.lazy(() =>
+export const CommandFailedSchema: z.ZodType<CommandFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("command_failed"),
     "at": PlaceSchema.optional(),
@@ -11813,7 +12104,7 @@ export const CommandFailedSchema: z.ZodType<CommandFailed> = z.lazy(() =>
   }).strict()
 );
 
-export const CompilationFailedSchema: z.ZodType<CompilationFailed> = z.lazy(() =>
+export const CompilationFailedSchema: z.ZodType<CompilationFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("compilation_failed"),
     "at": PlaceSchema.optional(),
@@ -11821,7 +12112,7 @@ export const CompilationFailedSchema: z.ZodType<CompilationFailed> = z.lazy(() =
   }).strict()
 );
 
-export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(() =>
+export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.component_definition").optional(),
     "schema_version": z.literal("feedbax.spec.component_definition.v4").optional(),
@@ -11856,7 +12147,7 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
   }).strict()
 );
 
-export const ComponentDetailResponseSchema: z.ZodType<ComponentDetailResponse> = z.lazy(() =>
+export const ComponentDetailResponseSchema: z.ZodType<ComponentDetailResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
     "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
@@ -11864,21 +12155,21 @@ export const ComponentDetailResponseSchema: z.ZodType<ComponentDetailResponse> =
   }).strict()
 );
 
-export const ComponentElementSchema: z.ZodType<ComponentElement> = z.lazy(() =>
+export const ComponentElementSchema: z.ZodType<ComponentElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("component"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline> = z.lazy(() =>
+export const ComponentHeadlineSchema: z.ZodType<ComponentHeadline, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string(),
     "field": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const ComponentIdentitySchema: z.ZodType<ComponentIdentity> = z.lazy(() =>
+export const ComponentIdentitySchema: z.ZodType<ComponentIdentity, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "type_id": z.string(),
     "owner": z.union([z.string(), z.null()]).optional(),
@@ -11890,7 +12181,7 @@ export const ComponentIdentitySchema: z.ZodType<ComponentIdentity> = z.lazy(() =
   }).strict()
 );
 
-export const ComponentListPayloadSchema: z.ZodType<ComponentListPayload> = z.lazy(() =>
+export const ComponentListPayloadSchema: z.ZodType<ComponentListPayload, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
     "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
@@ -11898,7 +12189,7 @@ export const ComponentListPayloadSchema: z.ZodType<ComponentListPayload> = z.laz
   }).strict()
 );
 
-export const ComponentListResponseSchema: z.ZodType<ComponentListResponse> = z.lazy(() =>
+export const ComponentListResponseSchema: z.ZodType<ComponentListResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
     "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
@@ -11906,14 +12197,14 @@ export const ComponentListResponseSchema: z.ZodType<ComponentListResponse> = z.l
   }).strict()
 );
 
-export const ComponentMissingSchema: z.ZodType<ComponentMissing> = z.lazy(() =>
+export const ComponentMissingSchema: z.ZodType<ComponentMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("component_missing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ComponentPortAddressSchema: z.ZodType<ComponentPortAddress> = z.lazy(() =>
+export const ComponentPortAddressSchema: z.ZodType<ComponentPortAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("component"),
     "component": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
@@ -11922,7 +12213,7 @@ export const ComponentPortAddressSchema: z.ZodType<ComponentPortAddress> = z.laz
   }).strict()
 );
 
-export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
+export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("component"),
     "component": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
@@ -11930,13 +12221,13 @@ export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
   }).strict()
 );
 
-export const ComponentRequestSchema: z.ZodType<ComponentRequest> = z.lazy(() =>
+export const ComponentRequestSchema: z.ZodType<ComponentRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string(),
   }).strict()
 );
 
-export const ComponentSpecSchema: z.ZodType<ComponentSpec> = z.lazy(() =>
+export const ComponentSpecSchema: z.ZodType<ComponentSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "type": z.string(),
     "params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema), z.null()])).optional(),
@@ -11946,11 +12237,11 @@ export const ComponentSpecSchema: z.ZodType<ComponentSpec> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"params": {}, "input_ports": [], "output_ports": []}, ...input }; if (Object.values(value.params ?? {}).some(invalidTypedParamEnvelope)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "typed component parameter envelopes must satisfy their declared schema" }); })
 );
 
-export const ComponentToPlaceSchema: z.ZodType<ComponentToPlace> = z.lazy(() =>
+export const ComponentToPlaceSchema: z.ZodType<ComponentToPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.union([StoredLeafComponentSchema, StoredCompositeComponentSchema]), RegisteredComponentSchema])
 );
 
-export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(() =>
+export const CompositeComponentSchema: z.ZodType<CompositeComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("composite"),
     "name": z.string().min(1),
@@ -11962,7 +12253,7 @@ export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(()
   }).strict().superRefine((input, ctx) => { const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input }; if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 );
 
-export const CompositeElementSchema: z.ZodType<CompositeElement> = z.lazy(() =>
+export const CompositeElementSchema: z.ZodType<CompositeElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "base": z.union([InlineAnalysisSchema, DocumentReferenceSchema]),
     "differences": DifferencesSchema.optional(),
@@ -11972,11 +12263,11 @@ export const CompositeElementSchema: z.ZodType<CompositeElement> = z.lazy(() =>
   }).strict()
 );
 
-export const ComputeSlotsSchema: z.ZodType<ComputeSlots> = z.lazy(() =>
+export const ComputeSlotsSchema: z.ZodType<ComputeSlots, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.number().int().safe().min(1).max(64)
 );
 
-export const ConnectPhysicalSchema: z.ZodType<ConnectPhysical> = z.lazy(() =>
+export const ConnectPhysicalSchema: z.ZodType<ConnectPhysical, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("connect_physical"),
     "graph": ModelAddressSchema,
@@ -11984,7 +12275,7 @@ export const ConnectPhysicalSchema: z.ZodType<ConnectPhysical> = z.lazy(() =>
   }).strict()
 );
 
-export const ConnectSignalSchema: z.ZodType<ConnectSignal> = z.lazy(() =>
+export const ConnectSignalSchema: z.ZodType<ConnectSignal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("connect"),
     "graph": ModelAddressSchema,
@@ -11996,7 +12287,7 @@ export const ConnectSignalSchema: z.ZodType<ConnectSignal> = z.lazy(() =>
   }).strict()
 );
 
-export const ConnectTaskSignalSchema: z.ZodType<ConnectTaskSignal> = z.lazy(() =>
+export const ConnectTaskSignalSchema: z.ZodType<ConnectTaskSignal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("connect_task_signal"),
     "graph": ModelAddressSchema,
@@ -12007,7 +12298,7 @@ export const ConnectTaskSignalSchema: z.ZodType<ConnectTaskSignal> = z.lazy(() =
   }).strict()
 );
 
-export const ConstantArrayValueSpecSchema: z.ZodType<ConstantArrayValueSpec> = z.lazy(() =>
+export const ConstantArrayValueSpecSchema: z.ZodType<ConstantArrayValueSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.component_param.array_value"),
     "schema_version": z.literal("feedbax.spec.component_param.array_value.v1"),
@@ -12019,11 +12310,11 @@ export const ConstantArrayValueSpecSchema: z.ZodType<ConstantArrayValueSpec> = z
   }).strict().superRefine((value, ctx) => { if (arrayScalarInvalid(value.value, value.dtype, value.nonfinite)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "constant array value must match dtype and non-finite policy" }); })
 );
 
-export const ContentObjectRefSchema: z.ZodType<ContentObjectRef> = z.lazy(() =>
+export const ContentObjectRefSchema: z.ZodType<ContentObjectRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.tuple([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.number().int().safe().min(0)])
 );
 
-export const ContentRefSchema: z.ZodType<ContentRef> = z.lazy(() =>
+export const ContentRefSchema: z.ZodType<ContentRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sha256": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "size": z.number().int().safe().min(0),
@@ -12032,7 +12323,7 @@ export const ContentRefSchema: z.ZodType<ContentRef> = z.lazy(() =>
   }).strict()
 );
 
-export const ContinuousColorScaleSchema: z.ZodType<ContinuousColorScale> = z.lazy(() =>
+export const ContinuousColorScaleSchema: z.ZodType<ContinuousColorScale, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("continuous"),
     "palette": z.union([z.literal("viridis"), z.literal("cividis"), z.literal("plasma"), z.literal("turbo")]).optional(),
@@ -12042,32 +12333,32 @@ export const ContinuousColorScaleSchema: z.ZodType<ContinuousColorScale> = z.laz
   }).strict()
 );
 
-export const CooccurringSetTrialsSchema: z.ZodType<CooccurringSetTrials> = z.lazy(() =>
+export const CooccurringSetTrialsSchema: z.ZodType<CooccurringSetTrials, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("cooccurring"),
     "weights": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), SetEntryPartsSchema).optional(),
   }).strict()
 );
 
-export const CoordinateScalarSchema: z.ZodType<CoordinateScalar> = z.lazy(() =>
+export const CoordinateScalarSchema: z.ZodType<CoordinateScalar, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean(), z.null()])
 );
 
-export const CoordinateValuesSchema: z.ZodType<CoordinateValues> = z.lazy(() =>
+export const CoordinateValuesSchema: z.ZodType<CoordinateValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("coordinate_value").optional(),
+    "kind": z.literal("coordinate_value"),
     "coordinate": z.string().min(1),
   }).strict()
 );
 
-export const CopyComponentsSchema: z.ZodType<CopyComponents> = z.lazy(() =>
+export const CopyComponentsSchema: z.ZodType<CopyComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": z.array(ModelAddressSchema).min(1),
     "op": z.literal("copy"),
   }).strict()
 );
 
-export const CreateNamedDocumentSchema: z.ZodType<CreateNamedDocument> = z.lazy(() =>
+export const CreateNamedDocumentSchema: z.ZodType<CreateNamedDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("document"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -12075,7 +12366,7 @@ export const CreateNamedDocumentSchema: z.ZodType<CreateNamedDocument> = z.lazy(
   }).strict()
 );
 
-export const CreateNamedStepSchema: z.ZodType<CreateNamedStep> = z.lazy(() =>
+export const CreateNamedStepSchema: z.ZodType<CreateNamedStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -12083,14 +12374,14 @@ export const CreateNamedStepSchema: z.ZodType<CreateNamedStep> = z.lazy(() =>
   }).strict()
 );
 
-export const CutComponentsSchema: z.ZodType<CutComponents> = z.lazy(() =>
+export const CutComponentsSchema: z.ZodType<CutComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": z.array(ModelAddressSchema).min(1),
     "op": z.literal("cut"),
   }).strict()
 );
 
-export const DataDerivedAxisRangeSchema: z.ZodType<DataDerivedAxisRange> = z.lazy(() =>
+export const DataDerivedAxisRangeSchema: z.ZodType<DataDerivedAxisRange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.string().optional(),
     "schema_version": z.string().optional(),
@@ -12099,7 +12390,7 @@ export const DataDerivedAxisRangeSchema: z.ZodType<DataDerivedAxisRange> = z.laz
   }).strict()
 );
 
-export const DatasetDescriptorSchema: z.ZodType<DatasetDescriptor> = z.lazy(() =>
+export const DatasetDescriptorSchema: z.ZodType<DatasetDescriptor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.dataset.v1").optional(),
     "dimensions": z.record(NameSchema, DimensionSizeSchema),
@@ -12110,7 +12401,7 @@ export const DatasetDescriptorSchema: z.ZodType<DatasetDescriptor> = z.lazy(() =
   }).strict()
 );
 
-export const DatasetFieldMissingSchema: z.ZodType<DatasetFieldMissing> = z.lazy(() =>
+export const DatasetFieldMissingSchema: z.ZodType<DatasetFieldMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("dataset_field_missing"),
     "at": PlaceSchema.optional(),
@@ -12118,7 +12409,7 @@ export const DatasetFieldMissingSchema: z.ZodType<DatasetFieldMissing> = z.lazy(
   }).strict()
 );
 
-export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
+export const DatasetInputPortSchema: z.ZodType<DatasetInputPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_ids": z.union([z.array(z.string()).min(1), z.literal("any")]),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
@@ -12130,7 +12421,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
     "working": z.array(z.array(z.string())).optional(),
     "label": z.string().regex(new RegExp("\\S")),
-    "kind": z.literal("dataset").optional(),
+    "kind": z.literal("dataset"),
     "reads_across": z.union([ReadsAcrossSchema, z.null()]).optional(),
     "takes": TakesSchema.optional(),
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
@@ -12140,7 +12431,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
   }).strict()
 );
 
-export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =>
+export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_ids": z.union([z.array(z.string()).min(1), z.literal("input")]),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
@@ -12159,7 +12450,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
   }).strict()
 );
 
-export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
+export const DatasetPortSchema: z.ZodType<DatasetPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_ids": z.array(z.string()).min(1),
     "variables": z.record(z.string(), FieldDescriptorSchema).optional(),
@@ -12173,11 +12464,11 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
   }).strict()
 );
 
-export const DatasetSelectorSchema: z.ZodType<DatasetSelector> = z.lazy(() =>
+export const DatasetSelectorSchema: z.ZodType<DatasetSelector, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([DirectDatasetSelectorSchema, CoordinateValuesSchema, DependentDatasetSelectorSchema])
 );
 
-export const DelayAttachmentSchema: z.ZodType<DelayAttachment> = z.lazy(() =>
+export const DelayAttachmentSchema: z.ZodType<DelayAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("delay"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
@@ -12186,35 +12477,35 @@ export const DelayAttachmentSchema: z.ZodType<DelayAttachment> = z.lazy(() =>
   }).strict()
 );
 
-export const DelayInitialTaskSchema: z.ZodType<DelayInitialTask> = z.lazy(() =>
+export const DelayInitialTaskSchema: z.ZodType<DelayInitialTask, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("task"),
     "variable": z.string().min(1),
   }).strict()
 );
 
-export const DelayInitialValueSchema: z.ZodType<DelayInitialValue> = z.lazy(() =>
+export const DelayInitialValueSchema: z.ZodType<DelayInitialValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("value"),
     "value": z.union([z.number().finite(), z.array(z.number().finite()), UnresolvedValueSchema]),
   }).strict()
 );
 
-export const DelayInitialWireSchema: z.ZodType<DelayInitialWire> = z.lazy(() =>
+export const DelayInitialWireSchema: z.ZodType<DelayInitialWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
     "source": z.union([z.union([ComponentPortEndSchema, InputBoundaryEndSchema]), z.null()]).optional(),
   }).strict()
 );
 
-export const DeleteElementsSchema: z.ZodType<DeleteElements> = z.lazy(() =>
+export const DeleteElementsSchema: z.ZodType<DeleteElements, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": z.array(ModelAddressSchema).min(1),
     "op": z.literal("delete"),
   }).strict()
 );
 
-export const DependencyEndedSchema: z.ZodType<DependencyEnded> = z.lazy(() =>
+export const DependencyEndedSchema: z.ZodType<DependencyEnded, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("dependency_ended"),
     "at": PlaceSchema.optional(),
@@ -12222,15 +12513,15 @@ export const DependencyEndedSchema: z.ZodType<DependencyEnded> = z.lazy(() =>
   }).strict()
 );
 
-export const DependentDatasetSelectorSchema: z.ZodType<DependentDatasetSelector> = z.lazy(() =>
+export const DependentDatasetSelectorSchema: z.ZodType<DependentDatasetSelector, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("by_setting").optional(),
+    "kind": z.literal("by_setting"),
     "setting": SelectorSettingSchema,
     "selector": DirectDatasetSelectorSchema,
   }).strict()
 );
 
-export const DerivedDimensionRuleSpecSchema: z.ZodType<DerivedDimensionRuleSpec> = z.lazy(() =>
+export const DerivedDimensionRuleSpecSchema: z.ZodType<DerivedDimensionRuleSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "node": z.string(),
     "param": z.string(),
@@ -12241,33 +12532,33 @@ export const DerivedDimensionRuleSpecSchema: z.ZodType<DerivedDimensionRuleSpec>
   }).strict()
 );
 
-export const DesktopUnauthorisedSchema: z.ZodType<DesktopUnauthorised> = z.lazy(() =>
+export const DesktopUnauthorisedSchema: z.ZodType<DesktopUnauthorised, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("desktop_unauthorised"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const DetachMemberSchema: z.ZodType<DetachMember> = z.lazy(() =>
+export const DetachMemberSchema: z.ZodType<DetachMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("detach"),
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const DifferencePointerSchema: z.ZodType<DifferencePointer> = z.lazy(() =>
+export const DifferencePointerSchema: z.ZodType<DifferencePointer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().min(1).regex(new RegExp("^(?:/(?:[^~/]|~[01])*)*$"))
 );
 
-export const DifferencesSchema: z.ZodType<Differences> = z.lazy(() =>
+export const DifferencesSchema: z.ZodType<Differences, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(DifferencePointerSchema, DocumentDifferenceSchema)
 );
 
-export const DimensionSizeSchema: z.ZodType<DimensionSize> = z.lazy(() =>
+export const DimensionSizeSchema: z.ZodType<DimensionSize, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.number().int().safe().min(0)
 );
 
-export const DimensionsSchema: z.ZodType<Dimensions> = z.lazy(() =>
+export const DimensionsSchema: z.ZodType<Dimensions, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "length": z.number().int().safe().optional(),
     "mass": z.number().int().safe().optional(),
@@ -12280,22 +12571,22 @@ export const DimensionsSchema: z.ZodType<Dimensions> = z.lazy(() =>
   }).strict()
 );
 
-export const DirectDatasetSelectorSchema: z.ZodType<DirectDatasetSelector> = z.lazy(() =>
+export const DirectDatasetSelectorSchema: z.ZodType<DirectDatasetSelector, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables")])
 );
 
-export const DocumentSchema: z.ZodType<Document> = z.lazy(() =>
+export const DocumentSchema: z.ZodType<Document, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([RootDocumentSchema, BasedDocumentSchema])
 );
 
-export const DocumentBaseSchema: z.ZodType<DocumentBase> = z.lazy(() =>
+export const DocumentBaseSchema: z.ZodType<DocumentBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 );
 
-export const DocumentCycleSchema: z.ZodType<DocumentCycle> = z.lazy(() =>
+export const DocumentCycleSchema: z.ZodType<DocumentCycle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("document_cycle"),
     "at": PlaceSchema.optional(),
@@ -12303,19 +12594,19 @@ export const DocumentCycleSchema: z.ZodType<DocumentCycle> = z.lazy(() =>
   }).strict()
 );
 
-export const DocumentDifferenceSchema: z.ZodType<DocumentDifference> = z.lazy(() =>
+export const DocumentDifferenceSchema: z.ZodType<DocumentDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SetDocumentValueSchema, RemoveDocumentValueSchema, OrderDocumentMembersSchema])
 );
 
-export const DocumentEditSchema: z.ZodType<DocumentEdit> = z.lazy(() =>
+export const DocumentEditSchema: z.ZodType<DocumentEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SetProjectValueSchema, RemoveProjectValueSchema, OrderProjectValueSchema, EnsureDocumentCollectionSchema])
 );
 
-export const DocumentInputReferenceSchema: z.ZodType<DocumentInputReference> = z.lazy(() =>
+export const DocumentInputReferenceSchema: z.ZodType<DocumentInputReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([InitialModelReference_DocumentReference_Schema, TaskDocumentReference_DocumentReference_Schema, ObjectiveDocumentReference_DocumentReference_Schema, LoadedModelReferenceSchema])
 );
 
-export const DocumentPresentationSchema: z.ZodType<DocumentPresentation> = z.lazy(() =>
+export const DocumentPresentationSchema: z.ZodType<DocumentPresentation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "positions": z.record(z.string(), PresentationPositionSchema).optional(),
     "camera": z.union([PresentationCameraSchema, z.null()]).optional(),
@@ -12325,7 +12616,7 @@ export const DocumentPresentationSchema: z.ZodType<DocumentPresentation> = z.laz
   }).strict()
 );
 
-export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =>
+export const DocumentReferenceSchema: z.ZodType<DocumentReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().regex(new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_][A-Za-z0-9_-]*$"))]),
     "pointer": z.union([PointerSchema, z.null()]).optional(),
@@ -12333,17 +12624,17 @@ export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =
   }).strict()
 );
 
-export const DocumentSubjectSchema: z.ZodType<DocumentSubject> = z.lazy(() =>
+export const DocumentSubjectSchema: z.ZodType<DocumentSubject, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([InitialModelReference_DocumentReference_Schema, LoadedModelReferenceSchema])
 );
 
-export const DrawCadenceSchema: z.ZodType<DrawCadence> = z.lazy(() =>
+export const DrawCadenceSchema: z.ZodType<DrawCadence, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("run"), z.literal("trial")])
 );
 
-export const DrawValueSchema: z.ZodType<DrawValue> = z.lazy(() =>
+export const DrawValueSchema: z.ZodType<DrawValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("draw").optional(),
+    "kind": z.literal("draw").default("draw"),
     "family": z.string(),
     "args": z.array(ExpressionSchema),
     "per": DrawCadenceSchema.optional(),
@@ -12351,14 +12642,14 @@ export const DrawValueSchema: z.ZodType<DrawValue> = z.lazy(() =>
   }).strict()
 );
 
-export const DuplicateComponentsSchema: z.ZodType<DuplicateComponents> = z.lazy(() =>
+export const DuplicateComponentsSchema: z.ZodType<DuplicateComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": z.array(ModelAddressSchema).min(1),
     "op": z.literal("duplicate"),
   }).strict()
 );
 
-export const DuplicateMemberSchema: z.ZodType<DuplicateMember> = z.lazy(() =>
+export const DuplicateMemberSchema: z.ZodType<DuplicateMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("duplicate"),
     "family": MemberFamilySchema,
@@ -12367,7 +12658,7 @@ export const DuplicateMemberSchema: z.ZodType<DuplicateMember> = z.lazy(() =>
   }).strict()
 );
 
-export const DuplicateRunSchema: z.ZodType<DuplicateRun> = z.lazy(() =>
+export const DuplicateRunSchema: z.ZodType<DuplicateRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
@@ -12377,7 +12668,7 @@ export const DuplicateRunSchema: z.ZodType<DuplicateRun> = z.lazy(() =>
   }).strict()
 );
 
-export const DuplicateSetEntrySchema: z.ZodType<DuplicateSetEntry> = z.lazy(() =>
+export const DuplicateSetEntrySchema: z.ZodType<DuplicateSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -12386,7 +12677,7 @@ export const DuplicateSetEntrySchema: z.ZodType<DuplicateSetEntry> = z.lazy(() =
   }).strict()
 );
 
-export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =>
+export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count_param": z.union([z.string().min(1), z.null()]).optional(),
     "count_mode": z.union([z.literal("integer"), z.literal("sequence_length"), z.literal("names")]),
@@ -12405,35 +12696,35 @@ export const DynamicPortPolicySchema: z.ZodType<DynamicPortPolicy> = z.lazy(() =
   }).strict().superRefine((input, ctx) => { const value = { ...{"input_name_params": [], "output_name_params": [], "fixed_input_ports": [], "fixed_output_ports": [], "generated_index_origin": 0, "minimum_count": 1, "interchangeable": false}, ...input }; if (value.count_mode === 'names' && (value.count_param != null || value.direction != null || value.generated_name_template != null || !(value.input_name_params?.length || value.output_name_params?.length) || hasDuplicate(value.input_name_params ?? []) || hasDuplicate(value.output_name_params ?? []) || value.input_name_params?.some((name) => !name) || value.output_name_params?.some((name) => !name))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Named dynamic ports require name parameters and cannot declare a count/generated layout" }); if (value.count_mode !== 'names' && (value.count_param == null || value.direction == null || value.generated_name_template == null || !!value.input_name_params?.length || !!value.output_name_params?.length)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Count-based dynamic ports require count, direction and template only" }); if (value.count_mode !== 'names' && (value.generated_name_template == null || !validGeneratedPortTemplate(value.generated_name_template))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "generated_name_template must contain only the {index} replacement field" }); if (hasDuplicate(value.fixed_input_ports ?? []) || hasDuplicate(value.fixed_output_ports ?? []) || value.fixed_input_ports?.some((name) => name.length === 0) || value.fixed_output_ports?.some((name) => name.length === 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "fixed dynamic port names must be unique and non-empty" }); if (value.auto_resize_minimum != null && (value.direction !== 'input' || value.count_mode !== 'integer' || value.auto_resize_minimum < (value.minimum_count ?? 1))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "auto resize requires integer input arity and a valid minimum" }); if (value.concatenate_to_output != null && (value.direction !== 'input' || !value.fixed_output_ports?.includes(value.concatenate_to_output))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "concatenation requires dynamic inputs and a fixed output port" }); })
 );
 
-export const EdgeRoutingSchema: z.ZodType<EdgeRouting> = z.lazy(() =>
+export const EdgeRoutingSchema: z.ZodType<EdgeRouting, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "style": z.union([z.literal("bezier"), z.literal("elbow")]).optional(),
     "points": z.array(EdgeRoutingPointSchema).optional(),
   }).strict()
 );
 
-export const EdgeRoutingPointSchema: z.ZodType<EdgeRoutingPoint> = z.lazy(() =>
+export const EdgeRoutingPointSchema: z.ZodType<EdgeRoutingPoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
   }).strict()
 );
 
-export const EdgeUIStateSchema: z.ZodType<EdgeUIState> = z.lazy(() =>
+export const EdgeUIStateSchema: z.ZodType<EdgeUIState, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "routing": EdgeRoutingSchema,
   }).strict()
 );
 
-export const EditDifferencesSchema: z.ZodType<EditDifferences> = z.lazy(() =>
+export const EditDifferencesSchema: z.ZodType<EditDifferences, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(DifferencePointerSchema, z.union([SetDocumentValueSchema, RemoveDocumentValueSchema]))
 );
 
-export const EndSchema: z.ZodType<End> = z.lazy(() =>
+export const EndSchema: z.ZodType<End, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([LengthSchema, RestSchema, UntilSchema])
 );
 
-export const EnsureDocumentCollectionSchema: z.ZodType<EnsureDocumentCollection> = z.lazy(() =>
+export const EnsureDocumentCollectionSchema: z.ZodType<EnsureDocumentCollection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("ensure"),
     "path": DifferencePointerSchema,
@@ -12441,14 +12732,14 @@ export const EnsureDocumentCollectionSchema: z.ZodType<EnsureDocumentCollection>
   }).strict()
 );
 
-export const EnvironmentChangedSchema: z.ZodType<EnvironmentChanged> = z.lazy(() =>
+export const EnvironmentChangedSchema: z.ZodType<EnvironmentChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("environment_lock_mismatch"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const EnvironmentDifferenceSchema: z.ZodType<EnvironmentDifference> = z.lazy(() =>
+export const EnvironmentDifferenceSchema: z.ZodType<EnvironmentDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "distribution": z.string().min(1),
     "before": z.string().min(1),
@@ -12456,7 +12747,7 @@ export const EnvironmentDifferenceSchema: z.ZodType<EnvironmentDifference> = z.l
   }).strict()
 );
 
-export const EpochSchema: z.ZodType<Epoch> = z.lazy(() =>
+export const EpochSchema: z.ZodType<Epoch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -12464,11 +12755,11 @@ export const EpochSchema: z.ZodType<Epoch> = z.lazy(() =>
   }).strict()
 );
 
-export const EpochEndSchema: z.ZodType<EpochEnd> = z.lazy(() =>
+export const EpochEndSchema: z.ZodType<EpochEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
 );
 
-export const EpochStepsSchema: z.ZodType<EpochSteps> = z.lazy(() =>
+export const EpochStepsSchema: z.ZodType<EpochSteps, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "least": z.number().int().safe().min(0),
     "nominal": z.number().int().safe().min(0),
@@ -12476,14 +12767,14 @@ export const EpochStepsSchema: z.ZodType<EpochSteps> = z.lazy(() =>
   }).strict()
 );
 
-export const ErrorBoundsSchema: z.ZodType<ErrorBounds> = z.lazy(() =>
+export const ErrorBoundsSchema: z.ZodType<ErrorBounds, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "lower": z.union([NameSchema, VariableBindingSchema]),
     "upper": z.union([NameSchema, VariableBindingSchema]),
   }).strict()
 );
 
-export const EvaluateModelRequestSchema: z.ZodType<EvaluateModelRequest> = z.lazy(() =>
+export const EvaluateModelRequestSchema: z.ZodType<EvaluateModelRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
@@ -12491,7 +12782,7 @@ export const EvaluateModelRequestSchema: z.ZodType<EvaluateModelRequest> = z.laz
   }).strict()
 );
 
-export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(() =>
+export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "editable": z.boolean(),
@@ -12503,25 +12794,25 @@ export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(()
   }).strict()
 );
 
-export const ExecutionTargetsSchema: z.ZodType<ExecutionTargets> = z.lazy(() =>
+export const ExecutionTargetsSchema: z.ZodType<ExecutionTargets, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "default": z.literal("local"),
     "targets": z.array(TargetOptionSchema),
   }).strict()
 );
 
-export const ExplicitRunRequiredSchema: z.ZodType<ExplicitRunRequired> = z.lazy(() =>
+export const ExplicitRunRequiredSchema: z.ZodType<ExplicitRunRequired, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("explicit_run_required"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ExpressionSchema: z.ZodType<Expression> = z.lazy(() =>
+export const ExpressionSchema: z.ZodType<Expression, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([LiteralValueSchema, NameValueSchema, CallValueSchema, DrawValueSchema, SequenceValueSchema, UnresolvedValueSchema])
 );
 
-export const ExpressionAritySchema: z.ZodType<ExpressionArity> = z.lazy(() =>
+export const ExpressionAritySchema: z.ZodType<ExpressionArity, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_arity"),
     "at": PlaceSchema.optional(),
@@ -12529,7 +12820,7 @@ export const ExpressionAritySchema: z.ZodType<ExpressionArity> = z.lazy(() =>
   }).strict()
 );
 
-export const ExpressionCycleSchema: z.ZodType<ExpressionCycle> = z.lazy(() =>
+export const ExpressionCycleSchema: z.ZodType<ExpressionCycle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_cycle"),
     "at": PlaceSchema.optional(),
@@ -12537,7 +12828,7 @@ export const ExpressionCycleSchema: z.ZodType<ExpressionCycle> = z.lazy(() =>
   }).strict()
 );
 
-export const ExpressionDuplicateNameSchema: z.ZodType<ExpressionDuplicateName> = z.lazy(() =>
+export const ExpressionDuplicateNameSchema: z.ZodType<ExpressionDuplicateName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_duplicate_name"),
     "at": PlaceSchema.optional(),
@@ -12545,7 +12836,7 @@ export const ExpressionDuplicateNameSchema: z.ZodType<ExpressionDuplicateName> =
   }).strict()
 );
 
-export const ExpressionLengthBudgetSchema: z.ZodType<ExpressionLengthBudget> = z.lazy(() =>
+export const ExpressionLengthBudgetSchema: z.ZodType<ExpressionLengthBudget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_length_budget"),
     "at": PlaceSchema.optional(),
@@ -12553,7 +12844,7 @@ export const ExpressionLengthBudgetSchema: z.ZodType<ExpressionLengthBudget> = z
   }).strict()
 );
 
-export const ExpressionLevelTooFineSchema: z.ZodType<ExpressionLevelTooFine> = z.lazy(() =>
+export const ExpressionLevelTooFineSchema: z.ZodType<ExpressionLevelTooFine, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_level_too_fine"),
     "at": PlaceSchema.optional(),
@@ -12561,7 +12852,7 @@ export const ExpressionLevelTooFineSchema: z.ZodType<ExpressionLevelTooFine> = z
   }).strict()
 );
 
-export const ExpressionListCountSchema: z.ZodType<ExpressionListCount> = z.lazy(() =>
+export const ExpressionListCountSchema: z.ZodType<ExpressionListCount, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_list_count"),
     "at": PlaceSchema.optional(),
@@ -12569,7 +12860,7 @@ export const ExpressionListCountSchema: z.ZodType<ExpressionListCount> = z.lazy(
   }).strict()
 );
 
-export const ExpressionMissingLimitSchema: z.ZodType<ExpressionMissingLimit> = z.lazy(() =>
+export const ExpressionMissingLimitSchema: z.ZodType<ExpressionMissingLimit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_missing_limit"),
     "at": PlaceSchema.optional(),
@@ -12577,7 +12868,7 @@ export const ExpressionMissingLimitSchema: z.ZodType<ExpressionMissingLimit> = z
   }).strict()
 );
 
-export const ExpressionOutOfScopeSchema: z.ZodType<ExpressionOutOfScope> = z.lazy(() =>
+export const ExpressionOutOfScopeSchema: z.ZodType<ExpressionOutOfScope, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_out_of_scope"),
     "at": PlaceSchema.optional(),
@@ -12585,7 +12876,7 @@ export const ExpressionOutOfScopeSchema: z.ZodType<ExpressionOutOfScope> = z.laz
   }).strict()
 );
 
-export const ExpressionParseSchema: z.ZodType<ExpressionParse> = z.lazy(() =>
+export const ExpressionParseSchema: z.ZodType<ExpressionParse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_parse"),
     "at": PlaceSchema.optional(),
@@ -12593,7 +12884,7 @@ export const ExpressionParseSchema: z.ZodType<ExpressionParse> = z.lazy(() =>
   }).strict()
 );
 
-export const ExpressionPartSiteSchema: z.ZodType<ExpressionPartSite> = z.lazy(() =>
+export const ExpressionPartSiteSchema: z.ZodType<ExpressionPartSite, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.array(z.union([z.string(), z.number().int().safe()])),
     "functions": z.array(z.string()),
@@ -12601,7 +12892,7 @@ export const ExpressionPartSiteSchema: z.ZodType<ExpressionPartSite> = z.lazy(()
   }).strict()
 );
 
-export const ExpressionPluginMissingSchema: z.ZodType<ExpressionPluginMissing> = z.lazy(() =>
+export const ExpressionPluginMissingSchema: z.ZodType<ExpressionPluginMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_plugin_missing"),
     "at": PlaceSchema.optional(),
@@ -12609,7 +12900,7 @@ export const ExpressionPluginMissingSchema: z.ZodType<ExpressionPluginMissing> =
   }).strict()
 );
 
-export const ExpressionStructureSchema: z.ZodType<ExpressionStructure> = z.lazy(() =>
+export const ExpressionStructureSchema: z.ZodType<ExpressionStructure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_structure"),
     "at": PlaceSchema.optional(),
@@ -12617,7 +12908,7 @@ export const ExpressionStructureSchema: z.ZodType<ExpressionStructure> = z.lazy(
   }).strict()
 );
 
-export const ExpressionTypeMismatchSchema: z.ZodType<ExpressionTypeMismatch> = z.lazy(() =>
+export const ExpressionTypeMismatchSchema: z.ZodType<ExpressionTypeMismatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_type_mismatch"),
     "at": PlaceSchema.optional(),
@@ -12625,7 +12916,7 @@ export const ExpressionTypeMismatchSchema: z.ZodType<ExpressionTypeMismatch> = z
   }).strict()
 );
 
-export const ExpressionUnboundedLengthSchema: z.ZodType<ExpressionUnboundedLength> = z.lazy(() =>
+export const ExpressionUnboundedLengthSchema: z.ZodType<ExpressionUnboundedLength, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_unbounded_length"),
     "at": PlaceSchema.optional(),
@@ -12633,7 +12924,7 @@ export const ExpressionUnboundedLengthSchema: z.ZodType<ExpressionUnboundedLengt
   }).strict()
 );
 
-export const ExpressionUnitMismatchSchema: z.ZodType<ExpressionUnitMismatch> = z.lazy(() =>
+export const ExpressionUnitMismatchSchema: z.ZodType<ExpressionUnitMismatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_unit_mismatch"),
     "at": PlaceSchema.optional(),
@@ -12641,7 +12932,7 @@ export const ExpressionUnitMismatchSchema: z.ZodType<ExpressionUnitMismatch> = z
   }).strict()
 );
 
-export const ExpressionUnknownFunctionSchema: z.ZodType<ExpressionUnknownFunction> = z.lazy(() =>
+export const ExpressionUnknownFunctionSchema: z.ZodType<ExpressionUnknownFunction, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_unknown_function"),
     "at": PlaceSchema.optional(),
@@ -12649,7 +12940,7 @@ export const ExpressionUnknownFunctionSchema: z.ZodType<ExpressionUnknownFunctio
   }).strict()
 );
 
-export const ExpressionUnknownNameSchema: z.ZodType<ExpressionUnknownName> = z.lazy(() =>
+export const ExpressionUnknownNameSchema: z.ZodType<ExpressionUnknownName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("expression_unknown_name"),
     "at": PlaceSchema.optional(),
@@ -12657,7 +12948,7 @@ export const ExpressionUnknownNameSchema: z.ZodType<ExpressionUnknownName> = z.l
   }).strict()
 );
 
-export const ExternalBaseSchema: z.ZodType<ExternalBase> = z.lazy(() =>
+export const ExternalBaseSchema: z.ZodType<ExternalBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.string().min(1),
     "sha256": Sha256Schema,
@@ -12665,7 +12956,7 @@ export const ExternalBaseSchema: z.ZodType<ExternalBase> = z.lazy(() =>
   }).strict()
 );
 
-export const FailedBeforeConversionSchema: z.ZodType<FailedBeforeConversion> = z.lazy(() =>
+export const FailedBeforeConversionSchema: z.ZodType<FailedBeforeConversion, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("failed_before_conversion"),
     "at": PlaceSchema.optional(),
@@ -12673,7 +12964,7 @@ export const FailedBeforeConversionSchema: z.ZodType<FailedBeforeConversion> = z
   }).strict()
 );
 
-export const FeedbaxDiffersSchema: z.ZodType<FeedbaxDiffers> = z.lazy(() =>
+export const FeedbaxDiffersSchema: z.ZodType<FeedbaxDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("feedbax_differs"),
     "at": PlaceSchema.optional(),
@@ -12681,11 +12972,11 @@ export const FeedbaxDiffersSchema: z.ZodType<FeedbaxDiffers> = z.lazy(() =>
   }).strict()
 );
 
-export const FieldDTypeSchema: z.ZodType<FieldDType> = z.lazy(() =>
+export const FieldDTypeSchema: z.ZodType<FieldDType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("bool"), z.literal("int"), z.literal("float"), z.literal("complex"), z.literal("text")])
 );
 
-export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
+export const FieldDescriptorSchema: z.ZodType<FieldDescriptor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "dims": z.array(NameSchema),
     "dtype": z.union([FieldDTypeSchema, z.null()]).optional(),
@@ -12703,7 +12994,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
   }).strict()
 );
 
-export const FieldElementSchema: z.ZodType<FieldElement> = z.lazy(() =>
+export const FieldElementSchema: z.ZodType<FieldElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("field"),
     "parent": z.union([GraphElementSchema, ComponentElementSchema, WireElementSchema, PhysicalConnectionElementSchema, PortElementSchema, AttachmentElementSchema]),
@@ -12711,18 +13002,18 @@ export const FieldElementSchema: z.ZodType<FieldElement> = z.lazy(() =>
   }).strict()
 );
 
-export const FieldKindSchema: z.ZodType<FieldKind> = z.lazy(() =>
+export const FieldKindSchema: z.ZodType<FieldKind, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("value"), z.literal("sweep"), z.literal("draw"), z.literal("formula"), z.literal("shape"), z.literal("link")])
 );
 
-export const FieldKindEditSchema: z.ZodType<FieldKindEdit> = z.lazy(() =>
+export const FieldKindEditSchema: z.ZodType<FieldKindEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("to_sweep"), z.literal("to_value"), z.literal("to_list")]),
     "value_id": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
   }).strict()
 );
 
-export const FieldNameEditSchema: z.ZodType<FieldNameEdit> = z.lazy(() =>
+export const FieldNameEditSchema: z.ZodType<FieldNameEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("name_value"),
     "value_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -12730,13 +13021,13 @@ export const FieldNameEditSchema: z.ZodType<FieldNameEdit> = z.lazy(() =>
   }).strict()
 );
 
-export const FieldResetEditSchema: z.ZodType<FieldResetEdit> = z.lazy(() =>
+export const FieldResetEditSchema: z.ZodType<FieldResetEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("reset"),
   }).strict()
 );
 
-export const FieldTextEditSchema: z.ZodType<FieldTextEdit> = z.lazy(() =>
+export const FieldTextEditSchema: z.ZodType<FieldTextEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("text"),
     "text": z.string().max(8192),
@@ -12745,18 +13036,18 @@ export const FieldTextEditSchema: z.ZodType<FieldTextEdit> = z.lazy(() =>
   }).strict()
 );
 
-export const FieldTextResultSchema: z.ZodType<FieldTextResult> = z.lazy(() =>
+export const FieldTextResultSchema: z.ZodType<FieldTextResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": FieldValueSchema,
     "spans": z.array(LocatedSpanSchema),
   }).strict()
 );
 
-export const FieldValueSchema: z.ZodType<FieldValue> = z.lazy(() =>
+export const FieldValueSchema: z.ZodType<FieldValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ExpressionSchema, SweepListSchema, SweepSampleSchema])
 );
 
-export const FigureDocumentViewSchema: z.ZodType<FigureDocumentView> = z.lazy(() =>
+export const FigureDocumentViewSchema: z.ZodType<FigureDocumentView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "shared_xaxes": z.union([z.boolean(), z.string()]).optional(),
     "shared_yaxes": z.union([z.boolean(), z.string()]).optional(),
@@ -12776,7 +13067,7 @@ export const FigureDocumentViewSchema: z.ZodType<FigureDocumentView> = z.lazy(()
   }).strict()
 );
 
-export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
+export const FigureElementSchema: z.ZodType<FigureElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "figure": z.union([StoredFigureDocumentSchema, FigureTemplateRefSchema, DocumentReferenceSchema]),
     "label": z.string().min(1),
@@ -12784,7 +13075,7 @@ export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
   }).strict()
 );
 
-export const FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
+export const FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "figure": z.union([StoredFigureDocumentSchema, FigureTemplateRefSchema, DocumentReferenceSchema]),
     "label": z.string().min(1),
@@ -12792,13 +13083,13 @@ export const FigureElement_Union_StoredFigureDocument__FigureTemplateRef__Docume
   }).strict()
 );
 
-export const FigureLayoutMetaSchema: z.ZodType<FigureLayoutMeta> = z.lazy(() =>
+export const FigureLayoutMetaSchema: z.ZodType<FigureLayoutMeta, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "panels": z.record(z.string(), FigurePanelMetaSchema),
   }).strict()
 );
 
-export const FigureMarginParamsSchema: z.ZodType<FigureMarginParams> = z.lazy(() =>
+export const FigureMarginParamsSchema: z.ZodType<FigureMarginParams, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "l": z.union([z.number().finite(), z.null()]).optional(),
     "r": z.union([z.number().finite(), z.null()]).optional(),
@@ -12809,7 +13100,7 @@ export const FigureMarginParamsSchema: z.ZodType<FigureMarginParams> = z.lazy(()
   }).strict()
 );
 
-export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
+export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x_axis": z.string(),
     "y_axis": z.string(),
@@ -12819,7 +13110,7 @@ export const FigurePanelMetaSchema: z.ZodType<FigurePanelMeta> = z.lazy(() =>
   }).strict()
 );
 
-export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
+export const FigureProductSchema: z.ZodType<FigureProduct, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "data": z.array(PlotlyTraceSchema),
     "layout": PlotlyLayoutSchema,
@@ -12827,23 +13118,23 @@ export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
   }).strict()
 );
 
-export const FigureTemplateRefSchema: z.ZodType<FigureTemplateRef> = z.lazy(() =>
+export const FigureTemplateRefSchema: z.ZodType<FigureTemplateRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "template": z.string(),
     "settings": z.record(z.string(), jsonValueSchema).optional(),
   }).strict()
 );
 
-export const FigureTraceMetaSchema: z.ZodType<FigureTraceMeta> = z.lazy(() =>
+export const FigureTraceMetaSchema: z.ZodType<FigureTraceMeta, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "layer": z.string(),
     "group": z.record(z.string(), CoordinateScalarSchema),
   }).strict()
 );
 
-export const FileDifferenceSchema: z.ZodType<FileDifference> = z.lazy(() =>
+export const FileDifferenceSchema: z.ZodType<FileDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("file").optional(),
+    "kind": z.literal("file"),
     "path": SourcePathSchema,
     "before": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]),
     "after": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]),
@@ -12851,7 +13142,7 @@ export const FileDifferenceSchema: z.ZodType<FileDifference> = z.lazy(() =>
   }).strict()
 );
 
-export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable> = z.lazy(() =>
+export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("file_revision_unavailable"),
     "at": PlaceSchema.optional(),
@@ -12859,25 +13150,25 @@ export const FileRevisionUnavailableSchema: z.ZodType<FileRevisionUnavailable> =
   }).strict()
 );
 
-export const FollowedReferenceSchema: z.ZodType<FollowedReference> = z.lazy(() =>
+export const FollowedReferenceSchema: z.ZodType<FollowedReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "input": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
   }).strict()
 );
 
-export const FollowedValueSchema: z.ZodType<FollowedValue> = z.lazy(() =>
+export const FollowedValueSchema: z.ZodType<FollowedValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "value": PayloadPathSchema,
   }).strict()
 );
 
-export const FunctionClassSchema: z.ZodType<FunctionClass> = z.lazy(() =>
+export const FunctionClassSchema: z.ZodType<FunctionClass, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("math"), z.literal("shape"), z.literal("draw"), z.literal("penalty"), z.literal("sweep_rule")])
 );
 
-export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
+export const FunctionInfoSchema: z.ZodType<FunctionInfo, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "signature": z.string(),
@@ -12898,20 +13189,20 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
   }).strict()
 );
 
-export const FunctionParameterSchema: z.ZodType<FunctionParameter> = z.lazy(() =>
+export const FunctionParameterSchema: z.ZodType<FunctionParameter, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().regex(new RegExp("\\S")),
     "label": z.string().regex(new RegExp("\\S")),
   }).strict()
 );
 
-export const GraphElementSchema: z.ZodType<GraphElement> = z.lazy(() =>
+export const GraphElementSchema: z.ZodType<GraphElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("graph"),
   }).strict()
 );
 
-export const GraphInteriorSchema: z.ZodType<GraphInterior> = z.lazy(() =>
+export const GraphInteriorSchema: z.ZodType<GraphInterior, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "components": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.union([LeafComponentSchema, CompositeComponentSchema])).optional(),
     "wires": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), ModelWireSchema).optional(),
@@ -12924,7 +13215,7 @@ export const GraphInteriorSchema: z.ZodType<GraphInterior> = z.lazy(() =>
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "element IDs must be unique within an interior" }); })
 );
 
-export const GraphMetadataSchema: z.ZodType<GraphMetadata> = z.lazy(() =>
+export const GraphMetadataSchema: z.ZodType<GraphMetadata, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string(),
     "description": z.union([z.string(), z.null()]).optional(),
@@ -12937,10 +13228,10 @@ export const GraphMetadataSchema: z.ZodType<GraphMetadata> = z.lazy(() =>
   }).strict()
 );
 
-export const GraphSpecSchema: z.ZodType<GraphSpec> = z.lazy(() =>
+export const GraphSpecSchema: z.ZodType<GraphSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "schema_id": z.literal("feedbax.spec.graph").optional(),
-    "schema_version": z.literal("feedbax.spec.graph.v6").optional(),
+    "schema_id": z.literal("feedbax.spec.graph").default("feedbax.spec.graph"),
+    "schema_version": z.literal("feedbax.spec.graph.v6").default("feedbax.spec.graph.v6"),
     "step_seconds": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "nodes": z.record(z.string(), ComponentSpecSchema).optional(),
     "wires": z.array(WireSpecSchema).optional(),
@@ -12956,7 +13247,7 @@ export const GraphSpecSchema: z.ZodType<GraphSpec> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.graph", "schema_version": "feedbax.spec.graph.v6", "nodes": {}, "wires": [], "input_ports": [], "output_ports": [], "input_bindings": {}, "output_bindings": {}, "derived_dimensions": [], "parameter_constraints": []}, ...input }; if (hasDuplicate((value.wires ?? []).flatMap((wire) => wire.id == null ? [] : [wire.id]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wire IDs must be unique within a graph" }); if (value.subgraphs != null && Object.values(value.subgraphs).some((subgraph) => subgraph.schema_id !== 'feedbax.spec.graph' && subgraph.schema_id !== 'feedbax.spec.acausal_graph')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "GraphSpec subgraphs must use a supported graph schema identity" }); })
 );
 
-export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
+export const GraphUIStateSchema: z.ZodType<GraphUIState, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "viewport": CanvasViewportSpecSchema.optional(),
     "node_states": z.record(z.string(), NodeUIStateSchema).optional(),
@@ -12966,13 +13257,13 @@ export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
   }).strict()
 );
 
-export const GroupCombinationSchema: z.ZodType<GroupCombination> = z.lazy(() =>
+export const GroupCombinationSchema: z.ZodType<GroupCombination, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "groups": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), AxisGroupSchema),
   }).strict()
 );
 
-export const GroupComponentsSchema: z.ZodType<GroupComponents> = z.lazy(() =>
+export const GroupComponentsSchema: z.ZodType<GroupComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": z.array(ModelAddressSchema).min(1),
     "op": z.literal("group"),
@@ -12980,7 +13271,7 @@ export const GroupComponentsSchema: z.ZodType<GroupComponents> = z.lazy(() =>
   }).strict()
 );
 
-export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =>
+export const GroupPresentationSchema: z.ZodType<GroupPresentation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
     "hidden": z.union([z.literal(true), z.null()]).optional(),
@@ -12988,7 +13279,7 @@ export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =
   }).strict()
 );
 
-export const GuardSchema: z.ZodType<Guard> = z.lazy(() =>
+export const GuardSchema: z.ZodType<Guard, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "holds": z.string().min(1),
     "from": z.union([z.number().int().safe().min(1), z.null()]).optional(),
@@ -12996,7 +13287,7 @@ export const GuardSchema: z.ZodType<Guard> = z.lazy(() =>
   }).strict()
 );
 
-export const GuardValueSchema: z.ZodType<GuardValue> = z.lazy(() =>
+export const GuardValueSchema: z.ZodType<GuardValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "metric": z.string(),
     "label": z.string(),
@@ -13004,7 +13295,7 @@ export const GuardValueSchema: z.ZodType<GuardValue> = z.lazy(() =>
   }).strict()
 );
 
-export const GuardViolatedSchema: z.ZodType<GuardViolated> = z.lazy(() =>
+export const GuardViolatedSchema: z.ZodType<GuardViolated, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("guard_violated"),
     "at": PlaceSchema.optional(),
@@ -13012,7 +13303,7 @@ export const GuardViolatedSchema: z.ZodType<GuardViolated> = z.lazy(() =>
   }).strict()
 );
 
-export const GuardViolationSchema: z.ZodType<GuardViolation> = z.lazy(() =>
+export const GuardViolationSchema: z.ZodType<GuardViolation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "holds": z.string(),
     "from": z.union([z.number().int().safe(), z.null()]).optional(),
@@ -13023,14 +13314,14 @@ export const GuardViolationSchema: z.ZodType<GuardViolation> = z.lazy(() =>
   }).strict()
 );
 
-export const HeldBesideResultSchema: z.ZodType<HeldBesideResult> = z.lazy(() =>
+export const HeldBesideResultSchema: z.ZodType<HeldBesideResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("result_changed_here"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const HelpEditRefusedSchema: z.ZodType<HelpEditRefused> = z.lazy(() =>
+export const HelpEditRefusedSchema: z.ZodType<HelpEditRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("help_edit_refused"),
     "at": PlaceSchema.optional(),
@@ -13038,28 +13329,28 @@ export const HelpEditRefusedSchema: z.ZodType<HelpEditRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const HelpNotEditableSchema: z.ZodType<HelpNotEditable> = z.lazy(() =>
+export const HelpNotEditableSchema: z.ZodType<HelpNotEditable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("help_not_editable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const HoldAttachmentSchema: z.ZodType<HoldAttachment> = z.lazy(() =>
+export const HoldAttachmentSchema: z.ZodType<HoldAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("hold"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const HostClientClosedSchema: z.ZodType<HostClientClosed> = z.lazy(() =>
+export const HostClientClosedSchema: z.ZodType<HostClientClosed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_client_closed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const HostDidNotStartSchema: z.ZodType<HostDidNotStart> = z.lazy(() =>
+export const HostDidNotStartSchema: z.ZodType<HostDidNotStart, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_did_not_start"),
     "at": PlaceSchema.optional(),
@@ -13067,7 +13358,7 @@ export const HostDidNotStartSchema: z.ZodType<HostDidNotStart> = z.lazy(() =>
   }).strict()
 );
 
-export const HostDisconnectedSchema: z.ZodType<HostDisconnected> = z.lazy(() =>
+export const HostDisconnectedSchema: z.ZodType<HostDisconnected, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_disconnected"),
     "at": PlaceSchema.optional(),
@@ -13075,14 +13366,14 @@ export const HostDisconnectedSchema: z.ZodType<HostDisconnected> = z.lazy(() =>
   }).strict()
 );
 
-export const HostRuntimeSchema: z.ZodType<HostRuntime> = z.lazy(() =>
+export const HostRuntimeSchema: z.ZodType<HostRuntime, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "backend": z.string(),
     "devices": z.array(z.string()),
   }).strict()
 );
 
-export const HostSourceDiffersSchema: z.ZodType<HostSourceDiffers> = z.lazy(() =>
+export const HostSourceDiffersSchema: z.ZodType<HostSourceDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("source_differs"),
     "at": PlaceSchema.optional(),
@@ -13094,7 +13385,7 @@ export const HostSourceDiffersSchema: z.ZodType<HostSourceDiffers> = z.lazy(() =
   }).strict()
 );
 
-export const HostUnansweredSchema: z.ZodType<HostUnanswered> = z.lazy(() =>
+export const HostUnansweredSchema: z.ZodType<HostUnanswered, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_unanswered"),
     "at": PlaceSchema.optional(),
@@ -13102,7 +13393,7 @@ export const HostUnansweredSchema: z.ZodType<HostUnanswered> = z.lazy(() =>
   }).strict()
 );
 
-export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> = z.lazy(() =>
+export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("imported"),
     "model_revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
@@ -13111,27 +13402,27 @@ export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> =
   }).strict()
 );
 
-export const IndexNameSchema: z.ZodType<IndexName> = z.lazy(() =>
+export const IndexNameSchema: z.ZodType<IndexName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[A-Za-z_][A-Za-z_0-9]*$"))
 );
 
-export const IndexRuleSchema: z.ZodType<IndexRule> = z.lazy(() =>
+export const IndexRuleSchema: z.ZodType<IndexRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StoredIndexSequenceSchema, z.record(IndexNameSchema, z.union([StoredExpressionSchema, NamedIndexValueSchema])).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })])
 );
 
-export const IndexSelectionSchema: z.ZodType<IndexSelection> = z.lazy(() =>
+export const IndexSelectionSchema: z.ZodType<IndexSelection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "index": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const InitialModelOriginSchema: z.ZodType<InitialModelOrigin> = z.lazy(() =>
+export const InitialModelOriginSchema: z.ZodType<InitialModelOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("initial"),
   }).strict()
 );
 
-export const InitialModelReference_DocumentReference_Schema: z.ZodType<InitialModelReference_DocumentReference_> = z.lazy(() =>
+export const InitialModelReference_DocumentReference_Schema: z.ZodType<InitialModelReference_DocumentReference_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("initial_model"),
     "source": DocumentReferenceSchema,
@@ -13139,19 +13430,19 @@ export const InitialModelReference_DocumentReference_Schema: z.ZodType<InitialMo
   }).strict()
 );
 
-export const InlineAnalysisSchema: z.ZodType<InlineAnalysis> = z.lazy(() =>
+export const InlineAnalysisSchema: z.ZodType<InlineAnalysis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inline": AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   }).strict()
 );
 
-export const InlineBaseSchema: z.ZodType<InlineBase> = z.lazy(() =>
+export const InlineBaseSchema: z.ZodType<InlineBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inline": PayloadSchema,
   }).strict()
 );
 
-export const InlineSetSchema: z.ZodType<InlineSet> = z.lazy(() =>
+export const InlineSetSchema: z.ZodType<InlineSet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("inline_set"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -13159,44 +13450,44 @@ export const InlineSetSchema: z.ZodType<InlineSet> = z.lazy(() =>
   }).strict()
 );
 
-export const InputAxisSchema: z.ZodType<InputAxis> = z.lazy(() =>
+export const InputAxisSchema: z.ZodType<InputAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "input": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const InputBindingSchema: z.ZodType<InputBinding> = z.lazy(() =>
+export const InputBindingSchema: z.ZodType<InputBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ReferenceSchema, z.array(StepReferenceSchema), z.array(DocumentSubjectSchema)])
 );
 
-export const InputBoundaryEndSchema: z.ZodType<InputBoundaryEnd> = z.lazy(() =>
+export const InputBoundaryEndSchema: z.ZodType<InputBoundaryEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("inputs"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const InputCheckpointPathSchema: z.ZodType<InputCheckpointPath> = z.lazy(() =>
+export const InputCheckpointPathSchema: z.ZodType<InputCheckpointPath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^inputs\\.[A-Za-z0-9_][A-Za-z0-9_-]*\\.checkpoint$"))
 );
 
-export const InputDamagedSchema: z.ZodType<InputDamaged> = z.lazy(() =>
+export const InputDamagedSchema: z.ZodType<InputDamaged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("dependency_corrupt"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const InputDefaultSchema: z.ZodType<InputDefault> = z.lazy(() =>
+export const InputDefaultSchema: z.ZodType<InputDefault, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": jsonValueSchema,
   }).strict()
 );
 
-export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>
+export const InputDifferenceSchema: z.ZodType<InputDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("input").optional(),
+    "kind": z.literal("input"),
     "role": z.string().min(1),
     "member": z.string().min(1),
     "before": z.union([ContentRefSchema, z.null()]),
@@ -13205,7 +13496,7 @@ export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>
   }).strict()
 );
 
-export const InputNotKeptSchema: z.ZodType<InputNotKept> = z.lazy(() =>
+export const InputNotKeptSchema: z.ZodType<InputNotKept, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("input_not_kept"),
     "at": PlaceSchema.optional(),
@@ -13214,7 +13505,7 @@ export const InputNotKeptSchema: z.ZodType<InputNotKept> = z.lazy(() =>
   }).strict()
 );
 
-export const InputProducerSchema: z.ZodType<InputProducer> = z.lazy(() =>
+export const InputProducerSchema: z.ZodType<InputProducer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": StepKindSchema,
     "product": z.string(),
@@ -13222,7 +13513,7 @@ export const InputProducerSchema: z.ZodType<InputProducer> = z.lazy(() =>
   }).strict()
 );
 
-export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
+export const InputRoleSchema: z.ZodType<InputRole, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "required": z.boolean(),
     "gathers": z.boolean(),
@@ -13232,13 +13523,13 @@ export const InputRoleSchema: z.ZodType<InputRole> = z.lazy(() =>
   }).strict()
 );
 
-export const InputsElementSchema: z.ZodType<InputsElement> = z.lazy(() =>
+export const InputsElementSchema: z.ZodType<InputsElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("inputs"),
   }).strict()
 );
 
-export const InsertComponentOnPhysicalConnectionSchema: z.ZodType<InsertComponentOnPhysicalConnection> = z.lazy(() =>
+export const InsertComponentOnPhysicalConnectionSchema: z.ZodType<InsertComponentOnPhysicalConnection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("insert_physical_component"),
     "address": ModelAddressSchema,
@@ -13251,7 +13542,7 @@ export const InsertComponentOnPhysicalConnectionSchema: z.ZodType<InsertComponen
   }).strict()
 );
 
-export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire> = z.lazy(() =>
+export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("insert_component"),
     "address": ModelAddressSchema,
@@ -13264,7 +13555,7 @@ export const InsertComponentOnWireSchema: z.ZodType<InsertComponentOnWire> = z.l
   }).strict()
 );
 
-export const InterventionAttachmentSchema: z.ZodType<InterventionAttachment> = z.lazy(() =>
+export const InterventionAttachmentSchema: z.ZodType<InterventionAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("intervention"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
@@ -13274,11 +13565,11 @@ export const InterventionAttachmentSchema: z.ZodType<InterventionAttachment> = z
   }).strict()
 );
 
-export const InterventionOperationSchema: z.ZodType<InterventionOperation> = z.lazy(() =>
+export const InterventionOperationSchema: z.ZodType<InterventionOperation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("add"), z.literal("scale"), z.literal("clamp")])
 );
 
-export const InvalidArgumentsSchema: z.ZodType<InvalidArguments> = z.lazy(() =>
+export const InvalidArgumentsSchema: z.ZodType<InvalidArguments, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_arguments"),
     "at": PlaceSchema.optional(),
@@ -13286,7 +13577,7 @@ export const InvalidArgumentsSchema: z.ZodType<InvalidArguments> = z.lazy(() =>
   }).strict()
 );
 
-export const InvalidDeltaSchema: z.ZodType<InvalidDelta> = z.lazy(() =>
+export const InvalidDeltaSchema: z.ZodType<InvalidDelta, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_delta"),
     "at": PlaceSchema.optional(),
@@ -13294,7 +13585,7 @@ export const InvalidDeltaSchema: z.ZodType<InvalidDelta> = z.lazy(() =>
   }).strict()
 );
 
-export const InvalidDocumentSchema: z.ZodType<InvalidDocument> = z.lazy(() =>
+export const InvalidDocumentSchema: z.ZodType<InvalidDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_document"),
     "at": PlaceSchema.optional(),
@@ -13302,7 +13593,7 @@ export const InvalidDocumentSchema: z.ZodType<InvalidDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const InvalidPayloadSchema: z.ZodType<InvalidPayload> = z.lazy(() =>
+export const InvalidPayloadSchema: z.ZodType<InvalidPayload, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_payload"),
     "at": PlaceSchema.optional(),
@@ -13310,7 +13601,7 @@ export const InvalidPayloadSchema: z.ZodType<InvalidPayload> = z.lazy(() =>
   }).strict()
 );
 
-export const InvalidProjectInputSchema: z.ZodType<InvalidProjectInput> = z.lazy(() =>
+export const InvalidProjectInputSchema: z.ZodType<InvalidProjectInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_project_input"),
     "at": PlaceSchema.optional(),
@@ -13318,7 +13609,7 @@ export const InvalidProjectInputSchema: z.ZodType<InvalidProjectInput> = z.lazy(
   }).strict()
 );
 
-export const InvalidSweepSchema: z.ZodType<InvalidSweep> = z.lazy(() =>
+export const InvalidSweepSchema: z.ZodType<InvalidSweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_sweep"),
     "at": PlaceSchema.optional(),
@@ -13326,21 +13617,21 @@ export const InvalidSweepSchema: z.ZodType<InvalidSweep> = z.lazy(() =>
   }).strict()
 );
 
-export const JaxOperationSchema: z.ZodType<JaxOperation> = z.lazy(() =>
+export const JaxOperationSchema: z.ZodType<JaxOperation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "backend": z.union([z.literal("cpu"), z.literal("gpu")]),
     "floating_point_bits": z.union([z.literal(32), z.literal(64)]),
   }).strict()
 );
 
-export const JobActivityStoppedSchema: z.ZodType<JobActivityStopped> = z.lazy(() =>
+export const JobActivityStoppedSchema: z.ZodType<JobActivityStopped, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("job_activity_stopped"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const JobConflictedSchema: z.ZodType<JobConflicted> = z.lazy(() =>
+export const JobConflictedSchema: z.ZodType<JobConflicted, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("job_conflict"),
     "at": PlaceSchema.optional(),
@@ -13348,17 +13639,17 @@ export const JobConflictedSchema: z.ZodType<JobConflicted> = z.lazy(() =>
   }).strict()
 );
 
-export const JobDefectSchema: z.ZodType<JobDefect> = z.lazy(() =>
+export const JobDefectSchema: z.ZodType<JobDefect, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "defect": z.string(),
   }).strict()
 );
 
-export const JobFailureSchema: z.ZodType<JobFailure> = z.lazy(() =>
+export const JobFailureSchema: z.ZodType<JobFailure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([JobDefectSchema, RefusalSchema])
 );
 
-export const JobMissingSchema: z.ZodType<JobMissing> = z.lazy(() =>
+export const JobMissingSchema: z.ZodType<JobMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("job_missing"),
     "at": PlaceSchema.optional(),
@@ -13366,7 +13657,7 @@ export const JobMissingSchema: z.ZodType<JobMissing> = z.lazy(() =>
   }).strict()
 );
 
-export const JobOutcomeSchema: z.ZodType<JobOutcome> = z.lazy(() =>
+export const JobOutcomeSchema: z.ZodType<JobOutcome, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "outcome": z.union([z.literal("succeeded"), z.literal("stopped"), z.literal("failed"), z.literal("interrupted"), z.literal("blocked"), z.literal("not_chosen")]),
     "error": z.union([JobFailureSchema, z.null()]).optional(),
@@ -13376,7 +13667,7 @@ export const JobOutcomeSchema: z.ZodType<JobOutcome> = z.lazy(() =>
   }).strict()
 );
 
-export const JobProgressSchema: z.ZodType<JobProgress> = z.lazy(() =>
+export const JobProgressSchema: z.ZodType<JobProgress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "fraction": z.number().finite().min(0).max(1),
     "completed": z.number().int().safe().min(0),
@@ -13385,38 +13676,38 @@ export const JobProgressSchema: z.ZodType<JobProgress> = z.lazy(() =>
   }).strict()
 );
 
-export const JobReceiptSchema: z.ZodType<JobReceipt> = z.lazy(() =>
+export const JobReceiptSchema: z.ZodType<JobReceipt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "manifest_id": z.string(),
     "manifest_sha256": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
   }).strict()
 );
 
-export const JobStatusSchema: z.ZodType<JobStatus> = z.lazy(() =>
+export const JobStatusSchema: z.ZodType<JobStatus, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt"), z.literal("removed"), z.literal("not_known")])
 );
 
-export const JointDampingModeSchema: z.ZodType<JointDampingMode> = z.lazy(() =>
+export const JointDampingModeSchema: z.ZodType<JointDampingMode, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coefficients": z.record(z.string(), z.number().finite()).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }),
     "damping": z.number().finite().gt(0),
   }).strict()
 );
 
-export const KeepOfRowSchema: z.ZodType<KeepOfRow> = z.lazy(() =>
+export const KeepOfRowSchema: z.ZodType<KeepOfRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("keep_of_row"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const KeepOpenSchema: z.ZodType<KeepOpen> = z.lazy(() =>
+export const KeepOpenSchema: z.ZodType<KeepOpen, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("keep-open").optional(),
+    "kind": z.literal("keep-open"),
   }).strict()
 );
 
-export const KeptOutputSchema: z.ZodType<KeptOutput> = z.lazy(() =>
+export const KeptOutputSchema: z.ZodType<KeptOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "at": PlaceSchema,
     "output": z.string(),
@@ -13425,18 +13716,18 @@ export const KeptOutputSchema: z.ZodType<KeptOutput> = z.lazy(() =>
   }).strict()
 );
 
-export const KeyedFamilySchema: z.ZodType<KeyedFamily> = z.lazy(() =>
+export const KeyedFamilySchema: z.ZodType<KeyedFamily, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("documents"), z.literal("steps"), z.literal("elements")])
 );
 
-export const LastSeenTooLargeSchema: z.ZodType<LastSeenTooLarge> = z.lazy(() =>
+export const LastSeenTooLargeSchema: z.ZodType<LastSeenTooLarge, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("last_seen_too_large"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const LeafComponentSchema: z.ZodType<LeafComponent> = z.lazy(() =>
+export const LeafComponentSchema: z.ZodType<LeafComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("leaf"),
     "name": z.string().min(1),
@@ -13449,19 +13740,19 @@ export const LeafComponentSchema: z.ZodType<LeafComponent> = z.lazy(() =>
   }).strict()
 );
 
-export const LengthSchema: z.ZodType<Length> = z.lazy(() =>
+export const LengthSchema: z.ZodType<Length, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("length").optional(),
+    "kind": z.literal("length").default("length"),
     "length": ExpressionSchema,
     "max_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
-export const LevelSchema: z.ZodType<Level> = z.lazy(() =>
+export const LevelSchema: z.ZodType<Level, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal(0), z.literal(1), z.literal(2)])
 );
 
-export const LineEncodingsSchema: z.ZodType<LineEncodings> = z.lazy(() =>
+export const LineEncodingsSchema: z.ZodType<LineEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
@@ -13470,7 +13761,7 @@ export const LineEncodingsSchema: z.ZodType<LineEncodings> = z.lazy(() =>
   }).strict()
 );
 
-export const LineStyleSchema: z.ZodType<LineStyle> = z.lazy(() =>
+export const LineStyleSchema: z.ZodType<LineStyle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
@@ -13480,14 +13771,14 @@ export const LineStyleSchema: z.ZodType<LineStyle> = z.lazy(() =>
   }).strict()
 );
 
-export const LinkSchema: z.ZodType<Link> = z.lazy(() =>
+export const LinkSchema: z.ZodType<Link, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "model_field": z.string(),
     "variable": z.string(),
   }).strict()
 );
 
-export const ListedAxisSchema: z.ZodType<ListedAxis> = z.lazy(() =>
+export const ListedAxisSchema: z.ZodType<ListedAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -13497,35 +13788,35 @@ export const ListedAxisSchema: z.ZodType<ListedAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const ListedRunsSchema: z.ZodType<ListedRuns> = z.lazy(() =>
+export const ListedRunsSchema: z.ZodType<ListedRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("rows"),
     "rows": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).min(1),
   }).strict()
 );
 
-export const ListedSetTrialsSchema: z.ZodType<ListedSetTrials> = z.lazy(() =>
+export const ListedSetTrialsSchema: z.ZodType<ListedSetTrials, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
   }).strict()
 );
 
-export const LiteralValueSchema: z.ZodType<LiteralValue> = z.lazy(() =>
+export const LiteralValueSchema: z.ZodType<LiteralValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("literal").optional(),
+    "kind": z.literal("literal").default("literal"),
     "value": z.union([ScalarSchema, z.string()]),
     "unit": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const LoadedModelAssetSchema: z.ZodType<LoadedModelAsset> = z.lazy(() =>
+export const LoadedModelAssetSchema: z.ZodType<LoadedModelAsset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sha256": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "size_bytes": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const LoadedModelDocumentSchema: z.ZodType<LoadedModelDocument> = z.lazy(() =>
+export const LoadedModelDocumentSchema: z.ZodType<LoadedModelDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "model": DocumentReferenceSchema,
     "model_revision": LoadedModelAssetSchema,
@@ -13535,27 +13826,27 @@ export const LoadedModelDocumentSchema: z.ZodType<LoadedModelDocument> = z.lazy(
   }).strict()
 );
 
-export const LoadedModelOriginSchema: z.ZodType<LoadedModelOrigin> = z.lazy(() =>
+export const LoadedModelOriginSchema: z.ZodType<LoadedModelOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("loaded"),
   }).strict()
 );
 
-export const LoadedModelReferenceSchema: z.ZodType<LoadedModelReference> = z.lazy(() =>
+export const LoadedModelReferenceSchema: z.ZodType<LoadedModelReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("loaded_model"),
     "source": DocumentReferenceSchema,
   }).strict()
 );
 
-export const LocalTargetSchema: z.ZodType<LocalTarget> = z.lazy(() =>
+export const LocalTargetSchema: z.ZodType<LocalTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("local"),
     "profile": z.literal("local"),
   }).strict()
 );
 
-export const LocalTargetProfileSchema: z.ZodType<LocalTargetProfile> = z.lazy(() =>
+export const LocalTargetProfileSchema: z.ZodType<LocalTargetProfile, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("local"),
     "id": z.literal("local"),
@@ -13564,56 +13855,56 @@ export const LocalTargetProfileSchema: z.ZodType<LocalTargetProfile> = z.lazy(()
   }).strict()
 );
 
-export const LocatedSpanSchema: z.ZodType<LocatedSpan> = z.lazy(() =>
+export const LocatedSpanSchema: z.ZodType<LocatedSpan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": NodePathSchema,
     "span": TextSpanSchema,
   }).strict()
 );
 
-export const LockStaleSchema: z.ZodType<LockStale> = z.lazy(() =>
+export const LockStaleSchema: z.ZodType<LockStale, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("lock_stale"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const LongReasonSchema: z.ZodType<LongReason> = z.lazy(() =>
+export const LongReasonSchema: z.ZodType<LongReason, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "cause": z.union([z.literal("train"), z.literal("last_run"), z.literal("other_run"), z.literal("failed"), z.literal("interrupted")]),
     "seconds": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
-export const MachineApprovalUnavailableSchema: z.ZodType<MachineApprovalUnavailable> = z.lazy(() =>
+export const MachineApprovalUnavailableSchema: z.ZodType<MachineApprovalUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_approval_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MachineLostSchema: z.ZodType<MachineLost> = z.lazy(() =>
+export const MachineLostSchema: z.ZodType<MachineLost, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_lost"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MachineOffSchema: z.ZodType<MachineOff> = z.lazy(() =>
+export const MachineOffSchema: z.ZodType<MachineOff, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_off"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MachineQuoteUnapprovedSchema: z.ZodType<MachineQuoteUnapproved> = z.lazy(() =>
+export const MachineQuoteUnapprovedSchema: z.ZodType<MachineQuoteUnapproved, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_quote_unapproved"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MakeAbsentSchema: z.ZodType<MakeAbsent> = z.lazy(() =>
+export const MakeAbsentSchema: z.ZodType<MakeAbsent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("absent"),
     "signal": z.string(),
@@ -13621,7 +13912,7 @@ export const MakeAbsentSchema: z.ZodType<MakeAbsent> = z.lazy(() =>
   }).strict()
 );
 
-export const MakePresentSchema: z.ZodType<MakePresent> = z.lazy(() =>
+export const MakePresentSchema: z.ZodType<MakePresent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("present"),
     "signal": z.string(),
@@ -13630,20 +13921,20 @@ export const MakePresentSchema: z.ZodType<MakePresent> = z.lazy(() =>
   }).strict()
 );
 
-export const ManualCombinationSchema: z.ZodType<ManualCombination> = z.lazy(() =>
+export const ManualCombinationSchema: z.ZodType<ManualCombination, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "manual": z.array(z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1))),
   }).strict()
 );
 
-export const MarkerSchema: z.ZodType<Marker> = z.lazy(() =>
+export const MarkerSchema: z.ZodType<Marker, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "shape": z.union([z.literal("circle"), z.literal("square"), z.literal("triangle")]),
     "filled": z.boolean(),
   }).strict()
 );
 
-export const MatrixCompositionDeltaSchema: z.ZodType<MatrixCompositionDelta> = z.lazy(() =>
+export const MatrixCompositionDeltaSchema: z.ZodType<MatrixCompositionDelta, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "layer_id": z.string(),
     "patches": z.array(OverridePatchSchema).optional(),
@@ -13653,7 +13944,7 @@ export const MatrixCompositionDeltaSchema: z.ZodType<MatrixCompositionDelta> = z
   }).strict()
 );
 
-export const MeanClockUnmatchedSchema: z.ZodType<MeanClockUnmatched> = z.lazy(() =>
+export const MeanClockUnmatchedSchema: z.ZodType<MeanClockUnmatched, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("mean_clock_unmatched"),
     "at": PlaceSchema.optional(),
@@ -13661,19 +13952,19 @@ export const MeanClockUnmatchedSchema: z.ZodType<MeanClockUnmatched> = z.lazy(()
   }).strict()
 );
 
-export const MemberSchema: z.ZodType<Member> = z.lazy(() =>
+export const MemberSchema: z.ZodType<Member, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("variable"), z.literal("epoch"), z.literal("signal")])
 );
 
-export const MemberExposedSchema: z.ZodType<MemberExposed> = z.lazy(() =>
+export const MemberExposedSchema: z.ZodType<MemberExposed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.boolean()
 );
 
-export const MemberFamilySchema: z.ZodType<MemberFamily> = z.lazy(() =>
+export const MemberFamilySchema: z.ZodType<MemberFamily, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("documents"), z.literal("steps")])
 );
 
-export const MemoryExceedsBudgetSchema: z.ZodType<MemoryExceedsBudget> = z.lazy(() =>
+export const MemoryExceedsBudgetSchema: z.ZodType<MemoryExceedsBudget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("memory_exceeds_budget"),
     "at": PlaceSchema.optional(),
@@ -13682,7 +13973,7 @@ export const MemoryExceedsBudgetSchema: z.ZodType<MemoryExceedsBudget> = z.lazy(
   }).strict()
 );
 
-export const MergeCardsSchema: z.ZodType<MergeCards> = z.lazy(() =>
+export const MergeCardsSchema: z.ZodType<MergeCards, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("merge"),
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -13690,21 +13981,21 @@ export const MergeCardsSchema: z.ZodType<MergeCards> = z.lazy(() =>
   }).strict()
 );
 
-export const MessageTooLargeSchema: z.ZodType<MessageTooLarge> = z.lazy(() =>
+export const MessageTooLargeSchema: z.ZodType<MessageTooLarge, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("message_too_large"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MetricMissingSchema: z.ZodType<MetricMissing> = z.lazy(() =>
+export const MetricMissingSchema: z.ZodType<MetricMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("metric_missing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const MissingAuthoritySchema: z.ZodType<MissingAuthority> = z.lazy(() =>
+export const MissingAuthoritySchema: z.ZodType<MissingAuthority, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("missing_authority"),
     "at": PlaceSchema.optional(),
@@ -13712,7 +14003,7 @@ export const MissingAuthoritySchema: z.ZodType<MissingAuthority> = z.lazy(() =>
   }).strict()
 );
 
-export const MissingDocumentSchema: z.ZodType<MissingDocument> = z.lazy(() =>
+export const MissingDocumentSchema: z.ZodType<MissingDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("missing_document"),
     "at": PlaceSchema.optional(),
@@ -13721,7 +14012,7 @@ export const MissingDocumentSchema: z.ZodType<MissingDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const MissingPackageSchema: z.ZodType<MissingPackage> = z.lazy(() =>
+export const MissingPackageSchema: z.ZodType<MissingPackage, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("missing_package"),
     "at": PlaceSchema.optional(),
@@ -13730,7 +14021,7 @@ export const MissingPackageSchema: z.ZodType<MissingPackage> = z.lazy(() =>
   }).strict()
 );
 
-export const MissingStepSchema: z.ZodType<MissingStep> = z.lazy(() =>
+export const MissingStepSchema: z.ZodType<MissingStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("missing_step"),
     "at": PlaceSchema.optional(),
@@ -13739,27 +14030,27 @@ export const MissingStepSchema: z.ZodType<MissingStep> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelAddedElementSchema: z.ZodType<ModelAddedElement> = z.lazy(() =>
+export const ModelAddedElementSchema: z.ZodType<ModelAddedElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "change": z.literal("added"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const ModelAddressSchema: z.ZodType<ModelAddress> = z.lazy(() =>
+export const ModelAddressSchema: z.ZodType<ModelAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "composites": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$"))),
     "element": z.union([GraphElementSchema, InputsElementSchema, OutputsElementSchema, ComponentElementSchema, WireElementSchema, PhysicalConnectionElementSchema, PortElementSchema, AttachmentElementSchema, FieldElementSchema]),
   }).strict()
 );
 
-export const ModelAttachmentDefaultsSchema: z.ZodType<ModelAttachmentDefaults> = z.lazy(() =>
+export const ModelAttachmentDefaultsSchema: z.ZodType<ModelAttachmentDefaults, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "operands": z.record(z.string(), StoredModelSignalSourceSchema),
   }).strict()
 );
 
-export const ModelAttachmentDefaultsRequestSchema: z.ZodType<ModelAttachmentDefaultsRequest> = z.lazy(() =>
+export const ModelAttachmentDefaultsRequestSchema: z.ZodType<ModelAttachmentDefaultsRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
@@ -13773,7 +14064,7 @@ export const ModelAttachmentDefaultsRequestSchema: z.ZodType<ModelAttachmentDefa
   }).strict().superRefine((input, ctx) => { const value = { ...{"rows": [], "axes": {}}, ...input }; if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Set entry is in scope on a run's step, in place of selected runs" }); })
 );
 
-export const ModelClipboardSchema: z.ZodType<ModelClipboard> = z.lazy(() =>
+export const ModelClipboardSchema: z.ZodType<ModelClipboard, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "positions": z.record(z.string(), ModelPositionSchema).optional(),
     "flipped": z.record(z.string(), z.boolean()).optional(),
@@ -13785,14 +14076,14 @@ export const ModelClipboardSchema: z.ZodType<ModelClipboard> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelConnectionReviewSchema: z.ZodType<ModelConnectionReview> = z.lazy(() =>
+export const ModelConnectionReviewSchema: z.ZodType<ModelConnectionReview, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "targets": z.array(ModelConnectionVerdictSchema),
     "library": z.array(ModelLibraryConnectionSchema).optional(),
   }).strict()
 );
 
-export const ModelConnectionReviewRequestSchema: z.ZodType<ModelConnectionReviewRequest> = z.lazy(() =>
+export const ModelConnectionReviewRequestSchema: z.ZodType<ModelConnectionReviewRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
@@ -13807,7 +14098,7 @@ export const ModelConnectionReviewRequestSchema: z.ZodType<ModelConnectionReview
   }).strict().superRefine((input, ctx) => { const value = { ...{"rows": [], "axes": {}, "grow_source": false}, ...input }; if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Set entry is in scope on a run's step, in place of selected runs" }); })
 );
 
-export const ModelConnectionVerdictSchema: z.ZodType<ModelConnectionVerdict> = z.lazy(() =>
+export const ModelConnectionVerdictSchema: z.ZodType<ModelConnectionVerdict, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "target": z.union([ComponentPortEndSchema, OutputBoundaryEndSchema]),
     "reason": z.union([z.string(), z.null()]),
@@ -13817,14 +14108,14 @@ export const ModelConnectionVerdictSchema: z.ZodType<ModelConnectionVerdict> = z
   }).strict()
 );
 
-export const ModelDensitySchema: z.ZodType<ModelDensity> = z.lazy(() =>
+export const ModelDensitySchema: z.ZodType<ModelDensity, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "density": StudioDensitySchema,
   }).strict()
 );
 
-export const ModelDocumentSchema: z.ZodType<ModelDocument> = z.lazy(() =>
+export const ModelDocumentSchema: z.ZodType<ModelDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.spec.model.v1").optional(),
     "step_seconds": z.union([z.number().finite().gt(0), UnresolvedValueSchema]),
@@ -13834,7 +14125,7 @@ export const ModelDocumentSchema: z.ZodType<ModelDocument> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_version": "feedbax.spec.model.v1"}, ...input }; if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a component at the model root is in no composite to show its parameters" }); })
 );
 
-export const ModelEditAppliedSchema: z.ZodType<ModelEditApplied> = z.lazy(() =>
+export const ModelEditAppliedSchema: z.ZodType<ModelEditApplied, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.literal("applied"),
     "members": StudioProjectMembersSchema,
@@ -13847,21 +14138,21 @@ export const ModelEditAppliedSchema: z.ZodType<ModelEditApplied> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelEditAskedSchema: z.ZodType<ModelEditAsked> = z.lazy(() =>
+export const ModelEditAskedSchema: z.ZodType<ModelEditAsked, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.literal("asked"),
     "store_choices": z.array(StudioStoreChoiceSchema).min(1),
   }).strict()
 );
 
-export const ModelEditCommandSchema: z.ZodType<ModelEditCommand> = z.lazy(() =>
+export const ModelEditCommandSchema: z.ZodType<ModelEditCommand, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "arrangement": z.union([PlaceCardsSchema, z.null()]).optional(),
     "operation": z.union([AddComponentSchema, PlaceCardsSchema, CollapseGraphSchema, RouteWireSchema, DeleteElementsSchema, ConnectSignalSchema, ConnectTaskSignalSchema, ConnectPhysicalSchema, AddPortSchema, RemovePortSchema, RenameElementSchema, MovePortSchema, SetFieldSchema, SetModelAttachmentSchema, MoveWireAttachmentSchema, InsertComponentOnWireSchema, InsertComponentOnPhysicalConnectionSchema, BringSignalInSchema, CopyComponentsSchema, CutComponentsSchema, DuplicateComponentsSchema, PasteComponentsSchema, GroupComponentsSchema, UngroupCompositeSchema, ResetDifferenceSchema]),
   }).strict()
 );
 
-export const ModelEditRefusalSchema: z.ZodType<ModelEditRefusal> = z.lazy(() =>
+export const ModelEditRefusalSchema: z.ZodType<ModelEditRefusal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("model_edit_refused"),
     "at": PlaceSchema.optional(),
@@ -13869,7 +14160,7 @@ export const ModelEditRefusalSchema: z.ZodType<ModelEditRefusal> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelEditRequestSchema: z.ZodType<ModelEditRequest> = z.lazy(() =>
+export const ModelEditRequestSchema: z.ZodType<ModelEditRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": Sha256Schema,
@@ -13886,13 +14177,13 @@ export const ModelEditRequestSchema: z.ZodType<ModelEditRequest> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"chosen_steps": [], "rows": [], "axes": {}, "files": []}, ...input }; if (value.variant != null && value.step == null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Model edit made in a variant is made for a step" }); if (value.entry != null && (value.step == null || value.variant != null || (value.rows ?? []).length > 0 || (value.files ?? []).length > 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Model edit under a Set entry is made for a step in the default variant" }); })
 );
 
-export const ModelEditResponseSchema: z.ZodType<ModelEditResponse> = z.lazy(() =>
+export const ModelEditResponseSchema: z.ZodType<ModelEditResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "result": z.union([ModelEditAppliedSchema, ModelEditAskedSchema]),
   }).strict()
 );
 
-export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =>
+export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
@@ -13909,7 +14200,7 @@ export const ModelFieldRequestSchema: z.ZodType<ModelFieldRequest> = z.lazy(() =
   }).strict()
 );
 
-export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse> = z.lazy(() =>
+export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
     "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
@@ -13924,7 +14215,7 @@ export const ModelFieldResponseSchema: z.ZodType<ModelFieldResponse> = z.lazy(()
   }).strict()
 );
 
-export const ModelFieldViewSchema: z.ZodType<ModelFieldView> = z.lazy(() =>
+export const ModelFieldViewSchema: z.ZodType<ModelFieldView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
     "text": z.string(),
@@ -13947,17 +14238,17 @@ export const ModelFieldViewSchema: z.ZodType<ModelFieldView> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelFitProblemSchema: z.ZodType<ModelFitProblem> = z.lazy(() =>
+export const ModelFitProblemSchema: z.ZodType<ModelFitProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ModelSlotFitProblemSchema, ModelGraphFitProblemSchema])
 );
 
-export const ModelFitReportSchema: z.ZodType<ModelFitReport> = z.lazy(() =>
+export const ModelFitReportSchema: z.ZodType<ModelFitReport, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "problems": z.array(ModelFitProblemSchema).min(1),
   }).strict()
 );
 
-export const ModelGraphFitProblemSchema: z.ZodType<ModelGraphFitProblem> = z.lazy(() =>
+export const ModelGraphFitProblemSchema: z.ZodType<ModelGraphFitProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("unsupported_owner"), z.literal("unresolved_model"), z.literal("graph_mismatch")]),
     "address": z.string().min(1),
@@ -13965,39 +14256,39 @@ export const ModelGraphFitProblemSchema: z.ZodType<ModelGraphFitProblem> = z.laz
   }).strict()
 );
 
-export const ModelGraphProblemSchema: z.ZodType<ModelGraphProblem> = z.lazy(() =>
+export const ModelGraphProblemSchema: z.ZodType<ModelGraphProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "reason": z.string(),
   }).strict()
 );
 
-export const ModelHasNoComponentsSchema: z.ZodType<ModelHasNoComponents> = z.lazy(() =>
+export const ModelHasNoComponentsSchema: z.ZodType<ModelHasNoComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("model_has_no_components"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ModelLibraryConnectionSchema: z.ZodType<ModelLibraryConnection> = z.lazy(() =>
+export const ModelLibraryConnectionSchema: z.ZodType<ModelLibraryConnection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "component": z.string(),
     "target_port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const ModelLiteralChoiceSchema: z.ZodType<ModelLiteralChoice> = z.lazy(() =>
+export const ModelLiteralChoiceSchema: z.ZodType<ModelLiteralChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean()]),
     "label": z.string().regex(new RegExp("\\S")),
   }).strict()
 );
 
-export const ModelOriginSchema: z.ZodType<ModelOrigin> = z.lazy(() =>
+export const ModelOriginSchema: z.ZodType<ModelOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema])
 );
 
-export const ModelOwnerUnsupportedSchema: z.ZodType<ModelOwnerUnsupported> = z.lazy(() =>
+export const ModelOwnerUnsupportedSchema: z.ZodType<ModelOwnerUnsupported, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("model_owner_unsupported"),
     "at": PlaceSchema.optional(),
@@ -14005,14 +14296,14 @@ export const ModelOwnerUnsupportedSchema: z.ZodType<ModelOwnerUnsupported> = z.l
   }).strict()
 );
 
-export const ModelPhysicalConnectionSchema: z.ZodType<ModelPhysicalConnection> = z.lazy(() =>
+export const ModelPhysicalConnectionSchema: z.ZodType<ModelPhysicalConnection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "a": z.union([ComponentPortEndSchema, PhysicalBoundaryEndSchema]),
     "b": z.union([ComponentPortEndSchema, PhysicalBoundaryEndSchema]),
   }).strict()
 );
 
-export const ModelPhysicalPortProjectionSchema: z.ZodType<ModelPhysicalPortProjection> = z.lazy(() =>
+export const ModelPhysicalPortProjectionSchema: z.ZodType<ModelPhysicalPortProjection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "label": z.string(),
@@ -14020,23 +14311,23 @@ export const ModelPhysicalPortProjectionSchema: z.ZodType<ModelPhysicalPortProje
   }).strict()
 );
 
-export const ModelPortSchema: z.ZodType<ModelPort> = z.lazy(() =>
+export const ModelPortSchema: z.ZodType<ModelPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().regex(new RegExp("\\S")),
-    "kind": z.literal("model").optional(),
+    "kind": z.literal("model"),
     "selectors": z.record(z.string(), ModelSelectorSchema).optional(),
     "literal_choices": z.record(z.string(), z.array(ModelLiteralChoiceSchema)).optional(),
   }).strict()
 );
 
-export const ModelPortAttachmentsSchema: z.ZodType<ModelPortAttachments> = z.lazy(() =>
+export const ModelPortAttachmentsSchema: z.ZodType<ModelPortAttachments, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.array(z.union([InterventionAttachmentSchema, ProbeAttachmentSchema]))).optional(),
     "sinks": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.array(ProbeAttachmentSchema)).optional(),
   }).strict()
 );
 
-export const ModelPortProjectionSchema: z.ZodType<ModelPortProjection> = z.lazy(() =>
+export const ModelPortProjectionSchema: z.ZodType<ModelPortProjection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "label": z.string(),
@@ -14045,7 +14336,7 @@ export const ModelPortProjectionSchema: z.ZodType<ModelPortProjection> = z.lazy(
   }).strict()
 );
 
-export const ModelPortsSchema: z.ZodType<ModelPorts> = z.lazy(() =>
+export const ModelPortsSchema: z.ZodType<ModelPorts, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": z.array(SignalInputSchema).optional(),
     "outputs": z.array(SignalOutputSchema).optional(),
@@ -14057,14 +14348,14 @@ export const ModelPortsSchema: z.ZodType<ModelPorts> = z.lazy(() =>
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "port IDs must be unique within a port list" }); })
 );
 
-export const ModelPositionSchema: z.ZodType<ModelPosition> = z.lazy(() =>
+export const ModelPositionSchema: z.ZodType<ModelPosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
   }).strict()
 );
 
-export const ModelProductKeySchema: z.ZodType<ModelProductKey> = z.lazy(() =>
+export const ModelProductKeySchema: z.ZodType<ModelProductKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step": z.string(),
@@ -14072,7 +14363,7 @@ export const ModelProductKeySchema: z.ZodType<ModelProductKey> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelProjectionSchema: z.ZodType<ModelProjection> = z.lazy(() =>
+export const ModelProjectionSchema: z.ZodType<ModelProjection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address_texts": z.record(z.string(), z.string()),
     "ports": z.array(ModelPortProjectionSchema).optional(),
@@ -14089,7 +14380,7 @@ export const ModelProjectionSchema: z.ZodType<ModelProjection> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelProjectionRequestSchema: z.ZodType<ModelProjectionRequest> = z.lazy(() =>
+export const ModelProjectionRequestSchema: z.ZodType<ModelProjectionRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
@@ -14101,7 +14392,7 @@ export const ModelProjectionRequestSchema: z.ZodType<ModelProjectionRequest> = z
   }).strict().superRefine((input, ctx) => { const value = { ...{"rows": [], "axes": {}}, ...input }; if (value.entry != null && (value.run == null || (value.rows ?? []).length > 0 || value.evaluate_scope != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Set entry is in scope on a run's step, in place of selected runs" }); })
 );
 
-export const ModelRemovedElementSchema: z.ZodType<ModelRemovedElement> = z.lazy(() =>
+export const ModelRemovedElementSchema: z.ZodType<ModelRemovedElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "change": z.literal("removed"),
     "address": ModelAddressSchema,
@@ -14112,7 +14403,7 @@ export const ModelRemovedElementSchema: z.ZodType<ModelRemovedElement> = z.lazy(
   }).strict()
 );
 
-export const ModelRewiredElementSchema: z.ZodType<ModelRewiredElement> = z.lazy(() =>
+export const ModelRewiredElementSchema: z.ZodType<ModelRewiredElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "change": z.literal("rewired"),
     "address": ModelAddressSchema,
@@ -14120,15 +14411,15 @@ export const ModelRewiredElementSchema: z.ZodType<ModelRewiredElement> = z.lazy(
   }).strict()
 );
 
-export const ModelSelectorSchema: z.ZodType<ModelSelector> = z.lazy(() =>
+export const ModelSelectorSchema: z.ZodType<ModelSelector, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")])
 );
 
-export const ModelSignalSourceSchema: z.ZodType<ModelSignalSource> = z.lazy(() =>
+export const ModelSignalSourceSchema: z.ZodType<ModelSignalSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([DelayInitialValueSchema, DelayInitialTaskSchema, DelayInitialWireSchema])
 );
 
-export const ModelSlotFitProblemSchema: z.ZodType<ModelSlotFitProblem> = z.lazy(() =>
+export const ModelSlotFitProblemSchema: z.ZodType<ModelSlotFitProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("missing_slot"), z.literal("unexpected_slot"), z.literal("mismatched_slot")]),
     "replica": z.string().min(1),
@@ -14137,7 +14428,7 @@ export const ModelSlotFitProblemSchema: z.ZodType<ModelSlotFitProblem> = z.lazy(
   }).strict()
 );
 
-export const ModelTaskInputSchema: z.ZodType<ModelTaskInput> = z.lazy(() =>
+export const ModelTaskInputSchema: z.ZodType<ModelTaskInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "composites": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$"))),
     "element": z.union([GraphElementSchema, InputsElementSchema, OutputsElementSchema, ComponentElementSchema, WireElementSchema, PhysicalConnectionElementSchema, PortElementSchema, AttachmentElementSchema, FieldElementSchema]),
@@ -14145,7 +14436,7 @@ export const ModelTaskInputSchema: z.ZodType<ModelTaskInput> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelTaskSignalSchema: z.ZodType<ModelTaskSignal> = z.lazy(() =>
+export const ModelTaskSignalSchema: z.ZodType<ModelTaskSignal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "label": z.string(),
@@ -14153,14 +14444,14 @@ export const ModelTaskSignalSchema: z.ZodType<ModelTaskSignal> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelTimeSchema: z.ZodType<ModelTime> = z.lazy(() =>
+export const ModelTimeSchema: z.ZodType<ModelTime, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": z.number().finite().gt(0),
     "unit": z.union([z.literal("s"), z.literal("st")]),
   }).strict()
 );
 
-export const ModelUndoRequestSchema: z.ZodType<ModelUndoRequest> = z.lazy(() =>
+export const ModelUndoRequestSchema: z.ZodType<ModelUndoRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": Sha256Schema,
@@ -14168,18 +14459,18 @@ export const ModelUndoRequestSchema: z.ZodType<ModelUndoRequest> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelUndoTokenSchema: z.ZodType<ModelUndoToken> = z.lazy(() =>
+export const ModelUndoTokenSchema: z.ZodType<ModelUndoToken, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().min(1)
 );
 
-export const ModelUngroupEligibilitySchema: z.ZodType<ModelUngroupEligibility> = z.lazy(() =>
+export const ModelUngroupEligibilitySchema: z.ZodType<ModelUngroupEligibility, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "reason": z.union([z.string(), z.null()]),
   }).strict()
 );
 
-export const ModelWireSchema: z.ZodType<ModelWire> = z.lazy(() =>
+export const ModelWireSchema: z.ZodType<ModelWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "source": z.union([ComponentPortEndSchema, InputBoundaryEndSchema]),
     "target": z.union([ComponentPortEndSchema, OutputBoundaryEndSchema]),
@@ -14187,20 +14478,20 @@ export const ModelWireSchema: z.ZodType<ModelWire> = z.lazy(() =>
   }).strict()
 );
 
-export const ModelWireReplacementSchema: z.ZodType<ModelWireReplacement> = z.lazy(() =>
+export const ModelWireReplacementSchema: z.ZodType<ModelWireReplacement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "attachments": z.array(ModelAddressSchema),
   }).strict()
 );
 
-export const ModelWorldSchema: z.ZodType<ModelWorld> = z.lazy(() =>
+export const ModelWorldSchema: z.ZodType<ModelWorld, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "gravity": z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
   }).strict()
 );
 
-export const ModelsDifferSchema: z.ZodType<ModelsDiffer> = z.lazy(() =>
+export const ModelsDifferSchema: z.ZodType<ModelsDiffer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("models_differ"),
     "at": PlaceSchema.optional(),
@@ -14208,7 +14499,7 @@ export const ModelsDifferSchema: z.ZodType<ModelsDiffer> = z.lazy(() =>
   }).strict()
 );
 
-export const MoveMemberSchema: z.ZodType<MoveMember> = z.lazy(() =>
+export const MoveMemberSchema: z.ZodType<MoveMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("move"),
     "member": MemberSchema,
@@ -14217,7 +14508,7 @@ export const MoveMemberSchema: z.ZodType<MoveMember> = z.lazy(() =>
   }).strict()
 );
 
-export const MovePortSchema: z.ZodType<MovePort> = z.lazy(() =>
+export const MovePortSchema: z.ZodType<MovePort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("move_port"),
     "address": ModelAddressSchema,
@@ -14225,7 +14516,7 @@ export const MovePortSchema: z.ZodType<MovePort> = z.lazy(() =>
   }).strict()
 );
 
-export const MoveSetEntrySchema: z.ZodType<MoveSetEntry> = z.lazy(() =>
+export const MoveSetEntrySchema: z.ZodType<MoveSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -14235,7 +14526,7 @@ export const MoveSetEntrySchema: z.ZodType<MoveSetEntry> = z.lazy(() =>
   }).strict()
 );
 
-export const MoveWireAttachmentSchema: z.ZodType<MoveWireAttachment> = z.lazy(() =>
+export const MoveWireAttachmentSchema: z.ZodType<MoveWireAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("move_wire_attachment"),
     "address": ModelAddressSchema,
@@ -14244,7 +14535,7 @@ export const MoveWireAttachmentSchema: z.ZodType<MoveWireAttachment> = z.lazy(()
   }).strict()
 );
 
-export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(() =>
+export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "asset": PortableContentObjectRefSchema,
     "effector_site": z.string().min(1),
@@ -14253,7 +14544,7 @@ export const MuJoCoAssetBindingSchema: z.ZodType<MuJoCoAssetBinding> = z.lazy(()
   }).strict()
 );
 
-export const MuscleWrapSchema: z.ZodType<MuscleWrap> = z.lazy(() =>
+export const MuscleWrapSchema: z.ZodType<MuscleWrap, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "after_site": z.number().int().safe().min(0),
     "geom": z.string().min(1),
@@ -14261,18 +14552,18 @@ export const MuscleWrapSchema: z.ZodType<MuscleWrap> = z.lazy(() =>
   }).strict()
 );
 
-export const NameSchema: z.ZodType<Name> = z.lazy(() =>
+export const NameSchema: z.ZodType<Name, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string()
 );
 
-export const NameValueSchema: z.ZodType<NameValue> = z.lazy(() =>
+export const NameValueSchema: z.ZodType<NameValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("name").optional(),
+    "kind": z.literal("name").default("name"),
     "reference": z.string(),
   }).strict()
 );
 
-export const NamedAxisSchema: z.ZodType<NamedAxis> = z.lazy(() =>
+export const NamedAxisSchema: z.ZodType<NamedAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -14281,25 +14572,25 @@ export const NamedAxisSchema: z.ZodType<NamedAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const NamedFileCreationSchema: z.ZodType<NamedFileCreation> = z.lazy(() =>
+export const NamedFileCreationSchema: z.ZodType<NamedFileCreation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([CreateNamedDocumentSchema, CreateNamedStepSchema])
 );
 
-export const NamedIndexValueSchema: z.ZodType<NamedIndexValue> = z.lazy(() =>
+export const NamedIndexValueSchema: z.ZodType<NamedIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": StoredExpressionSchema,
     "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
-export const NamedSubsetSchema: z.ZodType<NamedSubset> = z.lazy(() =>
+export const NamedSubsetSchema: z.ZodType<NamedSubset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "subset": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 );
 
-export const NewSetSchema: z.ZodType<NewSet> = z.lazy(() =>
+export const NewSetSchema: z.ZodType<NewSet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("new_set"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -14307,14 +14598,14 @@ export const NewSetSchema: z.ZodType<NewSet> = z.lazy(() =>
   }).strict()
 );
 
-export const NoAccountTargetSchema: z.ZodType<NoAccountTarget> = z.lazy(() =>
+export const NoAccountTargetSchema: z.ZodType<NoAccountTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("no_account"),
     "driver": z.string(),
   }).strict()
 );
 
-export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume> = z.lazy(() =>
+export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_attempt_to_resume"),
     "at": PlaceSchema.optional(),
@@ -14322,7 +14613,7 @@ export const NoAttemptToResumeSchema: z.ZodType<NoAttemptToResume> = z.lazy(() =
   }).strict()
 );
 
-export const NoFailedOpeningSchema: z.ZodType<NoFailedOpening> = z.lazy(() =>
+export const NoFailedOpeningSchema: z.ZodType<NoFailedOpening, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_failed_opening"),
     "at": PlaceSchema.optional(),
@@ -14330,34 +14621,40 @@ export const NoFailedOpeningSchema: z.ZodType<NoFailedOpening> = z.lazy(() =>
   }).strict()
 );
 
-export const NoFeedbaxSchema: z.ZodType<NoFeedbax> = z.lazy(() =>
+export const NoFeedbaxSchema: z.ZodType<NoFeedbax, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_feedbax"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const NoRequestSchema: z.ZodType<NoRequest> = z.lazy(() =>
+export const NoRequestSchema: z.ZodType<NoRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
   
   }).strict()
 );
 
-export const NoResumableCheckpointSchema: z.ZodType<NoResumableCheckpoint> = z.lazy(() =>
+export const NoResponseSchema: z.ZodType<NoResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+  
+  }).strict()
+);
+
+export const NoResumableCheckpointSchema: z.ZodType<NoResumableCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_resumable_checkpoint"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const NoScriptedWindowsSchema: z.ZodType<NoScriptedWindows> = z.lazy(() =>
+export const NoScriptedWindowsSchema: z.ZodType<NoScriptedWindows, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_scripted_windows"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const NoSpaceSchema: z.ZodType<NoSpace> = z.lazy(() =>
+export const NoSpaceSchema: z.ZodType<NoSpace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_space"),
     "at": PlaceSchema.optional(),
@@ -14370,7 +14667,7 @@ export const NoSpaceSchema: z.ZodType<NoSpace> = z.lazy(() =>
   }).strict()
 );
 
-export const NoSuchOutputSchema: z.ZodType<NoSuchOutput> = z.lazy(() =>
+export const NoSuchOutputSchema: z.ZodType<NoSuchOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("no_such_output"),
     "at": PlaceSchema.optional(),
@@ -14379,11 +14676,11 @@ export const NoSuchOutputSchema: z.ZodType<NoSuchOutput> = z.lazy(() =>
   }).strict()
 );
 
-export const NodePathSchema: z.ZodType<NodePath> = z.lazy(() =>
+export const NodePathSchema: z.ZodType<NodePath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.array(z.union([z.string(), z.number().int().safe()]))
 );
 
-export const NodeUIStateSchema: z.ZodType<NodeUIState> = z.lazy(() =>
+export const NodeUIStateSchema: z.ZodType<NodeUIState, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "position": CanvasPositionSpecSchema,
     "label": z.union([z.string(), z.null()]).optional(),
@@ -14394,11 +14691,11 @@ export const NodeUIStateSchema: z.ZodType<NodeUIState> = z.lazy(() =>
   }).strict()
 );
 
-export const NonfiniteValueSchema: z.ZodType<NonfiniteValue> = z.lazy(() =>
+export const NonfiniteValueSchema: z.ZodType<NonfiniteValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("nan"), z.literal("inf"), z.literal("-inf")])
 );
 
-export const NotATrainRunSchema: z.ZodType<NotATrainRun> = z.lazy(() =>
+export const NotATrainRunSchema: z.ZodType<NotATrainRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("not_a_train_run"),
     "at": PlaceSchema.optional(),
@@ -14406,7 +14703,7 @@ export const NotATrainRunSchema: z.ZodType<NotATrainRun> = z.lazy(() =>
   }).strict()
 );
 
-export const NotAnOperationSchema: z.ZodType<NotAnOperation> = z.lazy(() =>
+export const NotAnOperationSchema: z.ZodType<NotAnOperation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("not_an_operation"),
     "at": PlaceSchema.optional(),
@@ -14414,7 +14711,7 @@ export const NotAnOperationSchema: z.ZodType<NotAnOperation> = z.lazy(() =>
   }).strict()
 );
 
-export const NotReproducibleSchema: z.ZodType<NotReproducible> = z.lazy(() =>
+export const NotReproducibleSchema: z.ZodType<NotReproducible, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("not_reproducible"),
     "at": PlaceSchema.optional(),
@@ -14422,21 +14719,21 @@ export const NotReproducibleSchema: z.ZodType<NotReproducible> = z.lazy(() =>
   }).strict()
 );
 
-export const NoteWithoutSetSchema: z.ZodType<NoteWithoutSet> = z.lazy(() =>
+export const NoteWithoutSetSchema: z.ZodType<NoteWithoutSet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("note_without_set"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const NothingToRecomputeSchema: z.ZodType<NothingToRecompute> = z.lazy(() =>
+export const NothingToRecomputeSchema: z.ZodType<NothingToRecompute, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("nothing_to_recompute"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const NothingToStopSchema: z.ZodType<NothingToStop> = z.lazy(() =>
+export const NothingToStopSchema: z.ZodType<NothingToStop, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("nothing_to_stop"),
     "at": PlaceSchema.optional(),
@@ -14444,14 +14741,14 @@ export const NothingToStopSchema: z.ZodType<NothingToStop> = z.lazy(() =>
   }).strict()
 );
 
-export const NumericalFailureSchema: z.ZodType<NumericalFailure> = z.lazy(() =>
+export const NumericalFailureSchema: z.ZodType<NumericalFailure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("numerical_failure"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ObjectInTrashSchema: z.ZodType<ObjectInTrash> = z.lazy(() =>
+export const ObjectInTrashSchema: z.ZodType<ObjectInTrash, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("object_in_trash"),
     "at": PlaceSchema.optional(),
@@ -14459,28 +14756,28 @@ export const ObjectInTrashSchema: z.ZodType<ObjectInTrash> = z.lazy(() =>
   }).strict()
 );
 
-export const ObjectiveDocumentSchema: z.ZodType<ObjectiveDocument> = z.lazy(() =>
+export const ObjectiveDocumentSchema: z.ZodType<ObjectiveDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "terms": z.array(ObjectiveTermSchema).optional(),
   }).strict()
 );
 
-export const ObjectiveDocumentReference_DocumentReference_Schema: z.ZodType<ObjectiveDocumentReference_DocumentReference_> = z.lazy(() =>
+export const ObjectiveDocumentReference_DocumentReference_Schema: z.ZodType<ObjectiveDocumentReference_DocumentReference_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("objective"),
     "source": DocumentReferenceSchema,
   }).strict()
 );
 
-export const ObjectiveHasNoEnabledTermsSchema: z.ZodType<ObjectiveHasNoEnabledTerms> = z.lazy(() =>
+export const ObjectiveHasNoEnabledTermsSchema: z.ZodType<ObjectiveHasNoEnabledTerms, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("objective_has_no_enabled_terms"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ObjectiveTermSchema: z.ZodType<ObjectiveTerm> = z.lazy(() =>
+export const ObjectiveTermSchema: z.ZodType<ObjectiveTerm, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "measure": ExpressionSchema,
@@ -14494,21 +14791,21 @@ export const ObjectiveTermSchema: z.ZodType<ObjectiveTerm> = z.lazy(() =>
   }).strict()
 );
 
-export const ObjectiveWhenSchema: z.ZodType<ObjectiveWhen> = z.lazy(() =>
+export const ObjectiveWhenSchema: z.ZodType<ObjectiveWhen, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "parameter": z.string().min(1),
     "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.boolean()]),
   }).strict()
 );
 
-export const OffTargetSchema: z.ZodType<OffTarget> = z.lazy(() =>
+export const OffTargetSchema: z.ZodType<OffTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("off"),
     "reason": z.string(),
   }).strict()
 );
 
-export const OmittedDatasetFieldSchema: z.ZodType<OmittedDatasetField> = z.lazy(() =>
+export const OmittedDatasetFieldSchema: z.ZodType<OmittedDatasetField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("omitted_dataset_field"),
     "at": PlaceSchema.optional(),
@@ -14516,13 +14813,13 @@ export const OmittedDatasetFieldSchema: z.ZodType<OmittedDatasetField> = z.lazy(
   }).strict()
 );
 
-export const OmittedReferenceSchema: z.ZodType<OmittedReference> = z.lazy(() =>
+export const OmittedReferenceSchema: z.ZodType<OmittedReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "not_applicable": z.string().min(1),
   }).strict()
 );
 
-export const OpeningObservationSchema: z.ZodType<OpeningObservation> = z.lazy(() =>
+export const OpeningObservationSchema: z.ZodType<OpeningObservation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]),
     "observed_at_ms": z.number().int().safe().gt(0),
@@ -14530,7 +14827,7 @@ export const OpeningObservationSchema: z.ZodType<OpeningObservation> = z.lazy(()
   }).strict()
 );
 
-export const OperationDatasetSchema: z.ZodType<OperationDataset> = z.lazy(() =>
+export const OperationDatasetSchema: z.ZodType<OperationDataset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "product": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -14538,7 +14835,7 @@ export const OperationDatasetSchema: z.ZodType<OperationDataset> = z.lazy(() =>
   }).strict()
 );
 
-export const OperationDefinitionSchema: z.ZodType<OperationDefinition> = z.lazy(() =>
+export const OperationDefinitionSchema: z.ZodType<OperationDefinition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string(),
     "owner": z.string(),
@@ -14554,7 +14851,7 @@ export const OperationDefinitionSchema: z.ZodType<OperationDefinition> = z.lazy(
   }).strict()
 );
 
-export const OperationElementSchema: z.ZodType<OperationElement> = z.lazy(() =>
+export const OperationElementSchema: z.ZodType<OperationElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "operation": z.string().min(1),
     "label": z.string().min(1),
@@ -14564,7 +14861,7 @@ export const OperationElementSchema: z.ZodType<OperationElement> = z.lazy(() =>
   }).strict()
 );
 
-export const OperationParametersInvalidSchema: z.ZodType<OperationParametersInvalid> = z.lazy(() =>
+export const OperationParametersInvalidSchema: z.ZodType<OperationParametersInvalid, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("operation_parameters_invalid"),
     "at": PlaceSchema.optional(),
@@ -14572,13 +14869,13 @@ export const OperationParametersInvalidSchema: z.ZodType<OperationParametersInva
   }).strict()
 );
 
-export const OrderDocumentMembersSchema: z.ZodType<OrderDocumentMembers> = z.lazy(() =>
+export const OrderDocumentMembersSchema: z.ZodType<OrderDocumentMembers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "order": z.array(z.string()),
   }).strict()
 );
 
-export const OrderProjectValueSchema: z.ZodType<OrderProjectValue> = z.lazy(() =>
+export const OrderProjectValueSchema: z.ZodType<OrderProjectValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("order"),
     "path": DifferencePointerSchema,
@@ -14586,7 +14883,7 @@ export const OrderProjectValueSchema: z.ZodType<OrderProjectValue> = z.lazy(() =
   }).strict()
 );
 
-export const OrdinalColorScaleSchema: z.ZodType<OrdinalColorScale> = z.lazy(() =>
+export const OrdinalColorScaleSchema: z.ZodType<OrdinalColorScale, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("ordinal"),
     "palette": z.union([z.literal("category10"), z.literal("plotly"), z.literal("dark24")]).optional(),
@@ -14596,21 +14893,21 @@ export const OrdinalColorScaleSchema: z.ZodType<OrdinalColorScale> = z.lazy(() =
   }).strict()
 );
 
-export const OutcomeUnknownSchema: z.ZodType<OutcomeUnknown> = z.lazy(() =>
+export const OutcomeUnknownSchema: z.ZodType<OutcomeUnknown, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("outcome_unknown"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd> = z.lazy(() =>
+export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("outputs"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const OutputExceedsBudgetSchema: z.ZodType<OutputExceedsBudget> = z.lazy(() =>
+export const OutputExceedsBudgetSchema: z.ZodType<OutputExceedsBudget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("output_exceeds_budget"),
     "at": PlaceSchema.optional(),
@@ -14619,16 +14916,16 @@ export const OutputExceedsBudgetSchema: z.ZodType<OutputExceedsBudget> = z.lazy(
   }).strict()
 );
 
-export const OutputFormDifferenceSchema: z.ZodType<OutputFormDifference> = z.lazy(() =>
+export const OutputFormDifferenceSchema: z.ZodType<OutputFormDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("output_form").optional(),
+    "kind": z.literal("output_form"),
     "role": z.string().min(1),
     "before": z.string(),
     "after": z.string(),
   }).strict()
 );
 
-export const OutputNotKeptSchema: z.ZodType<OutputNotKept> = z.lazy(() =>
+export const OutputNotKeptSchema: z.ZodType<OutputNotKept, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("output_not_kept"),
     "at": PlaceSchema.optional(),
@@ -14638,7 +14935,7 @@ export const OutputNotKeptSchema: z.ZodType<OutputNotKept> = z.lazy(() =>
   }).strict()
 );
 
-export const OutputUnreadableSchema: z.ZodType<OutputUnreadable> = z.lazy(() =>
+export const OutputUnreadableSchema: z.ZodType<OutputUnreadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("output_unreadable"),
     "at": PlaceSchema.optional(),
@@ -14647,13 +14944,13 @@ export const OutputUnreadableSchema: z.ZodType<OutputUnreadable> = z.lazy(() =>
   }).strict()
 );
 
-export const OutputsElementSchema: z.ZodType<OutputsElement> = z.lazy(() =>
+export const OutputsElementSchema: z.ZodType<OutputsElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("outputs"),
   }).strict()
 );
 
-export const OverridePatchSchema: z.ZodType<OverridePatch> = z.lazy(() =>
+export const OverridePatchSchema: z.ZodType<OverridePatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.string(),
     "value": jsonValueSchema.optional(),
@@ -14661,7 +14958,7 @@ export const OverridePatchSchema: z.ZodType<OverridePatch> = z.lazy(() =>
   }).strict()
 );
 
-export const PackageUnavailableSchema: z.ZodType<PackageUnavailable> = z.lazy(() =>
+export const PackageUnavailableSchema: z.ZodType<PackageUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("package_unavailable"),
     "at": PlaceSchema.optional(),
@@ -14670,7 +14967,7 @@ export const PackageUnavailableSchema: z.ZodType<PackageUnavailable> = z.lazy(()
   }).strict()
 );
 
-export const PackagesUnloadableSchema: z.ZodType<PackagesUnloadable> = z.lazy(() =>
+export const PackagesUnloadableSchema: z.ZodType<PackagesUnloadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("packages_unloadable"),
     "at": PlaceSchema.optional(),
@@ -14678,7 +14975,7 @@ export const PackagesUnloadableSchema: z.ZodType<PackagesUnloadable> = z.lazy(()
   }).strict()
 );
 
-export const PanelAxisSchema: z.ZodType<PanelAxis> = z.lazy(() =>
+export const PanelAxisSchema: z.ZodType<PanelAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "type": z.union([z.union([z.literal("linear"), z.literal("log")]), z.null()]).optional(),
     "range": z.union([z.tuple([z.number().finite(), z.number().finite()]), z.null()]).optional(),
@@ -14689,7 +14986,7 @@ export const PanelAxisSchema: z.ZodType<PanelAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
+export const ParamSchemaSchema: z.ZodType<ParamSchema, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string(),
     "type": z.union([z.literal("int"), z.literal("float"), z.literal("bool"), z.literal("str"), z.literal("enum"), z.literal("array"), z.literal("object"), z.literal("bounds2d")]),
@@ -14706,7 +15003,7 @@ export const ParamSchemaSchema: z.ZodType<ParamSchema> = z.lazy(() =>
   }).strict()
 );
 
-export const ParameterConstraintSpecSchema: z.ZodType<ParameterConstraintSpec> = z.lazy(() =>
+export const ParameterConstraintSpecSchema: z.ZodType<ParameterConstraintSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "node": z.string(),
     "role": z.string(),
@@ -14715,7 +15012,7 @@ export const ParameterConstraintSpecSchema: z.ZodType<ParameterConstraintSpec> =
   }).strict()
 );
 
-export const PasteComponentsSchema: z.ZodType<PasteComponents> = z.lazy(() =>
+export const PasteComponentsSchema: z.ZodType<PasteComponents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("paste"),
     "graph": ModelAddressSchema,
@@ -14723,37 +15020,37 @@ export const PasteComponentsSchema: z.ZodType<PasteComponents> = z.lazy(() =>
   }).strict()
 );
 
-export const PatchPathSchema: z.ZodType<PatchPath> = z.lazy(() =>
+export const PatchPathSchema: z.ZodType<PatchPath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[^.]+(?:\\.[^.]+)*$"))
 );
 
-export const PatchValueSchema: z.ZodType<PatchValue> = z.lazy(() =>
+export const PatchValueSchema: z.ZodType<PatchValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SetValueSchema, RemoveValueSchema])
 );
 
-export const PayloadSchema: z.ZodType<Payload> = z.lazy(() =>
+export const PayloadSchema: z.ZodType<Payload, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string(), jsonValueSchema)
 );
 
-export const PayloadPathSchema: z.ZodType<PayloadPath> = z.lazy(() =>
+export const PayloadPathSchema: z.ZodType<PayloadPath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[^.]+(?:\\.[^.]+)*$"))
 );
 
-export const PhysicalBoundaryEndSchema: z.ZodType<PhysicalBoundaryEnd> = z.lazy(() =>
+export const PhysicalBoundaryEndSchema: z.ZodType<PhysicalBoundaryEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("boundary"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const PhysicalConnectionElementSchema: z.ZodType<PhysicalConnectionElement> = z.lazy(() =>
+export const PhysicalConnectionElementSchema: z.ZodType<PhysicalConnectionElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("physical_connection"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const PhysicalInteriorSchema: z.ZodType<PhysicalInterior> = z.lazy(() =>
+export const PhysicalInteriorSchema: z.ZodType<PhysicalInterior, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "components": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.union([LeafComponentSchema, CompositeComponentSchema])).optional(),
     "wires": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), ModelWireSchema).optional(),
@@ -14767,7 +15064,7 @@ export const PhysicalInteriorSchema: z.ZodType<PhysicalInterior> = z.lazy(() =>
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "element IDs must be unique within an interior" }); })
 );
 
-export const PhysicalPortSchema: z.ZodType<PhysicalPort> = z.lazy(() =>
+export const PhysicalPortSchema: z.ZodType<PhysicalPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
     "name": z.string().min(1),
@@ -14775,7 +15072,7 @@ export const PhysicalPortSchema: z.ZodType<PhysicalPort> = z.lazy(() =>
   }).strict()
 );
 
-export const PlaceSchema: z.ZodType<Place> = z.lazy(() =>
+export const PlaceSchema: z.ZodType<Place, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.union([z.string(), z.null()]).optional(),
     "step": z.union([z.string(), z.null()]).optional(),
@@ -14789,7 +15086,7 @@ export const PlaceSchema: z.ZodType<Place> = z.lazy(() =>
   }).strict()
 );
 
-export const PlaceCardSchema: z.ZodType<PlaceCard> = z.lazy(() =>
+export const PlaceCardSchema: z.ZodType<PlaceCard, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "position": z.union([ModelPositionSchema, z.null()]).optional(),
@@ -14797,7 +15094,7 @@ export const PlaceCardSchema: z.ZodType<PlaceCard> = z.lazy(() =>
   }).strict().superRefine((value, ctx) => { if (value.position == null && value.flipped == null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A placement gives a position, a flip, or both" }); })
 );
 
-export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
+export const PlaceCardsSchema: z.ZodType<PlaceCards, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("place_cards"),
     "placements": z.array(PlaceCardSchema).min(1),
@@ -14805,28 +15102,28 @@ export const PlaceCardsSchema: z.ZodType<PlaceCards> = z.lazy(() =>
   }).strict()
 );
 
-export const PlanHasNoRunSchema: z.ZodType<PlanHasNoRun> = z.lazy(() =>
+export const PlanHasNoRunSchema: z.ZodType<PlanHasNoRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("plan_has_no_run"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const PlanHasNoStepSchema: z.ZodType<PlanHasNoStep> = z.lazy(() =>
+export const PlanHasNoStepSchema: z.ZodType<PlanHasNoStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("plan_has_no_step"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const PlanarDynamicsSpecSchema: z.ZodType<PlanarDynamicsSpec> = z.lazy(() =>
+export const PlanarDynamicsSpecSchema: z.ZodType<PlanarDynamicsSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "gravity": z.tuple([z.number().finite(), z.number().finite()]).optional(),
     "joint_dampers": z.record(z.string(), JointDampingModeSchema).optional(),
   }).strict()
 );
 
-export const PlanarWrapGeometrySchema: z.ZodType<PlanarWrapGeometry> = z.lazy(() =>
+export const PlanarWrapGeometrySchema: z.ZodType<PlanarWrapGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("sphere"), z.literal("cylinder")]),
     "frame": z.string().min(1),
@@ -14835,23 +15132,23 @@ export const PlanarWrapGeometrySchema: z.ZodType<PlanarWrapGeometry> = z.lazy(()
   }).strict()
 );
 
-export const PlotlyLayoutSchema: z.ZodType<PlotlyLayout> = z.lazy(() =>
+export const PlotlyLayoutSchema: z.ZodType<PlotlyLayout, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "meta": FigureLayoutMetaSchema,
   }).catchall(jsonValueSchema)
 );
 
-export const PlotlyTraceSchema: z.ZodType<PlotlyTrace> = z.lazy(() =>
+export const PlotlyTraceSchema: z.ZodType<PlotlyTrace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "meta": FigureTraceMetaSchema,
   }).catchall(jsonValueSchema)
 );
 
-export const PointerSchema: z.ZodType<Pointer> = z.lazy(() =>
+export const PointerSchema: z.ZodType<Pointer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^(?:/(?:[^~/]|~[01])*)*$"))
 );
 
-export const PointsEncodingsSchema: z.ZodType<PointsEncodings> = z.lazy(() =>
+export const PointsEncodingsSchema: z.ZodType<PointsEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
@@ -14860,7 +15157,7 @@ export const PointsEncodingsSchema: z.ZodType<PointsEncodings> = z.lazy(() =>
   }).strict()
 );
 
-export const PointsStyleSchema: z.ZodType<PointsStyle> = z.lazy(() =>
+export const PointsStyleSchema: z.ZodType<PointsStyle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
@@ -14871,14 +15168,14 @@ export const PointsStyleSchema: z.ZodType<PointsStyle> = z.lazy(() =>
   }).strict()
 );
 
-export const PortElementSchema: z.ZodType<PortElement> = z.lazy(() =>
+export const PortElementSchema: z.ZodType<PortElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("port"),
     "end": z.union([ComponentPortAddressSchema, InputBoundaryEndSchema, OutputBoundaryEndSchema, PhysicalBoundaryEndSchema]),
   }).strict()
 );
 
-export const PortTypeSchema: z.ZodType<PortType> = z.lazy(() =>
+export const PortTypeSchema: z.ZodType<PortType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().regex(new RegExp("\\S")),
     "dtype": z.string().optional(),
@@ -14891,14 +15188,14 @@ export const PortTypeSchema: z.ZodType<PortType> = z.lazy(() =>
   }).strict()
 );
 
-export const PortTypeSpecSchema: z.ZodType<PortTypeSpec> = z.lazy(() =>
+export const PortTypeSpecSchema: z.ZodType<PortTypeSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": z.record(z.string(), PortTypeSchema).optional(),
     "outputs": z.record(z.string(), PortTypeSchema).optional(),
   }).strict()
 );
 
-export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef> = z.lazy(() =>
+export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.content_object_ref").optional(),
     "schema_version": z.literal("feedbax.spec.content_object_ref.v1").optional(),
@@ -14908,14 +15205,14 @@ export const PortableContentObjectRefSchema: z.ZodType<PortableContentObjectRef>
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.content_object_ref", "schema_version": "feedbax.spec.content_object_ref.v1"}, ...input }; if (value.object_id !== 'content-object://sha256/' + value.sha256) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "content object id does not match its SHA-256" }); })
 );
 
-export const PreferencesTooLargeSchema: z.ZodType<PreferencesTooLarge> = z.lazy(() =>
+export const PreferencesTooLargeSchema: z.ZodType<PreferencesTooLarge, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("preferences_too_large"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const PreparationFailedSchema: z.ZodType<PreparationFailed> = z.lazy(() =>
+export const PreparationFailedSchema: z.ZodType<PreparationFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("preparation_failed"),
     "at": PlaceSchema.optional(),
@@ -14923,7 +15220,7 @@ export const PreparationFailedSchema: z.ZodType<PreparationFailed> = z.lazy(() =
   }).strict()
 );
 
-export const PresentationCameraSchema: z.ZodType<PresentationCamera> = z.lazy(() =>
+export const PresentationCameraSchema: z.ZodType<PresentationCamera, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
@@ -14931,7 +15228,7 @@ export const PresentationCameraSchema: z.ZodType<PresentationCamera> = z.lazy(()
   }).strict()
 );
 
-export const PresentationDocumentSchema: z.ZodType<PresentationDocument> = z.lazy(() =>
+export const PresentationDocumentSchema: z.ZodType<PresentationDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentPresentationSchema).optional(),
     "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StepPresentationSchema).optional(),
@@ -14939,14 +15236,14 @@ export const PresentationDocumentSchema: z.ZodType<PresentationDocument> = z.laz
   }).strict()
 );
 
-export const PresentationPositionSchema: z.ZodType<PresentationPosition> = z.lazy(() =>
+export const PresentationPositionSchema: z.ZodType<PresentationPosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
     "y": z.number().finite(),
   }).strict()
 );
 
-export const ProbeAttachmentSchema: z.ZodType<ProbeAttachment> = z.lazy(() =>
+export const ProbeAttachmentSchema: z.ZodType<ProbeAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("probe"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
@@ -14954,7 +15251,7 @@ export const ProbeAttachmentSchema: z.ZodType<ProbeAttachment> = z.lazy(() =>
   }).strict()
 );
 
-export const ProblemSchema: z.ZodType<Problem> = z.lazy(() =>
+export const ProblemSchema: z.ZodType<Problem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": ProblemCodeSchema,
     "reason": z.string(),
@@ -14965,11 +15262,11 @@ export const ProblemSchema: z.ZodType<Problem> = z.lazy(() =>
   }).strict()
 );
 
-export const ProblemCodeSchema: z.ZodType<ProblemCode> = z.lazy(() =>
+export const ProblemCodeSchema: z.ZodType<ProblemCode, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("parse"), z.literal("unknown_name"), z.literal("duplicate_name"), z.literal("unknown_function"), z.literal("plugin_missing"), z.literal("arity"), z.literal("type_mismatch"), z.literal("unit_mismatch"), z.literal("level_too_fine"), z.literal("out_of_scope"), z.literal("cycle"), z.literal("unbounded_length"), z.literal("length_budget"), z.literal("missing_limit"), z.literal("list_count"), z.literal("structure")])
 );
 
-export const ProducerChangedSchema: z.ZodType<ProducerChanged> = z.lazy(() =>
+export const ProducerChangedSchema: z.ZodType<ProducerChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("producer_changed"),
     "at": PlaceSchema.optional(),
@@ -14977,7 +15274,7 @@ export const ProducerChangedSchema: z.ZodType<ProducerChanged> = z.lazy(() =>
   }).strict()
 );
 
-export const ProducerEndedWithoutSchema: z.ZodType<ProducerEndedWithout> = z.lazy(() =>
+export const ProducerEndedWithoutSchema: z.ZodType<ProducerEndedWithout, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("producer_ended_without"),
     "at": PlaceSchema.optional(),
@@ -14987,7 +15284,7 @@ export const ProducerEndedWithoutSchema: z.ZodType<ProducerEndedWithout> = z.laz
   }).strict()
 );
 
-export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult> = z.lazy(() =>
+export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("producer_has_no_result"),
     "at": PlaceSchema.optional(),
@@ -14995,14 +15292,14 @@ export const ProducerHasNoResultSchema: z.ZodType<ProducerHasNoResult> = z.lazy(
   }).strict()
 );
 
-export const ProducerUnassignedSchema: z.ZodType<ProducerUnassigned> = z.lazy(() =>
+export const ProducerUnassignedSchema: z.ZodType<ProducerUnassigned, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("producer_unassigned"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ProjectSchema: z.ZodType<Project> = z.lazy(() =>
+export const ProjectSchema: z.ZodType<Project, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentSchema).optional(),
     "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StepSchema).optional(),
@@ -15010,7 +15307,7 @@ export const ProjectSchema: z.ZodType<Project> = z.lazy(() =>
   }).strict()
 );
 
-export const ProjectConfigurationSchema: z.ZodType<ProjectConfiguration> = z.lazy(() =>
+export const ProjectConfigurationSchema: z.ZodType<ProjectConfiguration, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "store": z.string().min(1),
@@ -15018,28 +15315,28 @@ export const ProjectConfigurationSchema: z.ZodType<ProjectConfiguration> = z.laz
   }).strict()
 );
 
-export const ProjectFileUnavailableSchema: z.ZodType<ProjectFileUnavailable> = z.lazy(() =>
+export const ProjectFileUnavailableSchema: z.ZodType<ProjectFileUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("project_file_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ProjectFolderGoneSchema: z.ZodType<ProjectFolderGone> = z.lazy(() =>
+export const ProjectFolderGoneSchema: z.ZodType<ProjectFolderGone, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("not_found"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ProjectFolderReplacedSchema: z.ZodType<ProjectFolderReplaced> = z.lazy(() =>
+export const ProjectFolderReplacedSchema: z.ZodType<ProjectFolderReplaced, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("project_folder_replaced"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ProjectInvalidSchema: z.ZodType<ProjectInvalid> = z.lazy(() =>
+export const ProjectInvalidSchema: z.ZodType<ProjectInvalid, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("project_invalid"),
     "at": PlaceSchema.optional(),
@@ -15047,7 +15344,7 @@ export const ProjectInvalidSchema: z.ZodType<ProjectInvalid> = z.lazy(() =>
   }).strict()
 );
 
-export const ProjectMissingSchema: z.ZodType<ProjectMissing> = z.lazy(() =>
+export const ProjectMissingSchema: z.ZodType<ProjectMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("project_missing"),
     "at": PlaceSchema.optional(),
@@ -15055,41 +15352,41 @@ export const ProjectMissingSchema: z.ZodType<ProjectMissing> = z.lazy(() =>
   }).strict()
 );
 
-export const ProjectModelArchiveSchema: z.ZodType<ProjectModelArchive> = z.lazy(() =>
+export const ProjectModelArchiveSchema: z.ZodType<ProjectModelArchive, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^models/[A-Za-z0-9_][A-Za-z0-9_-]*\\.feedbax-model$"))
 );
 
-export const ProjectValueEditSchema: z.ZodType<ProjectValueEdit> = z.lazy(() =>
+export const ProjectValueEditSchema: z.ZodType<ProjectValueEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SetProjectValueSchema, RemoveProjectValueSchema, OrderProjectValueSchema])
 );
 
-export const ProjectWindowModelPathSchema: z.ZodType<ProjectWindowModelPath> = z.lazy(() =>
+export const ProjectWindowModelPathSchema: z.ZodType<ProjectWindowModelPath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "path": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_-]+$"))),
   }).strict()
 );
 
-export const ProjectWindowRunSchema: z.ZodType<ProjectWindowRun> = z.lazy(() =>
+export const ProjectWindowRunSchema: z.ZodType<ProjectWindowRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "stepId": z.string(),
     "runId": z.string(),
   }).strict()
 );
 
-export const ProjectWindowSectionSchema: z.ZodType<ProjectWindowSection> = z.lazy(() =>
+export const ProjectWindowSectionSchema: z.ZodType<ProjectWindowSection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^(runs|model|task|objective|set|training|scene|results|analysis|figures|document)\\..+$"))
 );
 
-export const ProjectWindowSlotSchema: z.ZodType<ProjectWindowSlot> = z.lazy(() =>
+export const ProjectWindowSlotSchema: z.ZodType<ProjectWindowSlot, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("primary"), z.literal("secondary")])
 );
 
-export const ProjectWindowViewSchema: z.ZodType<ProjectWindowView> = z.lazy(() =>
+export const ProjectWindowViewSchema: z.ZodType<ProjectWindowView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("runs"), z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("set"), z.literal("training"), z.literal("scene"), z.literal("results"), z.literal("analysis"), z.literal("figures"), z.literal("document")])
 );
 
-export const ProtocolDiffersSchema: z.ZodType<ProtocolDiffers> = z.lazy(() =>
+export const ProtocolDiffersSchema: z.ZodType<ProtocolDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("protocol_differs"),
     "at": PlaceSchema.optional(),
@@ -15098,7 +15395,7 @@ export const ProtocolDiffersSchema: z.ZodType<ProtocolDiffers> = z.lazy(() =>
   }).strict()
 );
 
-export const ProtocolVersionDiffersSchema: z.ZodType<ProtocolVersionDiffers> = z.lazy(() =>
+export const ProtocolVersionDiffersSchema: z.ZodType<ProtocolVersionDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("protocol_version"),
     "at": PlaceSchema.optional(),
@@ -15106,7 +15403,7 @@ export const ProtocolVersionDiffersSchema: z.ZodType<ProtocolVersionDiffers> = z
   }).strict()
 );
 
-export const ProviderNotAnsweringSchema: z.ZodType<ProviderNotAnswering> = z.lazy(() =>
+export const ProviderNotAnsweringSchema: z.ZodType<ProviderNotAnswering, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("provider_unreachable"),
     "at": PlaceSchema.optional(),
@@ -15114,21 +15411,21 @@ export const ProviderNotAnsweringSchema: z.ZodType<ProviderNotAnswering> = z.laz
   }).strict()
 );
 
-export const PublicationFailedSchema: z.ZodType<PublicationFailed> = z.lazy(() =>
+export const PublicationFailedSchema: z.ZodType<PublicationFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("publication_failed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const PythonTaskSelectionSchema: z.ZodType<PythonTaskSelection> = z.lazy(() =>
+export const PythonTaskSelectionSchema: z.ZodType<PythonTaskSelection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "type": z.string(),
     "params": z.record(z.string(), jsonValueSchema).optional(),
   }).strict()
 );
 
-export const RangeAxisSchema: z.ZodType<RangeAxis> = z.lazy(() =>
+export const RangeAxisSchema: z.ZodType<RangeAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -15138,7 +15435,7 @@ export const RangeAxisSchema: z.ZodType<RangeAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const RangeValuesSchema: z.ZodType<RangeValues> = z.lazy(() =>
+export const RangeValuesSchema: z.ZodType<RangeValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "start": z.union([z.number().int().safe(), z.number().finite()]),
     "stop": z.union([z.number().int().safe(), z.number().finite()]),
@@ -15147,7 +15444,7 @@ export const RangeValuesSchema: z.ZodType<RangeValues> = z.lazy(() =>
   }).strict()
 );
 
-export const ReadByHeavyStepSchema: z.ZodType<ReadByHeavyStep> = z.lazy(() =>
+export const ReadByHeavyStepSchema: z.ZodType<ReadByHeavyStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("read_by_heavy_step"),
     "at": PlaceSchema.optional(),
@@ -15156,7 +15453,7 @@ export const ReadByHeavyStepSchema: z.ZodType<ReadByHeavyStep> = z.lazy(() =>
   }).strict()
 );
 
-export const ReadsAcrossSchema: z.ZodType<ReadsAcross> = z.lazy(() =>
+export const ReadsAcrossSchema: z.ZodType<ReadsAcross, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "settings": z.array(SelectorSettingSchema).optional(),
     "dimensions": z.array(z.string()).optional(),
@@ -15164,13 +15461,13 @@ export const ReadsAcrossSchema: z.ZodType<ReadsAcross> = z.lazy(() =>
   }).strict()
 );
 
-export const ReadyTargetSchema: z.ZodType<ReadyTarget> = z.lazy(() =>
+export const ReadyTargetSchema: z.ZodType<ReadyTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("ready"),
   }).strict()
 );
 
-export const ReceiptValiditySchema: z.ZodType<ReceiptValidity> = z.lazy(() =>
+export const ReceiptValiditySchema: z.ZodType<ReceiptValidity, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "receipt": ContentObjectRefSchema,
     "state": z.union([z.literal("current"), z.literal("stale")]),
@@ -15178,26 +15475,26 @@ export const ReceiptValiditySchema: z.ZodType<ReceiptValidity> = z.lazy(() =>
   }).strict()
 );
 
-export const ReductionSchema: z.ZodType<Reduction> = z.lazy(() =>
+export const ReductionSchema: z.ZodType<Reduction, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("mean"), z.literal("sum"), z.literal("last"), z.literal("max")])
 );
 
-export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
+export const ReferenceSchema: z.ZodType<Reference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StepReferenceSchema, RunReferenceSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
 );
 
-export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
+export const RefusalSchema: z.ZodType<Refusal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ActivityReleaseDiffersSchema, AddressNamesNothingSchema, AdmissionChangedSchema, AdmissionLostSchema, AdmissionRejectedSchema, AdmittedByEarlierReleaseSchema, AdmittedElsewhereSchema, AgainWithoutRunsSchema, AmbiguousRunSchema, AttemptAlreadyRunningSchema, AttemptNotOfRowSchema, AuthoredFileExistsSchema, AuthoredFileMissingSchema, AuthoredGraphVariationSchema, BackendExitedSchema, BackendFailedSchema, BackendUnavailableSchema, BadExternalContentSchema, BadPointerSchema, BadReferenceSchema, BlockedInputSchema, CannotResumeSchema, CannotRunRequestSchema, StatusUnavailableSchema, CheckoutRemovedSchema, CheckpointMethodNeededSchema, CheckpointMisfitSchema, CheckpointReplicatesDifferSchema, CheckpointStateMismatchSchema, CheckpointUnavailableSchema, CheckpointUnreadableSchema, CheckpointsNotSavedSchema, CollectedAttemptUnreadableSchema, CollectionDiffersSchema, CommandFailedSchema, CompilationFailedSchema, ComponentMissingSchema, DatasetFieldMissingSchema, InputDamagedSchema, DependencyEndedSchema, DesktopUnauthorisedSchema, DocumentCycleSchema, EnvironmentChangedSchema, ExplicitRunRequiredSchema, ExpressionAritySchema, ExpressionCycleSchema, ExpressionDuplicateNameSchema, ExpressionLengthBudgetSchema, ExpressionLevelTooFineSchema, ExpressionListCountSchema, ExpressionMissingLimitSchema, ExpressionOutOfScopeSchema, ExpressionParseSchema, ExpressionPluginMissingSchema, ExpressionStructureSchema, ExpressionTypeMismatchSchema, ExpressionUnboundedLengthSchema, ExpressionUnitMismatchSchema, ExpressionUnknownFunctionSchema, ExpressionUnknownNameSchema, FailedBeforeConversionSchema, FeedbaxDiffersSchema, FileRevisionUnavailableSchema, GuardViolatedSchema, HelpEditRefusedSchema, HelpNotEditableSchema, HostClientClosedSchema, RunRecordUnconvertedSchema, RunRecordUnconvertibleSchema, RunRecordNewerSchema, HostDidNotStartSchema, RunningServiceDiffersSchema, HostDisconnectedSchema, RunRecordDiskFullSchema, HostUnansweredSchema, CheckpointIncompatibleSchema, InputNotKeptSchema, InvalidArgumentsSchema, InvalidDeltaSchema, InvalidDocumentSchema, InvalidPayloadSchema, InvalidProjectInputSchema, RequestInvalidSchema, InvalidSweepSchema, JobActivityStoppedSchema, JobConflictedSchema, JobMissingSchema, KeepOfRowSchema, LastSeenTooLargeSchema, LockStaleSchema, MachineApprovalUnavailableSchema, MachineLostSchema, MachineOffSchema, MachineQuoteUnapprovedSchema, MeanClockUnmatchedSchema, MemoryExceedsBudgetSchema, MessageTooLargeSchema, MetricMissingSchema, MissingAuthoritySchema, MissingDocumentSchema, MissingPackageSchema, MissingStepSchema, ModelEditRefusalSchema, ModelHasNoComponentsSchema, ModelOwnerUnsupportedSchema, ModelsDifferSchema, NoAttemptToResumeSchema, NoFailedOpeningSchema, NoFeedbaxSchema, NoResumableCheckpointSchema, NoScriptedWindowsSchema, NoSpaceSchema, NoSuchOutputSchema, NotATrainRunSchema, NotAnOperationSchema, ProjectFolderGoneSchema, NotReproducibleSchema, NoteWithoutSetSchema, NothingToRecomputeSchema, NothingToStopSchema, NumericalFailureSchema, ObjectInTrashSchema, ObjectiveHasNoEnabledTermsSchema, OmittedDatasetFieldSchema, OperationParametersInvalidSchema, OutcomeUnknownSchema, OutputExceedsBudgetSchema, OutputNotKeptSchema, OutputUnreadableSchema, PackageUnavailableSchema, PackagesUnloadableSchema, PlanHasNoRunSchema, PlanHasNoStepSchema, PreferencesTooLargeSchema, PreparationFailedSchema, ProducerChangedSchema, ProducerEndedWithoutSchema, ProducerHasNoResultSchema, ProducerUnassignedSchema, ProjectFileUnavailableSchema, ProjectFolderReplacedSchema, ProjectInvalidSchema, ProjectMissingSchema, ProtocolDiffersSchema, ProtocolVersionDiffersSchema, ProviderNotAnsweringSchema, PublicationFailedSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, ReplayRefusedSchema, HeldBesideResultSchema, ResultsUnreadSchema, RetainedAttemptElsewhereSchema, RetirementOfKeptSchema, RetirementRefusedSchema, RevisionChangedSchema, RootHeldSchema, RuleRefusedSchema, RunAlreadyResumedSchema, RunHasResultSchema, RunNotConfirmedSchema, RunsUnconfirmedSchema, RuntimeOwnedElsewhereSchema, AcceleratorUnavailableSchema, SelectionValueMissingSchema, ServiceAlreadyStoppingSchema, ServiceFailedSchema, ServiceStoppedSchema, VenueBusySchema, VenueClosingSchema, VenueExpiredSchema, VenueFencedSchema, VenueInitializedSchema, VenueNotClosingSchema, SessionRefusedSchema, VenueFenceUnreadableSchema, VenueUninitializedSchema, SetFieldInvalidSchema, SetNeedsTaskSchema, RuntimeStoppingSchema, SideRunIsARowSchema, SideRunKindSchema, SideRunLiveSchema, SideRunPathSchema, HostSourceDiffersSchema, StepChangedSchema, StepCycleSchema, StopModeUnknownSchema, ServiceStoppingSchema, StoreCheckRefusedSchema, StoreRefusedSchema, StoreUnreadableSchema, StudioNotRunningSchema, StudioUnreachableSchema, SyncFailedSchema, TextTooLongSchema, TextTooShortSchema, TicketNeedsOneChoiceSchema, TicketWaitingSchema, TooFewItemsSchema, TooManyItemsSchema, TrialViewUnavailableSchema, UnboundRequiredSchema, UndeclaredMetricSchema, UnknownAddressSchema, UnknownCommandSchema, UnknownResultSchema, UnknownRowSchema, UnknownRunSchema, UnknownSchemaSchema, UnknownSelectorSchema, UnknownSideRunSchema, UnsupportedPlanSchema, UpdateNotSavedSchema, ValueAboveMaximumSchema, ValueBelowMinimumSchema, ValueMissingSchema, ValueNotAboveSchema, ValueNotBelowSchema, ValueNotExpectedSchema, ValueNotOneOfSchema, ValueNotValidSchema, ValueWrongTypeSchema, WindowMustReconnectSchema, WorkerExitedSchema, WorkerImportFailedSchema, WorkerInterruptedSchema, WorkerLaunchFailedSchema, WorkerLostSchema, WorkerResultMissingSchema, WorkerSignalSchema, WorkerSpawnFailedSchema])
 );
 
-export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
+export const RegisteredComponentSchema: z.ZodType<RegisteredComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("definition"),
     "definition": z.string().min(1),
   }).strict()
 );
 
-export const RegistryBindingSchema: z.ZodType<RegistryBinding> = z.lazy(() =>
+export const RegistryBindingSchema: z.ZodType<RegistryBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "family": z.string().min(1),
     "requested_key": z.string().min(1),
@@ -15210,15 +15507,15 @@ export const RegistryBindingSchema: z.ZodType<RegistryBinding> = z.lazy(() =>
   }).strict()
 );
 
-export const RegistryDifferenceSchema: z.ZodType<RegistryDifference> = z.lazy(() =>
+export const RegistryDifferenceSchema: z.ZodType<RegistryDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("registry").optional(),
+    "kind": z.literal("registry"),
     "before": RegistryBindingSchema,
     "after": z.union([RegistryBindingSchema, z.null()]),
   }).strict()
 );
 
-export const ReleaseRefusedSchema: z.ZodType<ReleaseRefused> = z.lazy(() =>
+export const ReleaseRefusedSchema: z.ZodType<ReleaseRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("release_refused"),
     "at": PlaceSchema.optional(),
@@ -15226,7 +15523,7 @@ export const ReleaseRefusedSchema: z.ZodType<ReleaseRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveAxisValueSchema: z.ZodType<RemoveAxisValue> = z.lazy(() =>
+export const RemoveAxisValueSchema: z.ZodType<RemoveAxisValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove_value"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15235,13 +15532,13 @@ export const RemoveAxisValueSchema: z.ZodType<RemoveAxisValue> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveDocumentValueSchema: z.ZodType<RemoveDocumentValue> = z.lazy(() =>
+export const RemoveDocumentValueSchema: z.ZodType<RemoveDocumentValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
   }).strict()
 );
 
-export const RemoveIndexValueSchema: z.ZodType<RemoveIndexValue> = z.lazy(() =>
+export const RemoveIndexValueSchema: z.ZodType<RemoveIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15252,7 +15549,7 @@ export const RemoveIndexValueSchema: z.ZodType<RemoveIndexValue> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveMemberSchema: z.ZodType<RemoveMember> = z.lazy(() =>
+export const RemoveMemberSchema: z.ZodType<RemoveMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
     "member": MemberSchema,
@@ -15260,35 +15557,35 @@ export const RemoveMemberSchema: z.ZodType<RemoveMember> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveModelAttachmentSchema: z.ZodType<RemoveModelAttachment> = z.lazy(() =>
+export const RemoveModelAttachmentSchema: z.ZodType<RemoveModelAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "op": z.literal("remove"),
   }).strict().superRefine((value, ctx) => { if (value.address.element.kind !== "attachment") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Expected an attachment address" }); })
 );
 
-export const RemovePortSchema: z.ZodType<RemovePort> = z.lazy(() =>
+export const RemovePortSchema: z.ZodType<RemovePort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove_port"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const RemoveProjectValueSchema: z.ZodType<RemoveProjectValue> = z.lazy(() =>
+export const RemoveProjectValueSchema: z.ZodType<RemoveProjectValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
     "path": DifferencePointerSchema,
   }).strict()
 );
 
-export const RemoveRepeatSchema: z.ZodType<RemoveRepeat> = z.lazy(() =>
+export const RemoveRepeatSchema: z.ZodType<RemoveRepeat, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove_repeat"),
     "id": z.string(),
   }).strict()
 );
 
-export const RemoveSetEntrySchema: z.ZodType<RemoveSetEntry> = z.lazy(() =>
+export const RemoveSetEntrySchema: z.ZodType<RemoveSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15297,7 +15594,7 @@ export const RemoveSetEntrySchema: z.ZodType<RemoveSetEntry> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveSetEntryIndexSchema: z.ZodType<RemoveSetEntryIndex> = z.lazy(() =>
+export const RemoveSetEntryIndexSchema: z.ZodType<RemoveSetEntryIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15307,7 +15604,7 @@ export const RemoveSetEntryIndexSchema: z.ZodType<RemoveSetEntryIndex> = z.lazy(
   }).strict()
 );
 
-export const RemoveSetEntryVariableSchema: z.ZodType<RemoveSetEntryVariable> = z.lazy(() =>
+export const RemoveSetEntryVariableSchema: z.ZodType<RemoveSetEntryVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15317,7 +15614,7 @@ export const RemoveSetEntryVariableSchema: z.ZodType<RemoveSetEntryVariable> = z
   }).strict()
 );
 
-export const RemoveSetFieldSchema: z.ZodType<RemoveSetField> = z.lazy(() =>
+export const RemoveSetFieldSchema: z.ZodType<RemoveSetField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove_set_field"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15325,13 +15622,13 @@ export const RemoveSetFieldSchema: z.ZodType<RemoveSetField> = z.lazy(() =>
   }).strict()
 );
 
-export const RemoveValueSchema: z.ZodType<RemoveValue> = z.lazy(() =>
+export const RemoveValueSchema: z.ZodType<RemoveValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
   }).strict()
 );
 
-export const RenameElementSchema: z.ZodType<RenameElement> = z.lazy(() =>
+export const RenameElementSchema: z.ZodType<RenameElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("rename"),
     "address": ModelAddressSchema,
@@ -15339,7 +15636,7 @@ export const RenameElementSchema: z.ZodType<RenameElement> = z.lazy(() =>
   }).strict()
 );
 
-export const RenameIndexValueSchema: z.ZodType<RenameIndexValue> = z.lazy(() =>
+export const RenameIndexValueSchema: z.ZodType<RenameIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15351,7 +15648,7 @@ export const RenameIndexValueSchema: z.ZodType<RenameIndexValue> = z.lazy(() =>
   }).strict()
 );
 
-export const RenameSetEntrySchema: z.ZodType<RenameSetEntry> = z.lazy(() =>
+export const RenameSetEntrySchema: z.ZodType<RenameSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15361,7 +15658,7 @@ export const RenameSetEntrySchema: z.ZodType<RenameSetEntry> = z.lazy(() =>
   }).strict()
 );
 
-export const RenameSetEntryIndexSchema: z.ZodType<RenameSetEntryIndex> = z.lazy(() =>
+export const RenameSetEntryIndexSchema: z.ZodType<RenameSetEntryIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15372,7 +15669,7 @@ export const RenameSetEntryIndexSchema: z.ZodType<RenameSetEntryIndex> = z.lazy(
   }).strict()
 );
 
-export const RenameSetVariableSchema: z.ZodType<RenameSetVariable> = z.lazy(() =>
+export const RenameSetVariableSchema: z.ZodType<RenameSetVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("rename_set_variable"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -15382,7 +15679,7 @@ export const RenameSetVariableSchema: z.ZodType<RenameSetVariable> = z.lazy(() =
   }).strict()
 );
 
-export const RepeatSchema: z.ZodType<Repeat> = z.lazy(() =>
+export const RepeatSchema: z.ZodType<Repeat, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "first_epoch": z.string(),
@@ -15391,7 +15688,7 @@ export const RepeatSchema: z.ZodType<Repeat> = z.lazy(() =>
   }).strict()
 );
 
-export const RepeatEpochsSchema: z.ZodType<RepeatEpochs> = z.lazy(() =>
+export const RepeatEpochsSchema: z.ZodType<RepeatEpochs, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("repeat"),
     "first_epoch": z.string(),
@@ -15400,27 +15697,27 @@ export const RepeatEpochsSchema: z.ZodType<RepeatEpochs> = z.lazy(() =>
   }).strict()
 );
 
-export const ReplayAggregateSchema: z.ZodType<ReplayAggregate> = z.lazy(() =>
+export const ReplayAggregateSchema: z.ZodType<ReplayAggregate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("aggregate"),
   }).strict()
 );
 
-export const ReplayDeclarationAddressSchema: z.ZodType<ReplayDeclarationAddress> = z.lazy(() =>
+export const ReplayDeclarationAddressSchema: z.ZodType<ReplayDeclarationAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("declaration"),
     "id": z.literal("declaration"),
   }).strict()
 );
 
-export const ReplayFileAddressSchema: z.ZodType<ReplayFileAddress> = z.lazy(() =>
+export const ReplayFileAddressSchema: z.ZodType<ReplayFileAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("document"), z.literal("step"), z.literal("variant")]),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const ReplayMeanSchema: z.ZodType<ReplayMean> = z.lazy(() =>
+export const ReplayMeanSchema: z.ZodType<ReplayMean, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "by": z.union([z.array(z.string()), z.null()]).optional(),
     "align": z.union([z.string(), z.null()]).optional(),
@@ -15428,7 +15725,7 @@ export const ReplayMeanSchema: z.ZodType<ReplayMean> = z.lazy(() =>
   }).strict()
 );
 
-export const ReplayRefusedSchema: z.ZodType<ReplayRefused> = z.lazy(() =>
+export const ReplayRefusedSchema: z.ZodType<ReplayRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("replay_refused"),
     "at": PlaceSchema.optional(),
@@ -15436,28 +15733,28 @@ export const ReplayRefusedSchema: z.ZodType<ReplayRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const ReplaySelectionSchema: z.ZodType<ReplaySelection> = z.lazy(() =>
+export const ReplaySelectionSchema: z.ZodType<ReplaySelection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ReplayTrialSchema, ReplayTrialsSchema, ReplayAggregateSchema, ReplayMeanSchema])
 );
 
-export const ReplayTrialSchema: z.ZodType<ReplayTrial> = z.lazy(() =>
+export const ReplayTrialSchema: z.ZodType<ReplayTrial, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("trial"),
     "id": z.string(),
   }).strict()
 );
 
-export const ReplayTrialsSchema: z.ZodType<ReplayTrials> = z.lazy(() =>
+export const ReplayTrialsSchema: z.ZodType<ReplayTrials, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("trials"),
   }).strict()
 );
 
-export const ReportBlockSchema: z.ZodType<ReportBlock> = z.lazy(() =>
+export const ReportBlockSchema: z.ZodType<ReportBlock, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ReportTextSchema, ReportFigureSchema, ReportTableSchema])
 );
 
-export const ReportDocumentSchema: z.ZodType<ReportDocument> = z.lazy(() =>
+export const ReportDocumentSchema: z.ZodType<ReportDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.report_document.v1").optional(),
     "title": z.string().min(1),
@@ -15466,7 +15763,7 @@ export const ReportDocumentSchema: z.ZodType<ReportDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
+export const ReportFigureSchema: z.ZodType<ReportFigure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "figure": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
@@ -15474,14 +15771,14 @@ export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
   }).strict()
 );
 
-export const ReportRepeatSchema: z.ZodType<ReportRepeat> = z.lazy(() =>
+export const ReportRepeatSchema: z.ZodType<ReportRepeat, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.string().min(1),
     "layout": z.union([z.literal("stacked"), z.literal("side_by_side")]).optional(),
   }).strict()
 );
 
-export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
+export const ReportTableSchema: z.ZodType<ReportTable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "table": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
@@ -15489,13 +15786,13 @@ export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
   }).strict()
 );
 
-export const ReportTextSchema: z.ZodType<ReportText> = z.lazy(() =>
+export const ReportTextSchema: z.ZodType<ReportText, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "markdown": z.string(),
   }).strict()
 );
 
-export const RepresentationAnchorSpecSchema: z.ZodType<RepresentationAnchorSpec> = z.lazy(() =>
+export const RepresentationAnchorSpecSchema: z.ZodType<RepresentationAnchorSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "semantic_role": z.union([z.literal("origin"), z.literal("insertion"), z.literal("center"), z.literal("endpoint"), z.literal("joint"), z.literal("body"), z.literal("target"), z.literal("path"), z.literal("region"), z.literal("glyph"), z.literal("vector_start"), z.literal("vector_end"), z.literal("label"), z.literal("custom")]),
@@ -15509,7 +15806,7 @@ export const RepresentationAnchorSpecSchema: z.ZodType<RepresentationAnchorSpec>
   }).strict()
 );
 
-export const RepresentationElementSpecSchema: z.ZodType<RepresentationElementSpec> = z.lazy(() =>
+export const RepresentationElementSpecSchema: z.ZodType<RepresentationElementSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "archetype": z.union([z.literal("point_body"), z.literal("planar_chain"), z.literal("muscle_path"), z.literal("marker"), z.literal("region"), z.literal("distribution_glyph"), z.literal("vector"), z.literal("trace"), z.literal("objective_link"), z.literal("annotation"), z.literal("registered_renderer")]),
@@ -15527,7 +15824,7 @@ export const RepresentationElementSpecSchema: z.ZodType<RepresentationElementSpe
   }).strict().superRefine((input, ctx) => { const value = { ...{"anchors": [], "bindings": {}, "style": [], "scale_invariant": false, "metadata": {}}, ...input }; if ((value.archetype === 'registered_renderer' && !value.renderer_id) || (value.planar_chain != null && value.archetype !== 'planar_chain')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "representation element capabilities must match their archetype" }); })
 );
 
-export const RepresentationFrameProviderSchema: z.ZodType<RepresentationFrameProvider> = z.lazy(() =>
+export const RepresentationFrameProviderSchema: z.ZodType<RepresentationFrameProvider, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("fixed"), z.literal("from_input_port"), z.literal("from_representation_element"), z.literal("registered_renderer")]),
     "frame": z.union([z.string(), z.null()]).optional(),
@@ -15538,15 +15835,15 @@ export const RepresentationFrameProviderSchema: z.ZodType<RepresentationFramePro
   }).strict().superRefine((input, ctx) => { const value = { ...{"metadata": {}}, ...input }; if ((value.kind === 'fixed' && !value.frame) || (value.kind === 'from_input_port' && !value.input_port) || (value.kind === 'from_representation_element' && !value.element_id) || (value.kind === 'registered_renderer' && !value.renderer_id)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "frame provider kind requires its matching reference" }); })
 );
 
-export const RepresentationLiteralBindingSchema: z.ZodType<RepresentationLiteralBinding> = z.lazy(() =>
+export const RepresentationLiteralBindingSchema: z.ZodType<RepresentationLiteralBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("literal").optional(),
+    "kind": z.literal("literal"),
     "value": z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema), z.null()]),
     "dim": z.union([z.number().int().safe(), z.null()]).optional(),
   }).strict()
 );
 
-export const RepresentationMusclePathGeometrySpecSchema: z.ZodType<RepresentationMusclePathGeometrySpec> = z.lazy(() =>
+export const RepresentationMusclePathGeometrySpecSchema: z.ZodType<RepresentationMusclePathGeometrySpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.muscle_path_geometry").optional(),
     "schema_version": z.literal("feedbax.spec.studio.muscle_path_geometry.v1").optional(),
@@ -15554,30 +15851,30 @@ export const RepresentationMusclePathGeometrySpecSchema: z.ZodType<Representatio
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.studio.muscle_path_geometry", "schema_version": "feedbax.spec.studio.muscle_path_geometry.v1", "paths": []}, ...input }; if (hasDuplicate(value.paths.map((path) => path.id))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "muscle path ids must be unique" }); })
 );
 
-export const RepresentationMusclePathPointSpecSchema: z.ZodType<RepresentationMusclePathPointSpec> = z.lazy(() =>
+export const RepresentationMusclePathPointSpecSchema: z.ZodType<RepresentationMusclePathPointSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "frame": z.string(),
     "position": z.array(z.number().finite()).min(2).max(2),
   }).strict()
 );
 
-export const RepresentationMusclePathSpecSchema: z.ZodType<RepresentationMusclePathSpec> = z.lazy(() =>
+export const RepresentationMusclePathSpecSchema: z.ZodType<RepresentationMusclePathSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "points": z.array(RepresentationMusclePathPointSpecSchema).min(2),
   }).strict()
 );
 
-export const RepresentationParamPathBindingSchema: z.ZodType<RepresentationParamPathBinding> = z.lazy(() =>
+export const RepresentationParamPathBindingSchema: z.ZodType<RepresentationParamPathBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("param_path").optional(),
+    "kind": z.literal("param_path"),
     "path": z.string(),
     "expected_type": z.union([z.string(), z.null()]).optional(),
     "dim": z.union([z.number().int().safe(), z.null()]).optional(),
   }).strict()
 );
 
-export const RepresentationPlanarChainSpecSchema: z.ZodType<RepresentationPlanarChainSpec> = z.lazy(() =>
+export const RepresentationPlanarChainSpecSchema: z.ZodType<RepresentationPlanarChainSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "frame_ids": z.array(z.string()).min(2),
     "pose_fallback": z.union([z.literal("zero"), z.null()]).optional(),
@@ -15585,7 +15882,7 @@ export const RepresentationPlanarChainSpecSchema: z.ZodType<RepresentationPlanar
   }).strict().superRefine((value, ctx) => { if (hasDuplicate(value.frame_ids) || value.frame_ids[0] !== 'world' || (value.reference_pose != null && value.reference_pose.values.length !== value.frame_ids.length - 1)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "planar-chain frame ids and reference pose must be coherent" }); })
 );
 
-export const RepresentationReachabilitySpecSchema: z.ZodType<RepresentationReachabilitySpec> = z.lazy(() =>
+export const RepresentationReachabilitySpecSchema: z.ZodType<RepresentationReachabilitySpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("radial").optional(),
     "origin_anchor": z.string(),
@@ -15597,14 +15894,14 @@ export const RepresentationReachabilitySpecSchema: z.ZodType<RepresentationReach
   }).strict()
 );
 
-export const RepresentationReferencePoseSpecSchema: z.ZodType<RepresentationReferencePoseSpec> = z.lazy(() =>
+export const RepresentationReferencePoseSpecSchema: z.ZodType<RepresentationReferencePoseSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinate_space": z.literal("configuration").optional(),
     "values": z.array(z.number().finite()).min(1),
   }).strict()
 );
 
-export const RepresentationSpecSchema: z.ZodType<RepresentationSpec> = z.lazy(() =>
+export const RepresentationSpecSchema: z.ZodType<RepresentationSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.studio.representation").optional(),
     "schema_version": z.literal("feedbax.spec.studio.representation.v5").optional(),
@@ -15622,16 +15919,16 @@ export const RepresentationSpecSchema: z.ZodType<RepresentationSpec> = z.lazy(()
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.studio.representation", "schema_version": "feedbax.spec.studio.representation.v5", "anchors": [], "elements": [], "style": [], "scale_invariant": false, "metadata": {}}, ...input }; if (hasDuplicate(value.anchors.map((anchor) => anchor.id)) || hasDuplicate(value.elements.map((element) => element.id)) || (value.reachability != null && !value.anchors.some((anchor) => anchor.id === value.reachability?.origin_anchor)) || value.elements.some((element) => (element.anchors ?? []).some((anchor) => !value.anchors.some((candidate) => candidate.id === anchor)))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "representation ids and anchor references must be valid" }); })
 );
 
-export const RepresentationStateAnchorSelectorBindingSchema: z.ZodType<RepresentationStateAnchorSelectorBinding> = z.lazy(() =>
+export const RepresentationStateAnchorSelectorBindingSchema: z.ZodType<RepresentationStateAnchorSelectorBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("selector").optional(),
+    "kind": z.literal("selector"),
     "selector": StudioSelectorRefSchema,
     "anchor_subpath": z.union([z.union([z.literal("position"), z.literal("velocity"), z.literal("orientation"), z.literal("origin"), z.literal("insertion"), z.literal("center"), z.literal("endpoint"), z.literal("target"), z.literal("path")]), z.null()]).optional(),
     "dim": z.union([z.number().int().safe(), z.null()]).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"kind": "selector"}, ...input }; if (value.anchor_subpath != null && !['mechanics_object', 'biomechanics_object', 'task_object'].includes(value.selector.namespace)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "representation anchor_subpath requires an object selector namespace" }); })
+  }).strict().superRefine((value, ctx) => { if (value.anchor_subpath != null && !['mechanics_object', 'biomechanics_object', 'task_object'].includes(value.selector.namespace)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "representation anchor_subpath requires an object selector namespace" }); })
 );
 
-export const RepresentationStyleSpecSchema: z.ZodType<RepresentationStyleSpec> = z.lazy(() =>
+export const RepresentationStyleSpecSchema: z.ZodType<RepresentationStyleSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "channel": z.union([z.literal("stroke"), z.literal("fill"), z.literal("radius"), z.literal("opacity"), z.literal("line_width"), z.literal("dash"), z.literal("label"), z.literal("glyph"), z.literal("colormap"), z.literal("z_index"), z.literal("visibility")]),
     "value": z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema), z.null()]).optional(),
@@ -15640,16 +15937,16 @@ export const RepresentationStyleSpecSchema: z.ZodType<RepresentationStyleSpec> =
   }).strict().superRefine((input, ctx) => { const value = { ...{"metadata": {}}, ...input }; if (value.value == null && value.binding == null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "representation style channels require value or binding" }); })
 );
 
-export const RepresentationTrialSpecPathBindingSchema: z.ZodType<RepresentationTrialSpecPathBinding> = z.lazy(() =>
+export const RepresentationTrialSpecPathBindingSchema: z.ZodType<RepresentationTrialSpecPathBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("trial_spec_path").optional(),
+    "kind": z.literal("trial_spec_path"),
     "path": z.string(),
     "expected_type": z.union([z.string(), z.null()]).optional(),
     "dim": z.union([z.number().int().safe(), z.null()]).optional(),
   }).strict()
 );
 
-export const RequestInvalidSchema: z.ZodType<RequestInvalid> = z.lazy(() =>
+export const RequestInvalidSchema: z.ZodType<RequestInvalid, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("invalid_request"),
     "at": PlaceSchema.optional(),
@@ -15657,34 +15954,34 @@ export const RequestInvalidSchema: z.ZodType<RequestInvalid> = z.lazy(() =>
   }).strict()
 );
 
-export const ResetDifferenceSchema: z.ZodType<ResetDifference> = z.lazy(() =>
+export const ResetDifferenceSchema: z.ZodType<ResetDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("reset_difference"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const RestSchema: z.ZodType<Rest> = z.lazy(() =>
+export const RestSchema: z.ZodType<Rest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("rest").optional(),
+    "kind": z.literal("rest").default("rest"),
   }).strict()
 );
 
-export const ResultsUnreadSchema: z.ZodType<ResultsUnread> = z.lazy(() =>
+export const ResultsUnreadSchema: z.ZodType<ResultsUnread, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("results_unread"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RetainedAttemptElsewhereSchema: z.ZodType<RetainedAttemptElsewhere> = z.lazy(() =>
+export const RetainedAttemptElsewhereSchema: z.ZodType<RetainedAttemptElsewhere, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("retained_attempt_elsewhere"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RetirementOfKeptSchema: z.ZodType<RetirementOfKept> = z.lazy(() =>
+export const RetirementOfKeptSchema: z.ZodType<RetirementOfKept, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("retirement_of_kept"),
     "at": PlaceSchema.optional(),
@@ -15692,7 +15989,7 @@ export const RetirementOfKeptSchema: z.ZodType<RetirementOfKept> = z.lazy(() =>
   }).strict()
 );
 
-export const RetirementRefusedSchema: z.ZodType<RetirementRefused> = z.lazy(() =>
+export const RetirementRefusedSchema: z.ZodType<RetirementRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("retirement_refused"),
     "at": PlaceSchema.optional(),
@@ -15700,7 +15997,7 @@ export const RetirementRefusedSchema: z.ZodType<RetirementRefused> = z.lazy(() =
   }).strict()
 );
 
-export const RevisionChangedSchema: z.ZodType<RevisionChanged> = z.lazy(() =>
+export const RevisionChangedSchema: z.ZodType<RevisionChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("revision_changed"),
     "at": PlaceSchema.optional(),
@@ -15709,11 +16006,11 @@ export const RevisionChangedSchema: z.ZodType<RevisionChanged> = z.lazy(() =>
   }).strict()
 );
 
-export const RoleDocumentSchema: z.ZodType<RoleDocument> = z.lazy(() =>
+export const RoleDocumentSchema: z.ZodType<RoleDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("model"), z.literal("task"), z.literal("objective"), z.literal("loaded_model")])
 );
 
-export const RootDocumentSchema: z.ZodType<RootDocument> = z.lazy(() =>
+export const RootDocumentSchema: z.ZodType<RootDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema": z.string().min(1),
     "label": z.string().min(1),
@@ -15721,7 +16018,7 @@ export const RootDocumentSchema: z.ZodType<RootDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const RootFinderSpecSchema: z.ZodType<RootFinderSpec> = z.lazy(() =>
+export const RootFinderSpecSchema: z.ZodType<RootFinderSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "method": z.literal("newton").optional(),
     "rtol": z.number().finite().optional(),
@@ -15730,14 +16027,14 @@ export const RootFinderSpecSchema: z.ZodType<RootFinderSpec> = z.lazy(() =>
   }).strict()
 );
 
-export const RootHeldSchema: z.ZodType<RootHeld> = z.lazy(() =>
+export const RootHeldSchema: z.ZodType<RootHeld, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("root_held"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RouteWireSchema: z.ZodType<RouteWire> = z.lazy(() =>
+export const RouteWireSchema: z.ZodType<RouteWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("route_wire"),
     "address": ModelAddressSchema,
@@ -15745,7 +16042,7 @@ export const RouteWireSchema: z.ZodType<RouteWire> = z.lazy(() =>
   }).strict()
 );
 
-export const RowSchema: z.ZodType<Row> = z.lazy(() =>
+export const RowSchema: z.ZodType<Row, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "task_variables": StoredMembers_StoredVariable_Schema.optional(),
     "task_links": StoredAddressedMembers_StoredMemberKey_Schema.optional(),
@@ -15756,14 +16053,14 @@ export const RowSchema: z.ZodType<Row> = z.lazy(() =>
   }).strict()
 );
 
-export const RuleEncodingsSchema: z.ZodType<RuleEncodings> = z.lazy(() =>
+export const RuleEncodingsSchema: z.ZodType<RuleEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
     "at": z.union([NameSchema, VariableBindingSchema, z.number().finite()]),
   }).strict()
 );
 
-export const RuleRefusedSchema: z.ZodType<RuleRefused> = z.lazy(() =>
+export const RuleRefusedSchema: z.ZodType<RuleRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("rule_refused"),
     "at": PlaceSchema.optional(),
@@ -15771,24 +16068,24 @@ export const RuleRefusedSchema: z.ZodType<RuleRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const RunActionSchema: z.ZodType<RunAction> = z.lazy(() =>
+export const RunActionSchema: z.ZodType<RunAction, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("submit"), z.literal("live"), z.literal("settled"), z.literal("cannot")])
 );
 
-export const RunAlreadyResumedSchema: z.ZodType<RunAlreadyResumed> = z.lazy(() =>
+export const RunAlreadyResumedSchema: z.ZodType<RunAlreadyResumed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("run_already_resumed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RunBaseSchema: z.ZodType<RunBase> = z.lazy(() =>
+export const RunBaseSchema: z.ZodType<RunBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.string().min(1),
   }).strict()
 );
 
-export const RunHasResultSchema: z.ZodType<RunHasResult> = z.lazy(() =>
+export const RunHasResultSchema: z.ZodType<RunHasResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("run_has_result"),
     "at": PlaceSchema.optional(),
@@ -15796,7 +16093,7 @@ export const RunHasResultSchema: z.ZodType<RunHasResult> = z.lazy(() =>
   }).strict()
 );
 
-export const RunMemorySchema: z.ZodType<RunMemory> = z.lazy(() =>
+export const RunMemorySchema: z.ZodType<RunMemory, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "limit": z.number().int().safe().gt(0),
     "default": z.number().int().safe().gt(0),
@@ -15804,13 +16101,13 @@ export const RunMemorySchema: z.ZodType<RunMemory> = z.lazy(() =>
   }).strict()
 );
 
-export const RunMemoryChangeSchema: z.ZodType<RunMemoryChange> = z.lazy(() =>
+export const RunMemoryChangeSchema: z.ZodType<RunMemoryChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "limit": z.union([z.number().int().safe().gt(0), z.null()]),
   }).strict()
 );
 
-export const RunNotConfirmedSchema: z.ZodType<RunNotConfirmed> = z.lazy(() =>
+export const RunNotConfirmedSchema: z.ZodType<RunNotConfirmed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("run_not_confirmed"),
     "at": PlaceSchema.optional(),
@@ -15818,20 +16115,20 @@ export const RunNotConfirmedSchema: z.ZodType<RunNotConfirmed> = z.lazy(() =>
   }).strict()
 );
 
-export const RunPodAccountCandidateSchema: z.ZodType<RunPodAccountCandidate> = z.lazy(() =>
+export const RunPodAccountCandidateSchema: z.ZodType<RunPodAccountCandidate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "candidate": z.string().uuid(),
     "account": RunPodAccountFactsSchema,
   }).strict()
 );
 
-export const RunPodAccountConnectSchema: z.ZodType<RunPodAccountConnect> = z.lazy(() =>
+export const RunPodAccountConnectSchema: z.ZodType<RunPodAccountConnect, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "candidate": z.string().uuid(),
   }).strict()
 );
 
-export const RunPodAccountConnectedSchema: z.ZodType<RunPodAccountConnected> = z.lazy(() =>
+export const RunPodAccountConnectedSchema: z.ZodType<RunPodAccountConnected, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("connected"),
     "account": z.union([RunPodAccountFactsSchema, z.null()]).optional(),
@@ -15839,40 +16136,40 @@ export const RunPodAccountConnectedSchema: z.ZodType<RunPodAccountConnected> = z
   }).strict()
 );
 
-export const RunPodAccountFactsSchema: z.ZodType<RunPodAccountFacts> = z.lazy(() =>
+export const RunPodAccountFactsSchema: z.ZodType<RunPodAccountFacts, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "email": z.union([z.string(), z.null()]),
     "balance_microusd": z.number().int().safe(),
   }).strict()
 );
 
-export const RunPodAccountNoneSchema: z.ZodType<RunPodAccountNone> = z.lazy(() =>
+export const RunPodAccountNoneSchema: z.ZodType<RunPodAccountNone, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("none"),
     "problem": z.union([RunPodAccountProblemSchema, z.null()]).optional(),
   }).strict()
 );
 
-export const RunPodAccountOutcomeSchema: z.ZodType<RunPodAccountOutcome> = z.lazy(() =>
+export const RunPodAccountOutcomeSchema: z.ZodType<RunPodAccountOutcome, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "problem": z.union([RunPodAccountProblemSchema, z.null()]).optional(),
   }).strict()
 );
 
-export const RunPodAccountProblemSchema: z.ZodType<RunPodAccountProblem> = z.lazy(() =>
+export const RunPodAccountProblemSchema: z.ZodType<RunPodAccountProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "problem": z.union([z.literal("rejected"), z.literal("refused"), z.literal("unreachable"), z.literal("unexpected"), z.literal("expired"), z.literal("keychain"), z.literal("machines_open"), z.literal("email_rejected"), z.literal("sign_in_refused"), z.literal("wrong_code"), z.literal("code_locked"), z.literal("code_expired")]),
     "route": z.union([z.union([z.literal("account"), z.literal("balance")]), z.null()]).optional(),
   }).strict()
 );
 
-export const RunPodEmailCodeSchema: z.ZodType<RunPodEmailCode> = z.lazy(() =>
+export const RunPodEmailCodeSchema: z.ZodType<RunPodEmailCode, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "email": z.string().min(1).max(254),
   }).strict()
 );
 
-export const RunPodEmailCodeMethodSchema: z.ZodType<RunPodEmailCodeMethod> = z.lazy(() =>
+export const RunPodEmailCodeMethodSchema: z.ZodType<RunPodEmailCodeMethod, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "method": z.literal("email_code"),
     "attempt": z.string().uuid(),
@@ -15880,20 +16177,20 @@ export const RunPodEmailCodeMethodSchema: z.ZodType<RunPodEmailCodeMethod> = z.l
   }).strict()
 );
 
-export const RunPodEmailCodeSentSchema: z.ZodType<RunPodEmailCodeSent> = z.lazy(() =>
+export const RunPodEmailCodeSentSchema: z.ZodType<RunPodEmailCodeSent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "attempt": z.string().uuid(),
   }).strict()
 );
 
-export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod> = z.lazy(() =>
+export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "method": z.literal("api_key"),
     "key": z.string().min(1).max(1024),
   }).strict()
 );
 
-export const RunPodMachineSchema: z.ZodType<RunPodMachine> = z.lazy(() =>
+export const RunPodMachineSchema: z.ZodType<RunPodMachine, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1).max(80),
     "gpu": z.string().min(1),
@@ -15903,13 +16200,13 @@ export const RunPodMachineSchema: z.ZodType<RunPodMachine> = z.lazy(() =>
   }).strict()
 );
 
-export const RunPodMachineAddedSchema: z.ZodType<RunPodMachineAdded> = z.lazy(() =>
+export const RunPodMachineAddedSchema: z.ZodType<RunPodMachineAdded, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "machine": z.string(),
   }).strict()
 );
 
-export const RunPodMachineOfferSchema: z.ZodType<RunPodMachineOffer> = z.lazy(() =>
+export const RunPodMachineOfferSchema: z.ZodType<RunPodMachineOffer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "gpu": z.string().min(1),
     "name": z.string().min(1),
@@ -15919,26 +16216,26 @@ export const RunPodMachineOfferSchema: z.ZodType<RunPodMachineOffer> = z.lazy(()
   }).strict()
 );
 
-export const RunPodMachineOffersSchema: z.ZodType<RunPodMachineOffers> = z.lazy(() =>
+export const RunPodMachineOffersSchema: z.ZodType<RunPodMachineOffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "offers": z.array(RunPodMachineOfferSchema),
   }).strict()
 );
 
-export const RunPodNoAccountSchema: z.ZodType<RunPodNoAccount> = z.lazy(() =>
+export const RunPodNoAccountSchema: z.ZodType<RunPodNoAccount, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("no_account"),
   }).strict()
 );
 
-export const RunRecordDiskFullSchema: z.ZodType<RunRecordDiskFull> = z.lazy(() =>
+export const RunRecordDiskFullSchema: z.ZodType<RunRecordDiskFull, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_disk_full"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RunRecordNewerSchema: z.ZodType<RunRecordNewer> = z.lazy(() =>
+export const RunRecordNewerSchema: z.ZodType<RunRecordNewer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_database_unknown"),
     "at": PlaceSchema.optional(),
@@ -15947,7 +16244,7 @@ export const RunRecordNewerSchema: z.ZodType<RunRecordNewer> = z.lazy(() =>
   }).strict()
 );
 
-export const RunRecordUnconvertedSchema: z.ZodType<RunRecordUnconverted> = z.lazy(() =>
+export const RunRecordUnconvertedSchema: z.ZodType<RunRecordUnconverted, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_database_unconverted"),
     "at": PlaceSchema.optional(),
@@ -15956,7 +16253,7 @@ export const RunRecordUnconvertedSchema: z.ZodType<RunRecordUnconverted> = z.laz
   }).strict()
 );
 
-export const RunRecordUnconvertibleSchema: z.ZodType<RunRecordUnconvertible> = z.lazy(() =>
+export const RunRecordUnconvertibleSchema: z.ZodType<RunRecordUnconvertible, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_database_unconvertible"),
     "at": PlaceSchema.optional(),
@@ -15965,20 +16262,20 @@ export const RunRecordUnconvertibleSchema: z.ZodType<RunRecordUnconvertible> = z
   }).strict()
 );
 
-export const RunReferenceSchema: z.ZodType<RunReference> = z.lazy(() =>
+export const RunReferenceSchema: z.ZodType<RunReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.string().min(1),
   }).strict()
 );
 
-export const RunningServiceDiffersSchema: z.ZodType<RunningServiceDiffers> = z.lazy(() =>
+export const RunningServiceDiffersSchema: z.ZodType<RunningServiceDiffers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("host_differs"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed> = z.lazy(() =>
+export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("runs_unconfirmed"),
     "at": PlaceSchema.optional(),
@@ -15987,21 +16284,21 @@ export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed> = z.lazy(() =>
   }).strict()
 );
 
-export const RuntimeOwnedElsewhereSchema: z.ZodType<RuntimeOwnedElsewhere> = z.lazy(() =>
+export const RuntimeOwnedElsewhereSchema: z.ZodType<RuntimeOwnedElsewhere, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("runtime_owner"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const RuntimeStoppingSchema: z.ZodType<RuntimeStopping> = z.lazy(() =>
+export const RuntimeStoppingSchema: z.ZodType<RuntimeStopping, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("shutting_down"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const SampleValuesSchema: z.ZodType<SampleValues> = z.lazy(() =>
+export const SampleValuesSchema: z.ZodType<SampleValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "distribution": z.union([DrawValueSchema, z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))]),
     "count": z.number().int().safe().min(1),
@@ -16009,7 +16306,7 @@ export const SampleValuesSchema: z.ZodType<SampleValues> = z.lazy(() =>
   }).strict()
 );
 
-export const SampledAxisSchema: z.ZodType<SampledAxis> = z.lazy(() =>
+export const SampledAxisSchema: z.ZodType<SampledAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -16020,7 +16317,7 @@ export const SampledAxisSchema: z.ZodType<SampledAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const SaveSetSchema: z.ZodType<SaveSet> = z.lazy(() =>
+export const SaveSetSchema: z.ZodType<SaveSet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("save_set"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16028,11 +16325,11 @@ export const SaveSetSchema: z.ZodType<SaveSet> = z.lazy(() =>
   }).strict()
 );
 
-export const ScalarSchema: z.ZodType<Scalar> = z.lazy(() =>
+export const ScalarSchema: z.ZodType<Scalar, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.boolean(), z.number().int().safe(), z.number().finite()])
 );
 
-export const SceneAnchorGeometrySchema: z.ZodType<SceneAnchorGeometry> = z.lazy(() =>
+export const SceneAnchorGeometrySchema: z.ZodType<SceneAnchorGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "signal": z.union([ModelAddressSchema, z.null()]),
@@ -16040,18 +16337,18 @@ export const SceneAnchorGeometrySchema: z.ZodType<SceneAnchorGeometry> = z.lazy(
   }).strict()
 );
 
-export const SceneCauseSchema: z.ZodType<SceneCause> = z.lazy(() =>
+export const SceneCauseSchema: z.ZodType<SceneCause, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SceneModelProblemCauseSchema, SceneGeometryMessageSchema])
 );
 
-export const SceneGeometryCannotBeBuiltSchema: z.ZodType<SceneGeometryCannotBeBuilt> = z.lazy(() =>
+export const SceneGeometryCannotBeBuiltSchema: z.ZodType<SceneGeometryCannotBeBuilt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("geometry_cannot_be_built"),
     "cause": SceneCauseSchema,
   }).strict()
 );
 
-export const SceneGeometryElementSchema: z.ZodType<SceneGeometryElement> = z.lazy(() =>
+export const SceneGeometryElementSchema: z.ZodType<SceneGeometryElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "name": z.string(),
@@ -16059,14 +16356,14 @@ export const SceneGeometryElementSchema: z.ZodType<SceneGeometryElement> = z.laz
   }).strict()
 );
 
-export const SceneGeometryMessageSchema: z.ZodType<SceneGeometryMessage> = z.lazy(() =>
+export const SceneGeometryMessageSchema: z.ZodType<SceneGeometryMessage, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("message"),
     "message": z.string(),
   }).strict()
 );
 
-export const SceneLinkGeometrySchema: z.ZodType<SceneLinkGeometry> = z.lazy(() =>
+export const SceneLinkGeometrySchema: z.ZodType<SceneLinkGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "body": ModelAddressSchema,
     "body_name": z.string(),
@@ -16078,11 +16375,11 @@ export const SceneLinkGeometrySchema: z.ZodType<SceneLinkGeometry> = z.lazy(() =
   }).strict()
 );
 
-export const SceneMechanismGeometrySchema: z.ZodType<SceneMechanismGeometry> = z.lazy(() =>
+export const SceneMechanismGeometrySchema: z.ZodType<SceneMechanismGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ScenePointGeometrySchema, ScenePlanarGeometrySchema])
 );
 
-export const SceneModelProblemCauseSchema: z.ZodType<SceneModelProblemCause> = z.lazy(() =>
+export const SceneModelProblemCauseSchema: z.ZodType<SceneModelProblemCause, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("model_problem"),
     "address": ModelAddressSchema,
@@ -16090,7 +16387,7 @@ export const SceneModelProblemCauseSchema: z.ZodType<SceneModelProblemCause> = z
   }).strict()
 );
 
-export const SceneMuscleGeometrySchema: z.ZodType<SceneMuscleGeometry> = z.lazy(() =>
+export const SceneMuscleGeometrySchema: z.ZodType<SceneMuscleGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "name": z.string(),
@@ -16098,7 +16395,7 @@ export const SceneMuscleGeometrySchema: z.ZodType<SceneMuscleGeometry> = z.lazy(
   }).strict()
 );
 
-export const ScenePlanarGeometrySchema: z.ZodType<ScenePlanarGeometry> = z.lazy(() =>
+export const ScenePlanarGeometrySchema: z.ZodType<ScenePlanarGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("planar"),
     "links": z.array(SceneLinkGeometrySchema).min(1),
@@ -16106,7 +16403,7 @@ export const ScenePlanarGeometrySchema: z.ZodType<ScenePlanarGeometry> = z.lazy(
   }).strict()
 );
 
-export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
+export const ScenePlannedSchema: z.ZodType<ScenePlanned, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("planned"),
     "elements": z.array(SceneGeometryElementSchema),
@@ -16125,7 +16422,7 @@ export const ScenePlannedSchema: z.ZodType<ScenePlanned> = z.lazy(() =>
           })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Every Scene element needs its geometry or one diagnostic." }); })
 );
 
-export const ScenePlannedRequestSchema: z.ZodType<ScenePlannedRequest> = z.lazy(() =>
+export const ScenePlannedRequestSchema: z.ZodType<ScenePlannedRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("planned"),
     "run": StudioSavedTrainKeySchema,
@@ -16135,11 +16432,11 @@ export const ScenePlannedRequestSchema: z.ZodType<ScenePlannedRequest> = z.lazy(
   }).strict()
 );
 
-export const ScenePointSchema: z.ZodType<ScenePoint> = z.lazy(() =>
+export const ScenePointSchema: z.ZodType<ScenePoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.tuple([z.number().finite(), z.number().finite()])
 );
 
-export const ScenePointGeometrySchema: z.ZodType<ScenePointGeometry> = z.lazy(() =>
+export const ScenePointGeometrySchema: z.ZodType<ScenePointGeometry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("point"),
     "point": ModelAddressSchema,
@@ -16147,11 +16444,11 @@ export const ScenePointGeometrySchema: z.ZodType<ScenePointGeometry> = z.lazy(()
   }).strict()
 );
 
-export const ScenePoseSchema: z.ZodType<ScenePose> = z.lazy(() =>
+export const ScenePoseSchema: z.ZodType<ScenePose, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string(), jsonValueSchema)
 );
 
-export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
+export const SceneRecordedSchema: z.ZodType<SceneRecorded, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("recorded"),
     "elements": z.array(SceneRecordedElementSchema),
@@ -16171,7 +16468,7 @@ export const SceneRecordedSchema: z.ZodType<SceneRecorded> = z.lazy(() =>
           })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Every Scene element needs its geometry or one diagnostic." }); })
 );
 
-export const SceneRecordedElementSchema: z.ZodType<SceneRecordedElement> = z.lazy(() =>
+export const SceneRecordedElementSchema: z.ZodType<SceneRecordedElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "name": z.string(),
@@ -16179,7 +16476,7 @@ export const SceneRecordedElementSchema: z.ZodType<SceneRecordedElement> = z.laz
   }).strict()
 );
 
-export const SceneRecordedRequestSchema: z.ZodType<SceneRecordedRequest> = z.lazy(() =>
+export const SceneRecordedRequestSchema: z.ZodType<SceneRecordedRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("recorded"),
     "result": z.string().min(1),
@@ -16188,7 +16485,7 @@ export const SceneRecordedRequestSchema: z.ZodType<SceneRecordedRequest> = z.laz
   }).strict()
 );
 
-export const SceneRestSchema: z.ZodType<SceneRest> = z.lazy(() =>
+export const SceneRestSchema: z.ZodType<SceneRest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("rest"),
     "elements": z.array(SceneGeometryElementSchema),
@@ -16207,20 +16504,20 @@ export const SceneRestSchema: z.ZodType<SceneRest> = z.lazy(() =>
           })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Every Scene element needs its geometry or one diagnostic." }); })
 );
 
-export const SceneRestRequestSchema: z.ZodType<SceneRestRequest> = z.lazy(() =>
+export const SceneRestRequestSchema: z.ZodType<SceneRestRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("rest"),
   }).strict()
 );
 
-export const SceneStateNotRetainedSchema: z.ZodType<SceneStateNotRetained> = z.lazy(() =>
+export const SceneStateNotRetainedSchema: z.ZodType<SceneStateNotRetained, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("state_not_retained"),
     "message": z.string(),
   }).strict()
 );
 
-export const SceneUnposedSchema: z.ZodType<SceneUnposed> = z.lazy(() =>
+export const SceneUnposedSchema: z.ZodType<SceneUnposed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("unposed"),
     "elements": z.array(SceneGeometryElementSchema),
@@ -16240,7 +16537,7 @@ export const SceneUnposedSchema: z.ZodType<SceneUnposed> = z.lazy(() =>
           })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Every Scene element needs its geometry or one diagnostic." }); })
 );
 
-export const ScopedValueSchema: z.ZodType<ScopedValue> = z.lazy(() =>
+export const ScopedValueSchema: z.ZodType<ScopedValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().min(1),
     "name": z.string().min(1),
@@ -16251,18 +16548,18 @@ export const ScopedValueSchema: z.ZodType<ScopedValue> = z.lazy(() =>
   }).strict()
 );
 
-export const SeenStatusSchema: z.ZodType<SeenStatus> = z.lazy(() =>
+export const SeenStatusSchema: z.ZodType<SeenStatus, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("succeeded"), z.literal("stale"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt"), z.literal("not_run"), z.literal("not_chosen")])
 );
 
-export const SelectedAxisValueSchema: z.ZodType<SelectedAxisValue> = z.lazy(() =>
+export const SelectedAxisValueSchema: z.ZodType<SelectedAxisValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.union([z.literal(""), z.string().min(1)]),
     "label": z.string(),
   }).strict()
 );
 
-export const SelectionValueMissingSchema: z.ZodType<SelectionValueMissing> = z.lazy(() =>
+export const SelectionValueMissingSchema: z.ZodType<SelectionValueMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("selection_value_missing"),
     "at": PlaceSchema.optional(),
@@ -16274,13 +16571,13 @@ export const SelectionValueMissingSchema: z.ZodType<SelectionValueMissing> = z.l
   }).strict()
 );
 
-export const SelectorSettingSchema: z.ZodType<SelectorSetting> = z.lazy(() =>
+export const SelectorSettingSchema: z.ZodType<SelectorSetting, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(\\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$"))
 );
 
-export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
+export const SequenceValueSchema: z.ZodType<SequenceValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("sequence").optional(),
+    "kind": z.literal("sequence").default("sequence"),
     "rule": z.union([z.literal("span"), z.literal("linspace"), z.literal("geomspace")]),
     "first": ExpressionSchema,
     "last": ExpressionSchema,
@@ -16288,14 +16585,14 @@ export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
   }).strict()
 );
 
-export const ServiceAlreadyStoppingSchema: z.ZodType<ServiceAlreadyStopping> = z.lazy(() =>
+export const ServiceAlreadyStoppingSchema: z.ZodType<ServiceAlreadyStopping, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("service_already_stopping"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ServiceFailedSchema: z.ZodType<ServiceFailed> = z.lazy(() =>
+export const ServiceFailedSchema: z.ZodType<ServiceFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("service_failed"),
     "at": PlaceSchema.optional(),
@@ -16303,21 +16600,21 @@ export const ServiceFailedSchema: z.ZodType<ServiceFailed> = z.lazy(() =>
   }).strict()
 );
 
-export const ServiceStoppedSchema: z.ZodType<ServiceStopped> = z.lazy(() =>
+export const ServiceStoppedSchema: z.ZodType<ServiceStopped, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("service_stopped"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ServiceStoppingSchema: z.ZodType<ServiceStopping> = z.lazy(() =>
+export const ServiceStoppingSchema: z.ZodType<ServiceStopping, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("stopping"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const SessionRefusedSchema: z.ZodType<SessionRefused> = z.lazy(() =>
+export const SessionRefusedSchema: z.ZodType<SessionRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_refused"),
     "at": PlaceSchema.optional(),
@@ -16325,7 +16622,7 @@ export const SessionRefusedSchema: z.ZodType<SessionRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const SessionTargetSchema: z.ZodType<SessionTarget> = z.lazy(() =>
+export const SessionTargetSchema: z.ZodType<SessionTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("session"),
     "profile": z.string().min(1).regex(new RegExp("^\\S+$")),
@@ -16335,7 +16632,7 @@ export const SessionTargetSchema: z.ZodType<SessionTarget> = z.lazy(() =>
   }).strict().superRefine((value, ctx) => { if (value.profile === "local") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A session cannot run as This Mac" }); })
 );
 
-export const SessionTargetProfileSchema: z.ZodType<SessionTargetProfile> = z.lazy(() =>
+export const SessionTargetProfileSchema: z.ZodType<SessionTargetProfile, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("session"),
     "id": z.string().min(1).regex(new RegExp("^\\S+$")),
@@ -16347,7 +16644,7 @@ export const SessionTargetProfileSchema: z.ZodType<SessionTargetProfile> = z.laz
   }).strict().superRefine((value, ctx) => { if (value.id === "local") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "The local target ID is reserved for This Mac" }); })
 );
 
-export const SetAxisSchema: z.ZodType<SetAxis> = z.lazy(() =>
+export const SetAxisSchema: z.ZodType<SetAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
@@ -16356,23 +16653,23 @@ export const SetAxisSchema: z.ZodType<SetAxis> = z.lazy(() =>
   }).strict()
 );
 
-export const SetChangeMarkSchema: z.ZodType<SetChangeMark> = z.lazy(() =>
+export const SetChangeMarkSchema: z.ZodType<SetChangeMark, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("added"), z.literal("changed"), z.literal("removed")])
 );
 
-export const SetDocumentSchema: z.ZodType<SetDocument> = z.lazy(() =>
+export const SetDocumentSchema: z.ZodType<SetDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "entries": StoredMembers_SetEntry_Schema,
   }).strict()
 );
 
-export const SetDocumentValueSchema: z.ZodType<SetDocumentValue> = z.lazy(() =>
+export const SetDocumentValueSchema: z.ZodType<SetDocumentValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": jsonValueSchema,
   }).strict()
 );
 
-export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
+export const SetEntrySchema: z.ZodType<SetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
@@ -16385,7 +16682,7 @@ export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
   }).strict()
 );
 
-export const SetEntryCombinationSchema: z.ZodType<SetEntryCombination> = z.lazy(() =>
+export const SetEntryCombinationSchema: z.ZodType<SetEntryCombination, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16395,7 +16692,7 @@ export const SetEntryCombinationSchema: z.ZodType<SetEntryCombination> = z.lazy(
   }).strict()
 );
 
-export const SetEntryIndexSchema: z.ZodType<SetEntryIndex> = z.lazy(() =>
+export const SetEntryIndexSchema: z.ZodType<SetEntryIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16406,7 +16703,7 @@ export const SetEntryIndexSchema: z.ZodType<SetEntryIndex> = z.lazy(() =>
   }).strict()
 );
 
-export const SetEntryMemberNamesSchema: z.ZodType<SetEntryMemberNames> = z.lazy(() =>
+export const SetEntryMemberNamesSchema: z.ZodType<SetEntryMemberNames, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16416,21 +16713,21 @@ export const SetEntryMemberNamesSchema: z.ZodType<SetEntryMemberNames> = z.lazy(
   }).strict()
 );
 
-export const SetEntryPartsSchema: z.ZodType<SetEntryParts> = z.lazy(() =>
+export const SetEntryPartsSchema: z.ZodType<SetEntryParts, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "on": WeightPartSchema.optional(),
     "off": WeightPartSchema.optional(),
   }).strict()
 );
 
-export const SetEntryRefSchema: z.ZodType<SetEntryRef> = z.lazy(() =>
+export const SetEntryRefSchema: z.ZodType<SetEntryRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.string(),
     "entry": z.string(),
   }).strict()
 );
 
-export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
+export const SetEntryTaskSchema: z.ZodType<SetEntryTask, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_entry_task"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16442,7 +16739,7 @@ export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   }).strict().superRefine((value, ctx) => { if ((value.axis == null) === (value.set == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "An entry's Task variables are written to the Set of an axis or to a named Set" }); })
 );
 
-export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
+export const SetEntryVariableSchema: z.ZodType<SetEntryVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16454,7 +16751,7 @@ export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
   }).strict()
 );
 
-export const SetFieldSchema: z.ZodType<SetField> = z.lazy(() =>
+export const SetFieldSchema: z.ZodType<SetField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_field"),
     "address": ModelAddressSchema,
@@ -16462,7 +16759,7 @@ export const SetFieldSchema: z.ZodType<SetField> = z.lazy(() =>
   }).strict()
 );
 
-export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid> = z.lazy(() =>
+export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("set_field_invalid"),
     "at": PlaceSchema.optional(),
@@ -16471,7 +16768,7 @@ export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid> = z.lazy(() =>
   }).strict()
 );
 
-export const SetFieldSamplingSchema: z.ZodType<SetFieldSampling> = z.lazy(() =>
+export const SetFieldSamplingSchema: z.ZodType<SetFieldSampling, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_field_sampling"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16480,7 +16777,7 @@ export const SetFieldSamplingSchema: z.ZodType<SetFieldSampling> = z.lazy(() =>
   }).strict()
 );
 
-export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
+export const SetFieldWeightSchema: z.ZodType<SetFieldWeight, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_field_weight"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16491,7 +16788,7 @@ export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
   }).strict()
 );
 
-export const SetIndexValueSchema: z.ZodType<SetIndexValue> = z.lazy(() =>
+export const SetIndexValueSchema: z.ZodType<SetIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16503,7 +16800,7 @@ export const SetIndexValueSchema: z.ZodType<SetIndexValue> = z.lazy(() =>
   }).strict()
 );
 
-export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(() =>
+export const SetInterventionKeySchema: z.ZodType<SetInterventionKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "axis": z.string(),
@@ -16511,7 +16808,7 @@ export const SetInterventionKeySchema: z.ZodType<SetInterventionKey> = z.lazy(()
   }).strict()
 );
 
-export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
+export const SetLinkSchema: z.ZodType<SetLink, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("link"),
     "address_text": z.string(),
@@ -16519,28 +16816,28 @@ export const SetLinkSchema: z.ZodType<SetLink> = z.lazy(() =>
   }).strict()
 );
 
-export const SetMemberCoordinatesSchema: z.ZodType<SetMemberCoordinates> = z.lazy(() =>
+export const SetMemberCoordinatesSchema: z.ZodType<SetMemberCoordinates, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "entry": z.string(),
     "family": z.record(z.string(), z.union([z.string(), LiteralValueSchema])),
   }).strict()
 );
 
-export const SetModelAttachmentSchema: z.ZodType<SetModelAttachment> = z.lazy(() =>
+export const SetModelAttachmentSchema: z.ZodType<SetModelAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_attachment"),
     "difference": z.union([AddModelAttachmentSchema, ChangeModelAttachmentSchema, RemoveModelAttachmentSchema]),
   }).strict()
 );
 
-export const SetNeedsTaskSchema: z.ZodType<SetNeedsTask> = z.lazy(() =>
+export const SetNeedsTaskSchema: z.ZodType<SetNeedsTask, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("set_needs_task"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const SetProjectValueSchema: z.ZodType<SetProjectValue> = z.lazy(() =>
+export const SetProjectValueSchema: z.ZodType<SetProjectValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.union([z.literal("add"), z.literal("replace")]),
     "path": DifferencePointerSchema,
@@ -16548,7 +16845,7 @@ export const SetProjectValueSchema: z.ZodType<SetProjectValue> = z.lazy(() =>
   }).strict()
 );
 
-export const SetRepeatCountSchema: z.ZodType<SetRepeatCount> = z.lazy(() =>
+export const SetRepeatCountSchema: z.ZodType<SetRepeatCount, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_repeat_count"),
     "id": z.string(),
@@ -16556,7 +16853,7 @@ export const SetRepeatCountSchema: z.ZodType<SetRepeatCount> = z.lazy(() =>
   }).strict()
 );
 
-export const SetSpanSchema: z.ZodType<SetSpan> = z.lazy(() =>
+export const SetSpanSchema: z.ZodType<SetSpan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_span"),
     "signal": z.string(),
@@ -16566,7 +16863,7 @@ export const SetSpanSchema: z.ZodType<SetSpan> = z.lazy(() =>
   }).strict()
 );
 
-export const SetToFieldSchema: z.ZodType<SetToField> = z.lazy(() =>
+export const SetToFieldSchema: z.ZodType<SetToField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_to_field"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16574,7 +16871,7 @@ export const SetToFieldSchema: z.ZodType<SetToField> = z.lazy(() =>
   }).strict()
 );
 
-export const SetToSweepSchema: z.ZodType<SetToSweep> = z.lazy(() =>
+export const SetToSweepSchema: z.ZodType<SetToSweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_to_sweep"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16582,11 +16879,11 @@ export const SetToSweepSchema: z.ZodType<SetToSweep> = z.lazy(() =>
   }).strict()
 );
 
-export const SetTrialSamplingSchema: z.ZodType<SetTrialSampling> = z.lazy(() =>
+export const SetTrialSamplingSchema: z.ZodType<SetTrialSampling, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([ListedSetTrialsSchema, WeightedSetTrialsSchema, CooccurringSetTrialsSchema])
 );
 
-export const SetTypeSchema: z.ZodType<SetType> = z.lazy(() =>
+export const SetTypeSchema: z.ZodType<SetType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_type"),
     "member": z.union([z.literal("variable"), z.literal("signal")]),
@@ -16595,11 +16892,11 @@ export const SetTypeSchema: z.ZodType<SetType> = z.lazy(() =>
   }).strict()
 );
 
-export const SetUseSchema: z.ZodType<SetUse> = z.lazy(() =>
+export const SetUseSchema: z.ZodType<SetUse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("across_runs"), z.literal("in_trials")])
 );
 
-export const SetValidationIndexSchema: z.ZodType<SetValidationIndex> = z.lazy(() =>
+export const SetValidationIndexSchema: z.ZodType<SetValidationIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_validation_index"),
     "trial": z.string(),
@@ -16608,14 +16905,14 @@ export const SetValidationIndexSchema: z.ZodType<SetValidationIndex> = z.lazy(()
   }).strict()
 );
 
-export const SetValueSchema: z.ZodType<SetValue> = z.lazy(() =>
+export const SetValueSchema: z.ZodType<SetValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": AuthoredValueSchema,
     "op": z.union([z.literal("add"), z.literal("replace")]).optional(),
   }).strict()
 );
 
-export const SetVariableChoicesSchema: z.ZodType<SetVariableChoices> = z.lazy(() =>
+export const SetVariableChoicesSchema: z.ZodType<SetVariableChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "set": z.string(),
     "entries": z.array(z.union([z.string(), z.null()])),
@@ -16623,7 +16920,7 @@ export const SetVariableChoicesSchema: z.ZodType<SetVariableChoices> = z.lazy(()
   }).strict()
 );
 
-export const SetVariableCountSchema: z.ZodType<SetVariableCount> = z.lazy(() =>
+export const SetVariableCountSchema: z.ZodType<SetVariableCount, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_variable_count"),
     "id": z.string(),
@@ -16631,7 +16928,7 @@ export const SetVariableCountSchema: z.ZodType<SetVariableCount> = z.lazy(() =>
   }).strict()
 );
 
-export const SetVariableMarkerSchema: z.ZodType<SetVariableMarker> = z.lazy(() =>
+export const SetVariableMarkerSchema: z.ZodType<SetVariableMarker, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("set_variable_marker"),
     "id": z.string(),
@@ -16639,7 +16936,7 @@ export const SetVariableMarkerSchema: z.ZodType<SetVariableMarker> = z.lazy(() =
   }).strict()
 );
 
-export const SetVariableOriginSchema: z.ZodType<SetVariableOrigin> = z.lazy(() =>
+export const SetVariableOriginSchema: z.ZodType<SetVariableOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string(),
     "axis": z.string(),
@@ -16649,11 +16946,11 @@ export const SetVariableOriginSchema: z.ZodType<SetVariableOrigin> = z.lazy(() =
   }).strict()
 );
 
-export const Sha256Schema: z.ZodType<Sha256> = z.lazy(() =>
+export const Sha256Schema: z.ZodType<Sha256, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[a-f0-9]{64}$"))
 );
 
-export const SideRunIsARowSchema: z.ZodType<SideRunIsARow> = z.lazy(() =>
+export const SideRunIsARowSchema: z.ZodType<SideRunIsARow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("side_run_is_a_row"),
     "at": PlaceSchema.optional(),
@@ -16661,7 +16958,7 @@ export const SideRunIsARowSchema: z.ZodType<SideRunIsARow> = z.lazy(() =>
   }).strict()
 );
 
-export const SideRunKindSchema: z.ZodType<SideRunKind> = z.lazy(() =>
+export const SideRunKindSchema: z.ZodType<SideRunKind, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("side_run_kind"),
     "at": PlaceSchema.optional(),
@@ -16669,7 +16966,7 @@ export const SideRunKindSchema: z.ZodType<SideRunKind> = z.lazy(() =>
   }).strict()
 );
 
-export const SideRunLiveSchema: z.ZodType<SideRunLive> = z.lazy(() =>
+export const SideRunLiveSchema: z.ZodType<SideRunLive, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("side_run_live"),
     "at": PlaceSchema.optional(),
@@ -16677,7 +16974,7 @@ export const SideRunLiveSchema: z.ZodType<SideRunLive> = z.lazy(() =>
   }).strict()
 );
 
-export const SideRunPathSchema: z.ZodType<SideRunPath> = z.lazy(() =>
+export const SideRunPathSchema: z.ZodType<SideRunPath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("side_run_path"),
     "at": PlaceSchema.optional(),
@@ -16685,7 +16982,7 @@ export const SideRunPathSchema: z.ZodType<SideRunPath> = z.lazy(() =>
   }).strict()
 );
 
-export const SideRunRecordSchema: z.ZodType<SideRunRecord> = z.lazy(() =>
+export const SideRunRecordSchema: z.ZodType<SideRunRecord, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.literal("feedbax.side_run.v1"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16697,7 +16994,7 @@ export const SideRunRecordSchema: z.ZodType<SideRunRecord> = z.lazy(() =>
   }).strict()
 );
 
-export const SignalSchema: z.ZodType<Signal> = z.lazy(() =>
+export const SignalSchema: z.ZodType<Signal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -16710,7 +17007,7 @@ export const SignalSchema: z.ZodType<Signal> = z.lazy(() =>
   }).strict()
 );
 
-export const SignalInputSchema: z.ZodType<SignalInput> = z.lazy(() =>
+export const SignalInputSchema: z.ZodType<SignalInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
     "name": z.string().min(1),
@@ -16719,7 +17016,7 @@ export const SignalInputSchema: z.ZodType<SignalInput> = z.lazy(() =>
   }).strict()
 );
 
-export const SignalOutputSchema: z.ZodType<SignalOutput> = z.lazy(() =>
+export const SignalOutputSchema: z.ZodType<SignalOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
     "name": z.string().min(1),
@@ -16727,11 +17024,11 @@ export const SignalOutputSchema: z.ZodType<SignalOutput> = z.lazy(() =>
   }).strict()
 );
 
-export const SignalSpaceSchema: z.ZodType<SignalSpace> = z.lazy(() =>
+export const SignalSpaceSchema: z.ZodType<SignalSpace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("point"), z.literal("free")])
 );
 
-export const SignalTypeSchema: z.ZodType<SignalType> = z.lazy(() =>
+export const SignalTypeSchema: z.ZodType<SignalType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "base": z.union([z.string(), z.null()]).optional(),
     "shape": z.union([z.array(z.union([z.number().int().safe(), z.string(), z.null()])), z.null()]).optional(),
@@ -16740,14 +17037,14 @@ export const SignalTypeSchema: z.ZodType<SignalType> = z.lazy(() =>
   }).strict()
 );
 
-export const SlotPinSchema: z.ZodType<SlotPin> = z.lazy(() =>
+export const SlotPinSchema: z.ZodType<SlotPin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "stepId": z.string(),
     "runId": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
+export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "solver_type": z.union([z.literal("euler"), z.literal("implicit_euler"), z.literal("kvaerno5"), z.literal("tsit5"), z.literal("mujoco")]),
     "dt": z.number().finite(),
@@ -16757,9 +17054,9 @@ export const SolverConfigSpecSchema: z.ZodType<SolverConfigSpec> = z.lazy(() =>
   }).strict()
 );
 
-export const SourceDifferenceSchema: z.ZodType<SourceDifference> = z.lazy(() =>
+export const SourceDifferenceSchema: z.ZodType<SourceDifference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("source").optional(),
+    "kind": z.literal("source"),
     "path": SourcePathSchema,
     "before": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]),
     "after": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]),
@@ -16769,21 +17066,21 @@ export const SourceDifferenceSchema: z.ZodType<SourceDifference> = z.lazy(() =>
   }).strict()
 );
 
-export const SourcePathSchema: z.ZodType<SourcePath> = z.lazy(() =>
+export const SourcePathSchema: z.ZodType<SourcePath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "scope": z.string().min(1),
     "path": z.string().min(1),
   }).strict()
 );
 
-export const SourceVerdictSchema: z.ZodType<SourceVerdict> = z.lazy(() =>
+export const SourceVerdictSchema: z.ZodType<SourceVerdict, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "source": z.union([StepInputSchema, OperationDatasetSchema]),
     "refused": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
-export const SpanEncodingsSchema: z.ZodType<SpanEncodings> = z.lazy(() =>
+export const SpanEncodingsSchema: z.ZodType<SpanEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.union([z.literal("x"), z.literal("y")]),
     "start": z.union([NameSchema, VariableBindingSchema, z.number().finite()]),
@@ -16791,7 +17088,7 @@ export const SpanEncodingsSchema: z.ZodType<SpanEncodings> = z.lazy(() =>
   }).strict()
 );
 
-export const SpanStyleSchema: z.ZodType<SpanStyle> = z.lazy(() =>
+export const SpanStyleSchema: z.ZodType<SpanStyle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.union([z.string(), z.null()]).optional(),
     "color": z.union([z.string(), z.null()]).optional(),
@@ -16802,7 +17099,7 @@ export const SpanStyleSchema: z.ZodType<SpanStyle> = z.lazy(() =>
   }).strict()
 );
 
-export const SparseCooArrayValueSpecSchema: z.ZodType<SparseCooArrayValueSpec> = z.lazy(() =>
+export const SparseCooArrayValueSpecSchema: z.ZodType<SparseCooArrayValueSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.spec.component_param.array_value"),
     "schema_version": z.literal("feedbax.spec.component_param.array_value.v1"),
@@ -16815,14 +17112,14 @@ export const SparseCooArrayValueSpecSchema: z.ZodType<SparseCooArrayValueSpec> =
   }).strict().superRefine((value, ctx) => { if (arrayScalarInvalid(value.fill, value.dtype, value.nonfinite) || value.entries.some((entry) => entry.coordinate.length !== value.shape.length || entry.coordinate.some((coordinate, axis) => coordinate >= value.shape[axis]) || arrayScalarInvalid(entry.value, value.dtype, value.nonfinite)) || new Set(value.entries.map((entry) => JSON.stringify(entry.coordinate))).size !== value.entries.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sparse COO entries must match shape, coordinates, and dtype" }); })
 );
 
-export const SparseCooEntrySpecSchema: z.ZodType<SparseCooEntrySpec> = z.lazy(() =>
+export const SparseCooEntrySpecSchema: z.ZodType<SparseCooEntrySpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinate": z.array(z.number().int().safe().min(0)).min(1),
     "value": z.union([z.boolean(), z.number().int().safe(), z.number().finite(), z.union([z.literal("nan"), z.literal("+inf"), z.literal("-inf")])]),
   }).strict()
 );
 
-export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =>
+export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sites": z.array(z.string()).min(2),
     "wraps": z.array(MuscleWrapSchema).optional(),
@@ -16833,14 +17130,14 @@ export const SpatialMusclePathSchema: z.ZodType<SpatialMusclePath> = z.lazy(() =
   }).strict()
 );
 
-export const SpatialSiteSchema: z.ZodType<SpatialSite> = z.lazy(() =>
+export const SpatialSiteSchema: z.ZodType<SpatialSite, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "body": z.string().min(1),
     "position": z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
   }).strict()
 );
 
-export const SplitCardSchema: z.ZodType<SplitCard> = z.lazy(() =>
+export const SplitCardSchema: z.ZodType<SplitCard, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("split"),
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -16848,22 +17145,22 @@ export const SplitCardSchema: z.ZodType<SplitCard> = z.lazy(() =>
   }).strict()
 );
 
-export const StackCoordinateKindSchema: z.ZodType<StackCoordinateKind> = z.lazy(() =>
+export const StackCoordinateKindSchema: z.ZodType<StackCoordinateKind, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("member"), z.literal("axis"), z.literal("axis_value"), z.literal("step_identity")])
 );
 
-export const StateResetSchema: z.ZodType<StateReset> = z.lazy(() =>
+export const StateResetSchema: z.ZodType<StateReset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("trial"), z.literal("epoch")])
 );
 
-export const StatusUnavailableSchema: z.ZodType<StatusUnavailable> = z.lazy(() =>
+export const StatusUnavailableSchema: z.ZodType<StatusUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("check_failed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const StepSchema: z.ZodType<Step> = z.lazy(() =>
+export const StepSchema: z.ZodType<Step, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": StepKindSchema,
     "label": z.string().min(1),
@@ -16881,7 +17178,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"deltas": [], "set_fields": {}, "inputs": {}, "requires": [], "group": [], "guards": [], "keep_outputs": {}}, ...input }; if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 );
 
-export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
+export const StepBaseSchema: z.ZodType<StepBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "row": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
@@ -16891,7 +17188,7 @@ export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
   }).strict()
 );
 
-export const StepChangedSchema: z.ZodType<StepChanged> = z.lazy(() =>
+export const StepChangedSchema: z.ZodType<StepChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("step_changed"),
     "at": PlaceSchema.optional(),
@@ -16899,7 +17196,7 @@ export const StepChangedSchema: z.ZodType<StepChanged> = z.lazy(() =>
   }).strict()
 );
 
-export const StepCycleSchema: z.ZodType<StepCycle> = z.lazy(() =>
+export const StepCycleSchema: z.ZodType<StepCycle, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("step_cycle"),
     "at": PlaceSchema.optional(),
@@ -16907,21 +17204,21 @@ export const StepCycleSchema: z.ZodType<StepCycle> = z.lazy(() =>
   }).strict()
 );
 
-export const StepInputSchema: z.ZodType<StepInput> = z.lazy(() =>
+export const StepInputSchema: z.ZodType<StepInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "input": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StepKindSchema: z.ZodType<StepKind> = z.lazy(() =>
+export const StepKindSchema: z.ZodType<StepKind, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("report")])
 );
 
-export const StepLabelSchema: z.ZodType<StepLabel> = z.lazy(() =>
+export const StepLabelSchema: z.ZodType<StepLabel, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("source"), z.literal("model"), z.literal("element")])
 );
 
-export const StepNoteSchema: z.ZodType<StepNote> = z.lazy(() =>
+export const StepNoteSchema: z.ZodType<StepNote, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "issue": z.union([z.string(), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
@@ -16929,14 +17226,14 @@ export const StepNoteSchema: z.ZodType<StepNote> = z.lazy(() =>
   }).strict()
 );
 
-export const StepPresentationSchema: z.ZodType<StepPresentation> = z.lazy(() =>
+export const StepPresentationSchema: z.ZodType<StepPresentation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sweep_order": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
     "model_positions": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string(), PresentationPositionSchema)).optional(),
   }).strict()
 );
 
-export const StepReferenceSchema: z.ZodType<StepReference> = z.lazy(() =>
+export const StepReferenceSchema: z.ZodType<StepReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "where": z.union([SubsetTermsSchema, NamedSubsetSchema, z.null()]).optional(),
@@ -16948,24 +17245,24 @@ export const StepReferenceSchema: z.ZodType<StepReference> = z.lazy(() =>
   }).strict()
 );
 
-export const StepRunsSchema: z.ZodType<StepRuns> = z.lazy(() =>
+export const StepRunsSchema: z.ZodType<StepRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
   }).strict()
 );
 
-export const StopModeSchema: z.ZodType<StopMode> = z.lazy(() =>
+export const StopModeSchema: z.ZodType<StopMode, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("checkpoint"), z.literal("force")])
 );
 
-export const StopModeUnknownSchema: z.ZodType<StopModeUnknown> = z.lazy(() =>
+export const StopModeUnknownSchema: z.ZodType<StopModeUnknown, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("stop_mode_unknown"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const StoreCheckRefusedSchema: z.ZodType<StoreCheckRefused> = z.lazy(() =>
+export const StoreCheckRefusedSchema: z.ZodType<StoreCheckRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("store_check_refused"),
     "at": PlaceSchema.optional(),
@@ -16973,11 +17270,11 @@ export const StoreCheckRefusedSchema: z.ZodType<StoreCheckRefused> = z.lazy(() =
   }).strict()
 );
 
-export const StoreKindSchema: z.ZodType<StoreKind> = z.lazy(() =>
+export const StoreKindSchema: z.ZodType<StoreKind, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("all_readers"), z.literal("selected_readers"), z.literal("sweep_value"), z.literal("set_entry"), z.literal("row_exception"), z.literal("variant"), z.literal("other_runs"), z.literal("whole_step")])
 );
 
-export const StoreRefusedSchema: z.ZodType<StoreRefused> = z.lazy(() =>
+export const StoreRefusedSchema: z.ZodType<StoreRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("store_refused"),
     "at": PlaceSchema.optional(),
@@ -16985,14 +17282,14 @@ export const StoreRefusedSchema: z.ZodType<StoreRefused> = z.lazy(() =>
   }).strict()
 );
 
-export const StoreTransferProgressSchema: z.ZodType<StoreTransferProgress> = z.lazy(() =>
+export const StoreTransferProgressSchema: z.ZodType<StoreTransferProgress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "verified_bytes": z.number().int().safe().min(0),
     "total_bytes": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StoreUnreadableSchema: z.ZodType<StoreUnreadable> = z.lazy(() =>
+export const StoreUnreadableSchema: z.ZodType<StoreUnreadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("store_unreadable"),
     "at": PlaceSchema.optional(),
@@ -17000,11 +17297,11 @@ export const StoreUnreadableSchema: z.ZodType<StoreUnreadable> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredAddressedMembers_StoredMemberKey_Schema: z.ZodType<StoredAddressedMembers_StoredMemberKey_> = z.lazy(() =>
+export const StoredAddressedMembers_StoredMemberKey_Schema: z.ZodType<StoredAddressedMembers_StoredMemberKey_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredModelAddressKeySchema, StoredMemberKeySchema)
 );
 
-export const StoredBandLayerSchema: z.ZodType<StoredBandLayer> = z.lazy(() =>
+export const StoredBandLayerSchema: z.ZodType<StoredBandLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17016,7 +17313,7 @@ export const StoredBandLayerSchema: z.ZodType<StoredBandLayer> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredCellSchema: z.ZodType<StoredCell> = z.lazy(() =>
+export const StoredCellSchema: z.ZodType<StoredCell, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "first_epoch": z.string(),
     "last_epoch": z.string(),
@@ -17024,11 +17321,11 @@ export const StoredCellSchema: z.ZodType<StoredCell> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredCheckpointRuleSchema: z.ZodType<StoredCheckpointRule> = z.lazy(() =>
+export const StoredCheckpointRuleSchema: z.ZodType<StoredCheckpointRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   AuthoredCheckpointRuleSchema
 );
 
-export const StoredCompositeComponentSchema: z.ZodType<StoredCompositeComponent> = z.lazy(() =>
+export const StoredCompositeComponentSchema: z.ZodType<StoredCompositeComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("composite"),
     "label": z.string().min(1),
@@ -17040,7 +17337,7 @@ export const StoredCompositeComponentSchema: z.ZodType<StoredCompositeComponent>
   }).strict().superRefine((input, ctx) => { const value = { ...{"substeps": {"kind": "literal", "value": 1, "unit": null}, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input }; if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 );
 
-export const StoredDelayAttachmentSchema: z.ZodType<StoredDelayAttachment> = z.lazy(() =>
+export const StoredDelayAttachmentSchema: z.ZodType<StoredDelayAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("delay"),
     "delay": StoredTimeSchema.optional(),
@@ -17048,29 +17345,29 @@ export const StoredDelayAttachmentSchema: z.ZodType<StoredDelayAttachment> = z.l
   }).strict()
 );
 
-export const StoredDelayInitialValueSchema: z.ZodType<StoredDelayInitialValue> = z.lazy(() =>
+export const StoredDelayInitialValueSchema: z.ZodType<StoredDelayInitialValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("value"),
     "value": StoredExpressionSchema,
   }).strict()
 );
 
-export const StoredEndSchema: z.ZodType<StoredEnd> = z.lazy(() =>
+export const StoredEndSchema: z.ZodType<StoredEnd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StoredLengthSchema, RestSchema, StoredUntilSchema])
 );
 
-export const StoredEpochSchema: z.ZodType<StoredEpoch> = z.lazy(() =>
+export const StoredEpochSchema: z.ZodType<StoredEpoch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "end": StoredEndSchema,
   }).strict()
 );
 
-export const StoredExpressionSchema: z.ZodType<StoredExpression> = z.lazy(() =>
+export const StoredExpressionSchema: z.ZodType<StoredExpression, z.ZodTypeDef, unknown> = z.lazy(() =>
   AuthoredExpressionValueSchema
 );
 
-export const StoredFigureDocumentSchema: z.ZodType<StoredFigureDocument> = z.lazy(() =>
+export const StoredFigureDocumentSchema: z.ZodType<StoredFigureDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "data": z.array(NameSchema).min(1),
     "layout": StoredMembers_StoredFigurePanel__MinLen_min_length_1_Schema,
@@ -17082,7 +17379,7 @@ export const StoredFigureDocumentSchema: z.ZodType<StoredFigureDocument> = z.laz
   }).strict()
 );
 
-export const StoredFigurePanelSchema: z.ZodType<StoredFigurePanel> = z.lazy(() =>
+export const StoredFigurePanelSchema: z.ZodType<StoredFigurePanel, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "row": z.number().int().safe().gt(0),
     "col": z.number().int().safe().gt(0),
@@ -17094,7 +17391,7 @@ export const StoredFigurePanelSchema: z.ZodType<StoredFigurePanel> = z.lazy(() =
   }).strict()
 );
 
-export const StoredGraphInteriorSchema: z.ZodType<StoredGraphInterior> = z.lazy(() =>
+export const StoredGraphInteriorSchema: z.ZodType<StoredGraphInterior, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "components": StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema.optional(),
     "wires": StoredMembers_StoredModelWire_Schema.optional(),
@@ -17107,17 +17404,17 @@ export const StoredGraphInteriorSchema: z.ZodType<StoredGraphInterior> = z.lazy(
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "element IDs must be unique within an interior" }); })
 );
 
-export const StoredHoldAttachmentSchema: z.ZodType<StoredHoldAttachment> = z.lazy(() =>
+export const StoredHoldAttachmentSchema: z.ZodType<StoredHoldAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("hold"),
   }).strict()
 );
 
-export const StoredIndexSequenceSchema: z.ZodType<StoredIndexSequence> = z.lazy(() =>
+export const StoredIndexSequenceSchema: z.ZodType<StoredIndexSequence, z.ZodTypeDef, unknown> = z.lazy(() =>
   AuthoredExpressionTextSchema
 );
 
-export const StoredInterventionAttachmentSchema: z.ZodType<StoredInterventionAttachment> = z.lazy(() =>
+export const StoredInterventionAttachmentSchema: z.ZodType<StoredInterventionAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("intervention"),
     "operation": z.string(),
@@ -17126,7 +17423,7 @@ export const StoredInterventionAttachmentSchema: z.ZodType<StoredInterventionAtt
   }).strict()
 );
 
-export const StoredLeafComponentSchema: z.ZodType<StoredLeafComponent> = z.lazy(() =>
+export const StoredLeafComponentSchema: z.ZodType<StoredLeafComponent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("leaf"),
     "label": z.string().min(1),
@@ -17139,15 +17436,15 @@ export const StoredLeafComponentSchema: z.ZodType<StoredLeafComponent> = z.lazy(
   }).strict()
 );
 
-export const StoredLengthSchema: z.ZodType<StoredLength> = z.lazy(() =>
+export const StoredLengthSchema: z.ZodType<StoredLength, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("length").optional(),
+    "kind": z.literal("length").default("length"),
     "length": StoredExpressionSchema,
     "max_steps": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
-export const StoredLineLayerSchema: z.ZodType<StoredLineLayer> = z.lazy(() =>
+export const StoredLineLayerSchema: z.ZodType<StoredLineLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17159,91 +17456,91 @@ export const StoredLineLayerSchema: z.ZodType<StoredLineLayer> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredMemberKeySchema: z.ZodType<StoredMemberKey> = z.lazy(() =>
+export const StoredMemberKeySchema: z.ZodType<StoredMemberKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^[A-Za-z_][A-Za-z0-9_-]*$"))
 );
 
-export const StoredMembers_Annotated_Union_StoredDelayAttachment__StoredHoldAttachment__StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredDelayAttachment__StoredHoldAttachment__StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____> = z.lazy(() =>
+export const StoredMembers_Annotated_Union_StoredDelayAttachment__StoredHoldAttachment__StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredDelayAttachment__StoredHoldAttachment__StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, z.union([StoredDelayAttachmentSchema, StoredHoldAttachmentSchema, StoredInterventionAttachmentSchema, StoredProbeAttachmentSchema]))
 );
 
-export const StoredMembers_Annotated_Union_StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____> = z.lazy(() =>
+export const StoredMembers_Annotated_Union_StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, z.union([StoredInterventionAttachmentSchema, StoredProbeAttachmentSchema]))
 );
 
-export const StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____> = z.lazy(() =>
+export const StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema: z.ZodType<StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, z.union([StoredLeafComponentSchema, StoredCompositeComponentSchema]))
 );
 
-export const StoredMembers_Annotated_Union_StoredLineLayer__StoredTrajectoryLayer__StoredBandLayer__StoredPointsLayer__StoredRuleLayer__StoredSpanLayer___FieldInfo_annotation_NoneType__required_True__discriminator__mark_____MinLen_min_length_1_Schema: z.ZodType<StoredMembers_Annotated_Union_StoredLineLayer__StoredTrajectoryLayer__StoredBandLayer__StoredPointsLayer__StoredRuleLayer__StoredSpanLayer___FieldInfo_annotation_NoneType__required_True__discriminator__mark_____MinLen_min_length_1_> = z.lazy(() =>
+export const StoredMembers_Annotated_Union_StoredLineLayer__StoredTrajectoryLayer__StoredBandLayer__StoredPointsLayer__StoredRuleLayer__StoredSpanLayer___FieldInfo_annotation_NoneType__required_True__discriminator__mark_____MinLen_min_length_1_Schema: z.ZodType<StoredMembers_Annotated_Union_StoredLineLayer__StoredTrajectoryLayer__StoredBandLayer__StoredPointsLayer__StoredRuleLayer__StoredSpanLayer___FieldInfo_annotation_NoneType__required_True__discriminator__mark_____MinLen_min_length_1_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, z.union([StoredLineLayerSchema, StoredTrajectoryLayerSchema, StoredBandLayerSchema, StoredPointsLayerSchema, StoredRuleLayerSchema, StoredSpanLayerSchema])).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })
 );
 
-export const StoredMembers_ModelPhysicalConnection_Schema: z.ZodType<StoredMembers_ModelPhysicalConnection_> = z.lazy(() =>
+export const StoredMembers_ModelPhysicalConnection_Schema: z.ZodType<StoredMembers_ModelPhysicalConnection_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, ModelPhysicalConnectionSchema)
 );
 
-export const StoredMembers_SetEntry_Schema: z.ZodType<StoredMembers_SetEntry_> = z.lazy(() =>
+export const StoredMembers_SetEntry_Schema: z.ZodType<StoredMembers_SetEntry_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, SetEntrySchema)
 );
 
-export const StoredMembers_StoredCell_Schema: z.ZodType<StoredMembers_StoredCell_> = z.lazy(() =>
+export const StoredMembers_StoredCell_Schema: z.ZodType<StoredMembers_StoredCell_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredCellSchema)
 );
 
-export const StoredMembers_StoredEpoch__MinLen_min_length_1_Schema: z.ZodType<StoredMembers_StoredEpoch__MinLen_min_length_1_> = z.lazy(() =>
+export const StoredMembers_StoredEpoch__MinLen_min_length_1_Schema: z.ZodType<StoredMembers_StoredEpoch__MinLen_min_length_1_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredEpochSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })
 );
 
-export const StoredMembers_StoredFigurePanel__MinLen_min_length_1_Schema: z.ZodType<StoredMembers_StoredFigurePanel__MinLen_min_length_1_> = z.lazy(() =>
+export const StoredMembers_StoredFigurePanel__MinLen_min_length_1_Schema: z.ZodType<StoredMembers_StoredFigurePanel__MinLen_min_length_1_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredFigurePanelSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })
 );
 
-export const StoredMembers_StoredModelWire_Schema: z.ZodType<StoredMembers_StoredModelWire_> = z.lazy(() =>
+export const StoredMembers_StoredModelWire_Schema: z.ZodType<StoredMembers_StoredModelWire_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredModelWireSchema)
 );
 
-export const StoredMembers_StoredObjectiveTerm_Schema: z.ZodType<StoredMembers_StoredObjectiveTerm_> = z.lazy(() =>
+export const StoredMembers_StoredObjectiveTerm_Schema: z.ZodType<StoredMembers_StoredObjectiveTerm_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredObjectiveTermSchema)
 );
 
-export const StoredMembers_StoredPhysicalPort_Schema: z.ZodType<StoredMembers_StoredPhysicalPort_> = z.lazy(() =>
+export const StoredMembers_StoredPhysicalPort_Schema: z.ZodType<StoredMembers_StoredPhysicalPort_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredPhysicalPortSchema)
 );
 
-export const StoredMembers_StoredProbeAttachment_Schema: z.ZodType<StoredMembers_StoredProbeAttachment_> = z.lazy(() =>
+export const StoredMembers_StoredProbeAttachment_Schema: z.ZodType<StoredMembers_StoredProbeAttachment_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredProbeAttachmentSchema)
 );
 
-export const StoredMembers_StoredRepeat_Schema: z.ZodType<StoredMembers_StoredRepeat_> = z.lazy(() =>
+export const StoredMembers_StoredRepeat_Schema: z.ZodType<StoredMembers_StoredRepeat_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredRepeatSchema)
 );
 
-export const StoredMembers_StoredSignalInput_Schema: z.ZodType<StoredMembers_StoredSignalInput_> = z.lazy(() =>
+export const StoredMembers_StoredSignalInput_Schema: z.ZodType<StoredMembers_StoredSignalInput_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredSignalInputSchema)
 );
 
-export const StoredMembers_StoredSignalOutput_Schema: z.ZodType<StoredMembers_StoredSignalOutput_> = z.lazy(() =>
+export const StoredMembers_StoredSignalOutput_Schema: z.ZodType<StoredMembers_StoredSignalOutput_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredSignalOutputSchema)
 );
 
-export const StoredMembers_StoredSignal_Schema: z.ZodType<StoredMembers_StoredSignal_> = z.lazy(() =>
+export const StoredMembers_StoredSignal_Schema: z.ZodType<StoredMembers_StoredSignal_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredSignalSchema)
 );
 
-export const StoredMembers_StoredValidationTrial_Schema: z.ZodType<StoredMembers_StoredValidationTrial_> = z.lazy(() =>
+export const StoredMembers_StoredValidationTrial_Schema: z.ZodType<StoredMembers_StoredValidationTrial_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredValidationTrialSchema)
 );
 
-export const StoredMembers_StoredVariable_Schema: z.ZodType<StoredMembers_StoredVariable_> = z.lazy(() =>
+export const StoredMembers_StoredVariable_Schema: z.ZodType<StoredMembers_StoredVariable_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(StoredMemberKeySchema, StoredVariableSchema)
 );
 
-export const StoredModelAddressKeySchema: z.ZodType<StoredModelAddressKey> = z.lazy(() =>
+export const StoredModelAddressKeySchema: z.ZodType<StoredModelAddressKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string()
 );
 
-export const StoredModelDocumentSchema: z.ZodType<StoredModelDocument> = z.lazy(() =>
+export const StoredModelDocumentSchema: z.ZodType<StoredModelDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step_seconds": StoredTimeSchema,
     "ports": StoredModelPortsSchema,
@@ -17252,14 +17549,14 @@ export const StoredModelDocumentSchema: z.ZodType<StoredModelDocument> = z.lazy(
   }).strict().superRefine((value, ctx) => { if (Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the model root has signal ports only" }); if (Object.values(value.interior.components ?? {}).some((component) => component.exposed === true)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a component at the model root is in no composite to show its parameters" }); })
 );
 
-export const StoredModelPortAttachmentsSchema: z.ZodType<StoredModelPortAttachments> = z.lazy(() =>
+export const StoredModelPortAttachmentsSchema: z.ZodType<StoredModelPortAttachments, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sources": z.record(StoredMemberKeySchema, StoredMembers_Annotated_Union_StoredInterventionAttachment__StoredProbeAttachment___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema).optional(),
     "sinks": z.record(StoredMemberKeySchema, StoredMembers_StoredProbeAttachment_Schema).optional(),
   }).strict()
 );
 
-export const StoredModelPortsSchema: z.ZodType<StoredModelPorts> = z.lazy(() =>
+export const StoredModelPortsSchema: z.ZodType<StoredModelPorts, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": StoredMembers_StoredSignalInput_Schema.optional(),
     "outputs": StoredMembers_StoredSignalOutput_Schema.optional(),
@@ -17271,11 +17568,11 @@ export const StoredModelPortsSchema: z.ZodType<StoredModelPorts> = z.lazy(() =>
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "port IDs must be unique within a port list" }); })
 );
 
-export const StoredModelSignalSourceSchema: z.ZodType<StoredModelSignalSource> = z.lazy(() =>
+export const StoredModelSignalSourceSchema: z.ZodType<StoredModelSignalSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StoredDelayInitialValueSchema, DelayInitialTaskSchema, DelayInitialWireSchema])
 );
 
-export const StoredModelWireSchema: z.ZodType<StoredModelWire> = z.lazy(() =>
+export const StoredModelWireSchema: z.ZodType<StoredModelWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "source": z.union([ComponentPortEndSchema, InputBoundaryEndSchema]),
     "target": z.union([ComponentPortEndSchema, OutputBoundaryEndSchema]),
@@ -17283,14 +17580,14 @@ export const StoredModelWireSchema: z.ZodType<StoredModelWire> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredObjectiveDocumentSchema: z.ZodType<StoredObjectiveDocument> = z.lazy(() =>
+export const StoredObjectiveDocumentSchema: z.ZodType<StoredObjectiveDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "terms": StoredMembers_StoredObjectiveTerm_Schema.optional(),
   }).strict()
 );
 
-export const StoredObjectiveTermSchema: z.ZodType<StoredObjectiveTerm> = z.lazy(() =>
+export const StoredObjectiveTermSchema: z.ZodType<StoredObjectiveTerm, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
@@ -17304,7 +17601,7 @@ export const StoredObjectiveTermSchema: z.ZodType<StoredObjectiveTerm> = z.lazy(
   }).strict()
 );
 
-export const StoredPhysicalInteriorSchema: z.ZodType<StoredPhysicalInterior> = z.lazy(() =>
+export const StoredPhysicalInteriorSchema: z.ZodType<StoredPhysicalInterior, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "components": StoredMembers_Annotated_Union_StoredLeafComponent__StoredCompositeComponent___FieldInfo_annotation_NoneType__required_True__discriminator__kind____Schema.optional(),
     "wires": StoredMembers_StoredModelWire_Schema.optional(),
@@ -17318,14 +17615,14 @@ export const StoredPhysicalInteriorSchema: z.ZodType<StoredPhysicalInterior> = z
       })()) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "element IDs must be unique within an interior" }); })
 );
 
-export const StoredPhysicalPortSchema: z.ZodType<StoredPhysicalPort> = z.lazy(() =>
+export const StoredPhysicalPortSchema: z.ZodType<StoredPhysicalPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "type": z.union([z.literal("translational"), z.literal("rotational"), z.literal("frame")]),
   }).strict()
 );
 
-export const StoredPointsLayerSchema: z.ZodType<StoredPointsLayer> = z.lazy(() =>
+export const StoredPointsLayerSchema: z.ZodType<StoredPointsLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17337,14 +17634,14 @@ export const StoredPointsLayerSchema: z.ZodType<StoredPointsLayer> = z.lazy(() =
   }).strict()
 );
 
-export const StoredProbeAttachmentSchema: z.ZodType<StoredProbeAttachment> = z.lazy(() =>
+export const StoredProbeAttachmentSchema: z.ZodType<StoredProbeAttachment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("probe"),
     "label": z.string().min(1),
   }).strict()
 );
 
-export const StoredRepeatSchema: z.ZodType<StoredRepeat> = z.lazy(() =>
+export const StoredRepeatSchema: z.ZodType<StoredRepeat, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "first_epoch": z.string(),
     "last_epoch": z.string(),
@@ -17352,7 +17649,7 @@ export const StoredRepeatSchema: z.ZodType<StoredRepeat> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredRuleLayerSchema: z.ZodType<StoredRuleLayer> = z.lazy(() =>
+export const StoredRuleLayerSchema: z.ZodType<StoredRuleLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17364,7 +17661,7 @@ export const StoredRuleLayerSchema: z.ZodType<StoredRuleLayer> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredSignalSchema: z.ZodType<StoredSignal> = z.lazy(() =>
+export const StoredSignalSchema: z.ZodType<StoredSignal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "type": ValueTypeSchema,
@@ -17376,7 +17673,7 @@ export const StoredSignalSchema: z.ZodType<StoredSignal> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredSignalInputSchema: z.ZodType<StoredSignalInput> = z.lazy(() =>
+export const StoredSignalInputSchema: z.ZodType<StoredSignalInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "type": SignalTypeSchema,
@@ -17384,14 +17681,14 @@ export const StoredSignalInputSchema: z.ZodType<StoredSignalInput> = z.lazy(() =
   }).strict()
 );
 
-export const StoredSignalOutputSchema: z.ZodType<StoredSignalOutput> = z.lazy(() =>
+export const StoredSignalOutputSchema: z.ZodType<StoredSignalOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "type": SignalTypeSchema,
   }).strict()
 );
 
-export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer> = z.lazy(() =>
+export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17403,7 +17700,7 @@ export const StoredSpanLayerSchema: z.ZodType<StoredSpanLayer> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredTableSchema: z.ZodType<StoredTable> = z.lazy(() =>
+export const StoredTableSchema: z.ZodType<StoredTable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "rows": z.array(NameSchema).min(1),
     "columns": z.array(TableColumnSchema).min(1),
@@ -17411,7 +17708,7 @@ export const StoredTableSchema: z.ZodType<StoredTable> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredTaskDocumentSchema: z.ZodType<StoredTaskDocument> = z.lazy(() =>
+export const StoredTaskDocumentSchema: z.ZodType<StoredTaskDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "variables": StoredMembers_StoredVariable_Schema,
@@ -17424,11 +17721,11 @@ export const StoredTaskDocumentSchema: z.ZodType<StoredTaskDocument> = z.lazy(()
   }).strict()
 );
 
-export const StoredTimeSchema: z.ZodType<StoredTime> = z.lazy(() =>
+export const StoredTimeSchema: z.ZodType<StoredTime, z.ZodTypeDef, unknown> = z.lazy(() =>
   AuthoredExpressionTextSchema
 );
 
-export const StoredTrajectoryLayerSchema: z.ZodType<StoredTrajectoryLayer> = z.lazy(() =>
+export const StoredTrajectoryLayerSchema: z.ZodType<StoredTrajectoryLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": NameSchema,
     "panel": NameSchema,
@@ -17440,15 +17737,15 @@ export const StoredTrajectoryLayerSchema: z.ZodType<StoredTrajectoryLayer> = z.l
   }).strict()
 );
 
-export const StoredUntilSchema: z.ZodType<StoredUntil> = z.lazy(() =>
+export const StoredUntilSchema: z.ZodType<StoredUntil, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("until").optional(),
+    "kind": z.literal("until").default("until"),
     "condition": StoredExpressionSchema,
     "limit": StoredTimeSchema,
   }).strict()
 );
 
-export const StoredValidationTrialSchema: z.ZodType<StoredValidationTrial> = z.lazy(() =>
+export const StoredValidationTrialSchema: z.ZodType<StoredValidationTrial, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
@@ -17459,7 +17756,7 @@ export const StoredValidationTrialSchema: z.ZodType<StoredValidationTrial> = z.l
   }).strict()
 );
 
-export const StoredVariableSchema: z.ZodType<StoredVariable> = z.lazy(() =>
+export const StoredVariableSchema: z.ZodType<StoredVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().min(1),
     "type": ValueTypeSchema,
@@ -17470,13 +17767,13 @@ export const StoredVariableSchema: z.ZodType<StoredVariable> = z.lazy(() =>
   }).strict()
 );
 
-export const StoredWindowSchema: z.ZodType<StoredWindow> = z.lazy(() =>
+export const StoredWindowSchema: z.ZodType<StoredWindow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "spans": z.array(z.union([WindowEpochSchema, StoredWindowIntervalSchema, StoredWindowMomentSchema])),
   }).strict()
 );
 
-export const StoredWindowIntervalSchema: z.ZodType<StoredWindowInterval> = z.lazy(() =>
+export const StoredWindowIntervalSchema: z.ZodType<StoredWindowInterval, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("interval"),
     "start": StoredWindowPositionSchema,
@@ -17484,34 +17781,34 @@ export const StoredWindowIntervalSchema: z.ZodType<StoredWindowInterval> = z.laz
   }).strict()
 );
 
-export const StoredWindowMomentSchema: z.ZodType<StoredWindowMoment> = z.lazy(() =>
+export const StoredWindowMomentSchema: z.ZodType<StoredWindowMoment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("moment"),
     "at": StoredWindowPositionSchema,
   }).strict()
 );
 
-export const StoredWindowPositionSchema: z.ZodType<StoredWindowPosition> = z.lazy(() =>
+export const StoredWindowPositionSchema: z.ZodType<StoredWindowPosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "anchor": z.union([WindowTrialAnchorSchema, WindowEpochAnchorSchema]),
     "offset": z.union([StoredExpressionSchema, z.null()]).optional(),
   }).strict()
 );
 
-export const StoredWindowRelativePositionSchema: z.ZodType<StoredWindowRelativePosition> = z.lazy(() =>
+export const StoredWindowRelativePositionSchema: z.ZodType<StoredWindowRelativePosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "offset": StoredExpressionSchema.optional(),
   }).strict()
 );
 
-export const StudioActivityAfterSchema: z.ZodType<StudioActivityAfter> = z.lazy(() =>
+export const StudioActivityAfterSchema: z.ZodType<StudioActivityAfter, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "ended_at_ms": z.number().int().safe(),
     "position": z.number().int().safe(),
   }).strict()
 );
 
-export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =>
+export const StudioActivityJobSchema: z.ZodType<StudioActivityJob, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "project_id": z.string(),
@@ -17546,7 +17843,7 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
   }).strict()
 );
 
-export const StudioActivityRunsSchema: z.ZodType<StudioActivityRuns> = z.lazy(() =>
+export const StudioActivityRunsSchema: z.ZodType<StudioActivityRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
@@ -17554,14 +17851,14 @@ export const StudioActivityRunsSchema: z.ZodType<StudioActivityRuns> = z.lazy(()
   }).strict()
 );
 
-export const StudioAddClassMemberSchema: z.ZodType<StudioAddClassMember> = z.lazy(() =>
+export const StudioAddClassMemberSchema: z.ZodType<StudioAddClassMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("add_member"),
     "key": z.string(),
   }).strict()
 );
 
-export const StudioAnalysisPlaceSchema: z.ZodType<StudioAnalysisPlace> = z.lazy(() =>
+export const StudioAnalysisPlaceSchema: z.ZodType<StudioAnalysisPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("analysis"),
     "element": z.string(),
@@ -17570,7 +17867,7 @@ export const StudioAnalysisPlaceSchema: z.ZodType<StudioAnalysisPlace> = z.lazy(
   }).strict()
 );
 
-export const StudioAnalyzeAddFigureLayerSchema: z.ZodType<StudioAnalyzeAddFigureLayer> = z.lazy(() =>
+export const StudioAnalyzeAddFigureLayerSchema: z.ZodType<StudioAnalyzeAddFigureLayer, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("add_figure_layer"),
     "view": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -17578,7 +17875,7 @@ export const StudioAnalyzeAddFigureLayerSchema: z.ZodType<StudioAnalyzeAddFigure
   }).strict()
 );
 
-export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z.lazy(() =>
+export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -17603,11 +17900,11 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
   }).strict()
 );
 
-export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
+export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema, StudioAnalyzeGroupSchema, StudioAnalyzeUngroupSchema, StudioAnalyzeSaveAsDocumentSchema])
 );
 
-export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
+export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("declare"),
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
@@ -17616,14 +17913,14 @@ export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.laz
   }).strict()
 );
 
-export const StudioAnalyzeEditSchema: z.ZodType<StudioAnalyzeEdit> = z.lazy(() =>
+export const StudioAnalyzeEditSchema: z.ZodType<StudioAnalyzeEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("edit"),
     "edits": z.array(DocumentEditSchema).min(1),
   }).strict()
 );
 
-export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValues> = z.lazy(() =>
+export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "layers": z.record(StoredMemberKeySchema, StudioFigureLayerValuesSchema),
     "color_scales": z.record(NameSchema, StudioFigureColorScaleValuesSchema),
@@ -17631,7 +17928,7 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
   }).strict()
 );
 
-export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(() =>
+export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("group"),
     "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$"))).min(1),
@@ -17639,14 +17936,14 @@ export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(()
   }).strict()
 );
 
-export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove> = z.lazy(() =>
+export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove"),
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
-export const StudioAnalyzeRequestSchema: z.ZodType<StudioAnalyzeRequest> = z.lazy(() =>
+export const StudioAnalyzeRequestSchema: z.ZodType<StudioAnalyzeRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "key": StudioSavedTrainKeySchema,
@@ -17655,14 +17952,14 @@ export const StudioAnalyzeRequestSchema: z.ZodType<StudioAnalyzeRequest> = z.laz
   }).strict()
 );
 
-export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset> = z.lazy(() =>
+export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("reset"),
     "paths": z.array(PointerSchema).min(1),
   }).strict()
 );
 
-export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument> = z.lazy(() =>
+export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("save_as_document"),
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
@@ -17670,7 +17967,7 @@ export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDoc
   }).strict()
 );
 
-export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =>
+export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("analyze"),
     "label": z.string().min(1),
@@ -17688,34 +17985,34 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
   }).strict()
 );
 
-export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableColumnValues> = z.lazy(() =>
+export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableColumnValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "header": z.union([z.string(), z.null()]),
     "format": z.union([z.string().regex(new RegExp("^\\.(\\d|1\\d)[efg%]$")), z.null()]),
   }).strict()
 );
 
-export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
+export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
   }).strict()
 );
 
-export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup> = z.lazy(() =>
+export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("ungroup"),
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
-export const StudioAnalyzeValuesSchema: z.ZodType<StudioAnalyzeValues> = z.lazy(() =>
+export const StudioAnalyzeValuesSchema: z.ZodType<StudioAnalyzeValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count": z.number().int().safe(),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 );
 
-export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequest> = z.lazy(() =>
+export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "key": StudioSavedTrainKeySchema,
@@ -17724,7 +18021,7 @@ export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequ
   }).strict()
 );
 
-export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
+export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
     "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
@@ -17733,14 +18030,14 @@ export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =
   }).strict()
 );
 
-export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaration> = z.lazy(() =>
+export const StudioAuthoredDeclarationSchema: z.ZodType<StudioAuthoredDeclaration, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "authored_revision": Sha256Schema,
   }).strict()
 );
 
-export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile> = z.lazy(() =>
+export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
     "revision": Sha256Schema,
@@ -17748,33 +18045,33 @@ export const StudioAuthoredFileSchema: z.ZodType<StudioAuthoredFile> = z.lazy(()
   }).strict()
 );
 
-export const StudioAuthoredFileReadSchema: z.ZodType<StudioAuthoredFileRead> = z.lazy(() =>
+export const StudioAuthoredFileReadSchema: z.ZodType<StudioAuthoredFileRead, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
     "revision": Sha256Schema,
   }).strict()
 );
 
-export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision> = z.lazy(() =>
+export const StudioAuthoredFileRevisionSchema: z.ZodType<StudioAuthoredFileRevision, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "revision": Sha256Schema,
   }).strict()
 );
 
-export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles> = z.lazy(() =>
+export const StudioAuthoredFilesSchema: z.ZodType<StudioAuthoredFiles, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "files": z.array(StudioAuthoredFileSchema).min(1),
   }).strict()
 );
 
-export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead> = z.lazy(() =>
+export const StudioAuthoredFilesReadSchema: z.ZodType<StudioAuthoredFilesRead, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "files": z.array(StudioAuthoredFileReadSchema).min(1),
   }).strict()
 );
 
-export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z.lazy(() =>
+export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "analyze_inputs": z.record(z.string(), InputRoleSchema),
     "tasks": StudioTaskCatalogSchema,
@@ -17783,34 +18080,34 @@ export const StudioAuthoringCatalogSchema: z.ZodType<StudioAuthoringCatalog> = z
   }).strict()
 );
 
-export const StudioAuthoringChangeSchema: z.ZodType<StudioAuthoringChange> = z.lazy(() =>
+export const StudioAuthoringChangeSchema: z.ZodType<StudioAuthoringChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "field": z.string(),
     "value": jsonValueSchema,
   }).strict()
 );
 
-export const StudioAuthoringCheckpointRuleSchema: z.ZodType<StudioAuthoringCheckpointRule> = z.lazy(() =>
+export const StudioAuthoringCheckpointRuleSchema: z.ZodType<StudioAuthoringCheckpointRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("checkpoint_rule"),
   }).strict()
 );
 
-export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice> = z.lazy(() =>
+export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("choice"),
     "options": z.array(StudioAuthoringOptionSchema),
   }).strict()
 );
 
-export const StudioAuthoringChoicesSchema: z.ZodType<StudioAuthoringChoices> = z.lazy(() =>
+export const StudioAuthoringChoicesSchema: z.ZodType<StudioAuthoringChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("choices"),
     "options": z.array(StudioAuthoringOptionSchema),
   }).strict()
 );
 
-export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclaration> = z.lazy(() =>
+export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclaration, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string(),
     "label": z.string(),
@@ -17820,7 +18117,7 @@ export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclarat
   }).strict()
 );
 
-export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.lazy(() =>
+export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "label": z.string(),
@@ -17830,7 +18127,7 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   }).strict()
 );
 
-export const StudioAuthoringNumberSchema: z.ZodType<StudioAuthoringNumber> = z.lazy(() =>
+export const StudioAuthoringNumberSchema: z.ZodType<StudioAuthoringNumber, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("number"),
     "min": z.union([z.number().finite(), z.null()]).optional(),
@@ -17839,7 +18136,7 @@ export const StudioAuthoringNumberSchema: z.ZodType<StudioAuthoringNumber> = z.l
   }).strict()
 );
 
-export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption> = z.lazy(() =>
+export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": z.string(),
     "label": z.string(),
@@ -17847,7 +18144,7 @@ export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption> = z.l
   }).strict()
 );
 
-export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin> = z.lazy(() =>
+export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "package": z.string(),
     "distribution": z.string(),
@@ -17855,7 +18152,7 @@ export const StudioAuthoringOriginSchema: z.ZodType<StudioAuthoringOrigin> = z.l
   }).strict()
 );
 
-export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistries> = z.lazy(() =>
+export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistries, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "training_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
     "synthesis_methods": AuthoringRegistry_StudioAuthoringDeclaration_Schema,
@@ -17864,13 +18161,13 @@ export const StudioAuthoringRegistriesSchema: z.ZodType<StudioAuthoringRegistrie
   }).strict()
 );
 
-export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence> = z.lazy(() =>
+export const StudioAuthoringSequenceSchema: z.ZodType<StudioAuthoringSequence, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("sequence"),
   }).strict()
 );
 
-export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.lazy(() =>
+export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("document"), z.literal("step"), z.literal("variant")]),
     "name": z.string(),
@@ -17878,21 +18175,21 @@ export const StudioAuthoringSourceSchema: z.ZodType<StudioAuthoringSource> = z.l
   }).strict()
 );
 
-export const StudioAxisValueSchema: z.ZodType<StudioAxisValue> = z.lazy(() =>
+export const StudioAxisValueSchema: z.ZodType<StudioAxisValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "value": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioBestRankGroupSchema: z.ZodType<StudioBestRankGroup> = z.lazy(() =>
+export const StudioBestRankGroupSchema: z.ZodType<StudioBestRankGroup, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinates": z.record(z.string(), z.string()),
     "ranks": z.array(z.string()),
   }).strict()
 );
 
-export const StudioBoundBestSubjectSchema: z.ZodType<StudioBoundBestSubject> = z.lazy(() =>
+export const StudioBoundBestSubjectSchema: z.ZodType<StudioBoundBestSubject, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string(),
     "variant": z.string(),
@@ -17905,7 +18202,7 @@ export const StudioBoundBestSubjectSchema: z.ZodType<StudioBoundBestSubject> = z
   }).strict()
 );
 
-export const StudioCheckpointRuleEditSchema: z.ZodType<StudioCheckpointRuleEdit> = z.lazy(() =>
+export const StudioCheckpointRuleEditSchema: z.ZodType<StudioCheckpointRuleEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
@@ -17914,7 +18211,7 @@ export const StudioCheckpointRuleEditSchema: z.ZodType<StudioCheckpointRuleEdit>
   }).strict()
 );
 
-export const StudioCheckpointRuleRequestSchema: z.ZodType<StudioCheckpointRuleRequest> = z.lazy(() =>
+export const StudioCheckpointRuleRequestSchema: z.ZodType<StudioCheckpointRuleRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "run": StudioSavedTrainKeySchema,
@@ -17923,7 +18220,7 @@ export const StudioCheckpointRuleRequestSchema: z.ZodType<StudioCheckpointRuleRe
   }).strict()
 );
 
-export const StudioCheckpointRuleSetSchema: z.ZodType<StudioCheckpointRuleSet> = z.lazy(() =>
+export const StudioCheckpointRuleSetSchema: z.ZodType<StudioCheckpointRuleSet, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("set"),
     "rule": z.union([z.literal("last"), BatchCheckpointSchema, UpdateRuleSchema, UnresolvedValueSchema]),
@@ -17931,20 +18228,20 @@ export const StudioCheckpointRuleSetSchema: z.ZodType<StudioCheckpointRuleSet> =
   }).strict()
 );
 
-export const StudioCheckpointRuleToSweepSchema: z.ZodType<StudioCheckpointRuleToSweep> = z.lazy(() =>
+export const StudioCheckpointRuleToSweepSchema: z.ZodType<StudioCheckpointRuleToSweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("to_sweep"),
   }).strict()
 );
 
-export const StudioChoiceSchema: z.ZodType<StudioChoice> = z.lazy(() =>
+export const StudioChoiceSchema: z.ZodType<StudioChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": jsonValueSchema,
     "label": z.string().min(1),
   }).strict()
 );
 
-export const StudioClassFieldSchema: z.ZodType<StudioClassField> = z.lazy(() =>
+export const StudioClassFieldSchema: z.ZodType<StudioClassField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "label": z.string(),
@@ -17956,7 +18253,7 @@ export const StudioClassFieldSchema: z.ZodType<StudioClassField> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioClassMemberSchema: z.ZodType<StudioClassMember> = z.lazy(() =>
+export const StudioClassMemberSchema: z.ZodType<StudioClassMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
@@ -17964,47 +18261,47 @@ export const StudioClassMemberSchema: z.ZodType<StudioClassMember> = z.lazy(() =
   }).strict()
 );
 
-export const StudioClassSweepSchema: z.ZodType<StudioClassSweep> = z.lazy(() =>
+export const StudioClassSweepSchema: z.ZodType<StudioClassSweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "members": z.array(StudioClassMemberSchema),
   }).strict()
 );
 
-export const StudioClassSweepChangeSchema: z.ZodType<StudioClassSweepChange> = z.lazy(() =>
+export const StudioClassSweepChangeSchema: z.ZodType<StudioClassSweepChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "field": z.string(),
     "edit": z.union([StudioClassToSweepSchema, StudioClassToValueSchema, StudioAddClassMemberSchema, StudioRemoveClassMemberSchema]),
   }).strict()
 );
 
-export const StudioClassToSweepSchema: z.ZodType<StudioClassToSweep> = z.lazy(() =>
+export const StudioClassToSweepSchema: z.ZodType<StudioClassToSweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("to_sweep"),
   }).strict()
 );
 
-export const StudioClassToValueSchema: z.ZodType<StudioClassToValue> = z.lazy(() =>
+export const StudioClassToValueSchema: z.ZodType<StudioClassToValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("to_value"),
     "value_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioCollectionAppliedSchema: z.ZodType<StudioCollectionApplied> = z.lazy(() =>
+export const StudioCollectionAppliedSchema: z.ZodType<StudioCollectionApplied, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "record": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]).optional(),
     "emptied": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StudioCollectionApplySchema: z.ZodType<StudioCollectionApply> = z.lazy(() =>
+export const StudioCollectionApplySchema: z.ZodType<StudioCollectionApply, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "plan": z.string().regex(new RegExp("^[0-9a-f]{16}$")),
   }).strict()
 );
 
-export const StudioCollectionPlanSchema: z.ZodType<StudioCollectionPlan> = z.lazy(() =>
+export const StudioCollectionPlanSchema: z.ZodType<StudioCollectionPlan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "plan": z.string().regex(new RegExp("^[0-9a-f]{16}$")),
     "results": StudioStoreFilesSchema,
@@ -18014,14 +18311,14 @@ export const StudioCollectionPlanSchema: z.ZodType<StudioCollectionPlan> = z.laz
   }).strict()
 );
 
-export const StudioCoordinateAddressSchema: z.ZodType<StudioCoordinateAddress> = z.lazy(() =>
+export const StudioCoordinateAddressSchema: z.ZodType<StudioCoordinateAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "source": z.union([StepInputSchema, OperationDatasetSchema]),
     "coordinate": NameSchema,
   }).strict()
 );
 
-export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z.lazy(() =>
+export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": NameSchema,
     "label": z.string().min(1),
@@ -18029,14 +18326,14 @@ export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z
   }).strict()
 );
 
-export const StudioCursorSchema: z.ZodType<StudioCursor> = z.lazy(() =>
+export const StudioCursorSchema: z.ZodType<StudioCursor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "instance": z.string().min(1),
     "position": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StudioDatasetPortSchema: z.ZodType<StudioDatasetPort> = z.lazy(() =>
+export const StudioDatasetPortSchema: z.ZodType<StudioDatasetPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variables": z.record(NameSchema, StudioPortFieldSchema),
     "selected_variables": z.record(NameSchema, StudioPortFieldSchema).optional(),
@@ -18044,14 +18341,14 @@ export const StudioDatasetPortSchema: z.ZodType<StudioDatasetPort> = z.lazy(() =
   }).strict()
 );
 
-export const StudioDefinitionChangeSchema: z.ZodType<StudioDefinitionChange> = z.lazy(() =>
+export const StudioDefinitionChangeSchema: z.ZodType<StudioDefinitionChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.string(),
     "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]),
   }).strict()
 );
 
-export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
+export const StudioDensitySchema: z.ZodType<StudioDensity, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "low": z.number().finite(),
     "high": z.number().finite(),
@@ -18059,7 +18356,7 @@ export const StudioDensitySchema: z.ZodType<StudioDensity> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioDependentChoicesSchema: z.ZodType<StudioDependentChoices> = z.lazy(() =>
+export const StudioDependentChoicesSchema: z.ZodType<StudioDependentChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("by_setting"),
     "setting": SelectorSettingSchema,
@@ -18067,18 +18364,18 @@ export const StudioDependentChoicesSchema: z.ZodType<StudioDependentChoices> = z
   }).strict()
 );
 
-export const StudioDirectSettingChoicesSchema: z.ZodType<StudioDirectSettingChoices> = z.lazy(() =>
+export const StudioDirectSettingChoicesSchema: z.ZodType<StudioDirectSettingChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema])
 );
 
-export const StudioDocumentChoiceSchema: z.ZodType<StudioDocumentChoice> = z.lazy(() =>
+export const StudioDocumentChoiceSchema: z.ZodType<StudioDocumentChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(StudioProjectFilePatchSchema),
   }).strict()
 );
 
-export const StudioDocumentChoiceRequestSchema: z.ZodType<StudioDocumentChoiceRequest> = z.lazy(() =>
+export const StudioDocumentChoiceRequestSchema: z.ZodType<StudioDocumentChoiceRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
@@ -18088,9 +18385,9 @@ export const StudioDocumentChoiceRequestSchema: z.ZodType<StudioDocumentChoiceRe
   }).strict()
 );
 
-export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
+export const StudioDrawValueSchema: z.ZodType<StudioDrawValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("draw").optional(),
+    "kind": z.literal("draw").default("draw"),
     "family": z.string(),
     "args": z.array(ExpressionSchema),
     "per": DrawCadenceSchema,
@@ -18098,7 +18395,20 @@ export const StudioDrawValueSchema: z.ZodType<StudioDrawValue> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =>
+export const StudioEntryKeysSchema: z.ZodType<StudioEntryKeys, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "keys": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+  }).strict()
+);
+
+export const StudioEntryRangeSchema: z.ZodType<StudioEntryRange, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "first": z.number().int().safe().min(0).optional(),
+    "count": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioErrorReportSchema: z.ZodType<StudioErrorReport, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "ref": z.string().regex(new RegExp("^[0-9a-f]{8}$")),
     "kind": z.union([z.literal("network"), z.literal("http"), z.literal("request"), z.literal("response"), z.literal("render"), z.literal("error")]),
@@ -18116,7 +18426,7 @@ export const StudioErrorReportSchema: z.ZodType<StudioErrorReport> = z.lazy(() =
   }).strict()
 );
 
-export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(() =>
+export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("evaluate"),
     "label": z.string().min(1),
@@ -18134,7 +18444,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
   }).strict()
 );
 
-export const StudioEvaluateValueSourceSchema: z.ZodType<StudioEvaluateValueSource> = z.lazy(() =>
+export const StudioEvaluateValueSourceSchema: z.ZodType<StudioEvaluateValueSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("trained"), z.literal("evaluate")]),
     "reference": StudioStepNameReferenceSchema,
@@ -18142,7 +18452,7 @@ export const StudioEvaluateValueSourceSchema: z.ZodType<StudioEvaluateValueSourc
   }).strict()
 );
 
-export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpoint> = z.lazy(() =>
+export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.string(),
@@ -18154,7 +18464,7 @@ export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpo
   }).strict()
 );
 
-export const StudioEvaluationCheckpointAttemptSchema: z.ZodType<StudioEvaluationCheckpointAttempt> = z.lazy(() =>
+export const StudioEvaluationCheckpointAttemptSchema: z.ZodType<StudioEvaluationCheckpointAttempt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "placement": ValidationPlacementSchema,
@@ -18163,21 +18473,21 @@ export const StudioEvaluationCheckpointAttemptSchema: z.ZodType<StudioEvaluation
   }).strict()
 );
 
-export const StudioEvaluationCheckpointGapSchema: z.ZodType<StudioEvaluationCheckpointGap> = z.lazy(() =>
+export const StudioEvaluationCheckpointGapSchema: z.ZodType<StudioEvaluationCheckpointGap, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "update": z.number().int().safe().min(0),
     "reason": z.literal("checkpoint_unavailable"),
   }).strict()
 );
 
-export const StudioEvaluationCheckpointSeriesSchema: z.ZodType<StudioEvaluationCheckpointSeries> = z.lazy(() =>
+export const StudioEvaluationCheckpointSeriesSchema: z.ZodType<StudioEvaluationCheckpointSeries, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "subject": StudioSavedTrainKeySchema,
     "requested": z.array(z.number().int().safe()),
   }).strict()
 );
 
-export const StudioEvaluationObjectivePointSchema: z.ZodType<StudioEvaluationObjectivePoint> = z.lazy(() =>
+export const StudioEvaluationObjectivePointSchema: z.ZodType<StudioEvaluationObjectivePoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "checkpoint": StudioEvaluationCheckpointSchema,
     "total": z.number().finite(),
@@ -18185,7 +18495,7 @@ export const StudioEvaluationObjectivePointSchema: z.ZodType<StudioEvaluationObj
   }).strict()
 );
 
-export const StudioEvaluationObjectiveSeriesSchema: z.ZodType<StudioEvaluationObjectiveSeries> = z.lazy(() =>
+export const StudioEvaluationObjectiveSeriesSchema: z.ZodType<StudioEvaluationObjectiveSeries, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.string(),
@@ -18201,7 +18511,7 @@ export const StudioEvaluationObjectiveSeriesSchema: z.ZodType<StudioEvaluationOb
   }).strict()
 );
 
-export const StudioEvaluationObjectiveTermSchema: z.ZodType<StudioEvaluationObjectiveTerm> = z.lazy(() =>
+export const StudioEvaluationObjectiveTermSchema: z.ZodType<StudioEvaluationObjectiveTerm, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.string().regex(new RegExp("^/(?:[^~/]|~[01])*$")),
     "name": z.string(),
@@ -18210,7 +18520,7 @@ export const StudioEvaluationObjectiveTermSchema: z.ZodType<StudioEvaluationObje
   }).strict()
 );
 
-export const StudioEvaluationPendingCheckpointSchema: z.ZodType<StudioEvaluationPendingCheckpoint> = z.lazy(() =>
+export const StudioEvaluationPendingCheckpointSchema: z.ZodType<StudioEvaluationPendingCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "producer_job_id": z.string(),
     "producer_request_id": z.string(),
@@ -18220,7 +18530,7 @@ export const StudioEvaluationPendingCheckpointSchema: z.ZodType<StudioEvaluation
   }).strict()
 );
 
-export const StudioEvaluationPointProgressSchema: z.ZodType<StudioEvaluationPointProgress> = z.lazy(() =>
+export const StudioEvaluationPointProgressSchema: z.ZodType<StudioEvaluationPointProgress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.string(),
@@ -18231,7 +18541,7 @@ export const StudioEvaluationPointProgressSchema: z.ZodType<StudioEvaluationPoin
   }).strict()
 );
 
-export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResultDetail> = z.lazy(() =>
+export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResultDetail, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "trials": z.number().int().safe().min(0),
     "replicates": z.union([z.number().int().safe().min(1), z.null()]).optional(),
@@ -18245,34 +18555,34 @@ export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResul
   }).strict()
 );
 
-export const StudioEventWatermarkSchema: z.ZodType<StudioEventWatermark> = z.lazy(() =>
+export const StudioEventWatermarkSchema: z.ZodType<StudioEventWatermark, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "cursor": StudioCursorSchema,
   }).strict()
 );
 
-export const StudioFamilySchema: z.ZodType<StudioFamily> = z.lazy(() =>
+export const StudioFamilySchema: z.ZodType<StudioFamily, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "member_count": z.union([z.number().int().safe(), z.null()]),
     "indices": z.record(IndexNameSchema, StudioFamilyIndexSchema),
   }).strict()
 );
 
-export const StudioFamilyIndexSchema: z.ZodType<StudioFamilyIndex> = z.lazy(() =>
+export const StudioFamilyIndexSchema: z.ZodType<StudioFamilyIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count": z.union([z.number().int().safe(), z.null()]),
     "values": z.union([z.array(StudioFamilyValueSchema), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioFamilyValueSchema: z.ZodType<StudioFamilyValue> = z.lazy(() =>
+export const StudioFamilyValueSchema: z.ZodType<StudioFamilyValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": IndexNameSchema,
     "name": z.string(),
   }).strict()
 );
 
-export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction> = z.lazy(() =>
+export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "signature": z.string(),
@@ -18286,7 +18596,7 @@ export const StudioFieldFunctionSchema: z.ZodType<StudioFieldFunction> = z.lazy(
   }).strict()
 );
 
-export const StudioFieldNameSchema: z.ZodType<StudioFieldName> = z.lazy(() =>
+export const StudioFieldNameSchema: z.ZodType<StudioFieldName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -18296,7 +18606,7 @@ export const StudioFieldNameSchema: z.ZodType<StudioFieldName> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioFieldNameTypeSchema: z.ZodType<StudioFieldNameType> = z.lazy(() =>
+export const StudioFieldNameTypeSchema: z.ZodType<StudioFieldNameType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "base": ValueBaseSchema,
     "shape": z.array(z.number().int().safe()).optional(),
@@ -18304,7 +18614,7 @@ export const StudioFieldNameTypeSchema: z.ZodType<StudioFieldNameType> = z.lazy(
   }).strict()
 );
 
-export const StudioFieldSiteSchema: z.ZodType<StudioFieldSite> = z.lazy(() =>
+export const StudioFieldSiteSchema: z.ZodType<StudioFieldSite, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "expected": ValueTypeSchema,
     "finest": LevelSchema,
@@ -18320,7 +18630,7 @@ export const StudioFieldSiteSchema: z.ZodType<StudioFieldSite> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioFieldViewSchema: z.ZodType<StudioFieldView> = z.lazy(() =>
+export const StudioFieldViewSchema: z.ZodType<StudioFieldView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
     "text": z.string(),
@@ -18339,18 +18649,18 @@ export const StudioFieldViewSchema: z.ZodType<StudioFieldView> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioFigureBindingSchema: z.ZodType<StudioFigureBinding> = z.lazy(() =>
+export const StudioFigureBindingSchema: z.ZodType<StudioFigureBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioFigureBindingNameSchema, StudioFigureBindingAtRunSchema, StudioFigureBindingProblemSchema])
 );
 
-export const StudioFigureBindingAtRunSchema: z.ZodType<StudioFigureBindingAtRun> = z.lazy(() =>
+export const StudioFigureBindingAtRunSchema: z.ZodType<StudioFigureBindingAtRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("at_run"),
   }).strict()
 );
 
-export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> = z.lazy(() =>
+export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("named"),
@@ -18358,7 +18668,7 @@ export const StudioFigureBindingNameSchema: z.ZodType<StudioFigureBindingName> =
   }).strict()
 );
 
-export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProblem> = z.lazy(() =>
+export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "coordinate": z.union([StudioFigureSelectionCoordinateSchema, z.null()]).optional(),
     "kind": z.literal("problem"),
@@ -18366,7 +18676,7 @@ export const StudioFigureBindingProblemSchema: z.ZodType<StudioFigureBindingProb
   }).strict()
 );
 
-export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScaleValues> = z.lazy(() =>
+export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScaleValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
     "legend": z.boolean(),
@@ -18374,41 +18684,41 @@ export const StudioFigureColorScaleValuesSchema: z.ZodType<StudioFigureColorScal
   }).strict()
 );
 
-export const StudioFigureCoordinateNameSchema: z.ZodType<StudioFigureCoordinateName> = z.lazy(() =>
+export const StudioFigureCoordinateNameSchema: z.ZodType<StudioFigureCoordinateName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("named"),
     "label": z.string().min(1),
   }).strict()
 );
 
-export const StudioFigureCoordinateProblemSchema: z.ZodType<StudioFigureCoordinateProblem> = z.lazy(() =>
+export const StudioFigureCoordinateProblemSchema: z.ZodType<StudioFigureCoordinateProblem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("problem"),
     "detail": z.string().min(1),
   }).strict()
 );
 
-export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> = z.lazy(() =>
+export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
     "fill_alpha": z.union([z.number().finite(), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioFigureMeanSchema: z.ZodType<StudioFigureMean> = z.lazy(() =>
+export const StudioFigureMeanSchema: z.ZodType<StudioFigureMean, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "figure": FigureProductSchema,
     "holds": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
   }).strict()
 );
 
-export const StudioFigurePanelValuesSchema: z.ZodType<StudioFigurePanelValues> = z.lazy(() =>
+export const StudioFigurePanelValuesSchema: z.ZodType<StudioFigurePanelValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
   }).strict()
 );
 
-export const StudioFigurePortSchema: z.ZodType<StudioFigurePort> = z.lazy(() =>
+export const StudioFigurePortSchema: z.ZodType<StudioFigurePort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "fields": z.record(NameSchema, StudioPortFieldSchema),
     "dimensions": z.record(NameSchema, NameSchema),
@@ -18422,18 +18732,18 @@ export const StudioFigurePortSchema: z.ZodType<StudioFigurePort> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole> = z.lazy(() =>
+export const StudioFigureRoleSchema: z.ZodType<StudioFigureRole, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string().min(1),
   }).strict()
 );
 
-export const StudioFigureSelectionCoordinateSchema: z.ZodType<StudioFigureSelectionCoordinate> = z.lazy(() =>
+export const StudioFigureSelectionCoordinateSchema: z.ZodType<StudioFigureSelectionCoordinate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioFigureCoordinateNameSchema, StudioFigureCoordinateProblemSchema])
 );
 
-export const StudioHelpSchema: z.ZodType<StudioHelp> = z.lazy(() =>
+export const StudioHelpSchema: z.ZodType<StudioHelp, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "catalogue": z.record(z.string(), z.string()),
     "pending": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
@@ -18441,40 +18751,41 @@ export const StudioHelpSchema: z.ZodType<StudioHelp> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioHelpEditSchema: z.ZodType<StudioHelpEdit> = z.lazy(() =>
+export const StudioHelpEditSchema: z.ZodType<StudioHelpEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().min(1).max(512),
     "text": z.union([z.string().max(4096), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioInputBindingEditSchema: z.ZodType<StudioInputBindingEdit> = z.lazy(() =>
+export const StudioInputBindingEditSchema: z.ZodType<StudioInputBindingEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(StudioProjectFilePatchSchema),
   }).strict()
 );
 
-export const StudioInputBindingRequestSchema: z.ZodType<StudioInputBindingRequest> = z.lazy(() =>
+export const StudioInputBindingRequestSchema: z.ZodType<StudioInputBindingRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "binding": InputBindingSchema,
   }).strict()
 );
 
-export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
+export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
     "role": z.string(),
   }).strict()
 );
 
-export const StudioInputSourceSchema: z.ZodType<StudioInputSource> = z.lazy(() =>
+export const StudioInputSourceSchema: z.ZodType<StudioInputSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "group": z.array(z.string().min(1)).optional(),
     "name": z.string().min(1),
@@ -18482,7 +18793,7 @@ export const StudioInputSourceSchema: z.ZodType<StudioInputSource> = z.lazy(() =
   }).strict()
 );
 
-export const StudioJobEventSchema: z.ZodType<StudioJobEvent> = z.lazy(() =>
+export const StudioJobEventSchema: z.ZodType<StudioJobEvent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "cursor": z.number().int().safe().min(1),
     "job_id": z.string(),
@@ -18496,7 +18807,7 @@ export const StudioJobEventSchema: z.ZodType<StudioJobEvent> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioJobFrameSchema: z.ZodType<StudioJobFrame> = z.lazy(() =>
+export const StudioJobFrameSchema: z.ZodType<StudioJobFrame, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "completed_updates": z.number().int().safe().min(0),
@@ -18504,7 +18815,7 @@ export const StudioJobFrameSchema: z.ZodType<StudioJobFrame> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioJobLogSchema: z.ZodType<StudioJobLog> = z.lazy(() =>
+export const StudioJobLogSchema: z.ZodType<StudioJobLog, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "text": z.string(),
     "start": z.number().int().safe().min(0),
@@ -18512,7 +18823,7 @@ export const StudioJobLogSchema: z.ZodType<StudioJobLog> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z.lazy(() =>
+export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": StudioSavedTrainKeySchema,
     "token": z.string().min(1).max(128),
@@ -18520,7 +18831,7 @@ export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z
   }).strict()
 );
 
-export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =>
+export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "jobs": z.array(StudioActivityJobSchema),
     "unreadable": z.array(StudioUnreadableJobSchema),
@@ -18535,7 +18846,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
   }).strict()
 );
 
-export const StudioJobStopItemSchema: z.ZodType<StudioJobStopItem> = z.lazy(() =>
+export const StudioJobStopItemSchema: z.ZodType<StudioJobStopItem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "job": z.union([StudioActivityJobSchema, z.null()]).optional(),
@@ -18543,14 +18854,14 @@ export const StudioJobStopItemSchema: z.ZodType<StudioJobStopItem> = z.lazy(() =
   }).strict()
 );
 
-export const StudioJobStopRequestSchema: z.ZodType<StudioJobStopRequest> = z.lazy(() =>
+export const StudioJobStopRequestSchema: z.ZodType<StudioJobStopRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_ids": z.array(z.string()).min(1),
     "mode": StopModeSchema,
   }).strict()
 );
 
-export const StudioJobSubmissionSchema: z.ZodType<StudioJobSubmission> = z.lazy(() =>
+export const StudioJobSubmissionSchema: z.ZodType<StudioJobSubmission, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "token": z.string(),
@@ -18561,7 +18872,7 @@ export const StudioJobSubmissionSchema: z.ZodType<StudioJobSubmission> = z.lazy(
   }).strict()
 );
 
-export const StudioKeptRemovedSchema: z.ZodType<StudioKeptRemoved> = z.lazy(() =>
+export const StudioKeptRemovedSchema: z.ZodType<StudioKeptRemoved, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "record": z.union([Sha256Schema, z.null()]).optional(),
     "count": z.number().int().safe().min(0),
@@ -18569,7 +18880,7 @@ export const StudioKeptRemovedSchema: z.ZodType<StudioKeptRemoved> = z.lazy(() =
   }).strict()
 );
 
-export const StudioKeptResultsSchema: z.ZodType<StudioKeptResults> = z.lazy(() =>
+export const StudioKeptResultsSchema: z.ZodType<StudioKeptResults, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "plan": Sha256Schema,
     "count": z.number().int().safe().min(1),
@@ -18577,7 +18888,7 @@ export const StudioKeptResultsSchema: z.ZodType<StudioKeptResults> = z.lazy(() =
   }).strict()
 );
 
-export const StudioLastSeenSchema: z.ZodType<StudioLastSeen> = z.lazy(() =>
+export const StudioLastSeenSchema: z.ZodType<StudioLastSeen, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "seen_at": z.string().datetime({ offset: true }),
     "structure": StudioPlanStructureSchema,
@@ -18585,7 +18896,7 @@ export const StudioLastSeenSchema: z.ZodType<StudioLastSeen> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioLibraryDocumentSchema: z.ZodType<StudioLibraryDocument> = z.lazy(() =>
+export const StudioLibraryDocumentSchema: z.ZodType<StudioLibraryDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "distribution": z.string(),
     "library": z.string(),
@@ -18594,7 +18905,7 @@ export const StudioLibraryDocumentSchema: z.ZodType<StudioLibraryDocument> = z.l
   }).strict()
 );
 
-export const StudioListedValuesSchema: z.ZodType<StudioListedValues> = z.lazy(() =>
+export const StudioListedValuesSchema: z.ZodType<StudioListedValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
     "address": StudioCoordinateAddressSchema,
@@ -18603,14 +18914,14 @@ export const StudioListedValuesSchema: z.ZodType<StudioListedValues> = z.lazy(()
   }).strict()
 );
 
-export const StudioLoadedModelDoesNotFitSchema: z.ZodType<StudioLoadedModelDoesNotFit> = z.lazy(() =>
+export const StudioLoadedModelDoesNotFitSchema: z.ZodType<StudioLoadedModelDoesNotFit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.literal("does_not_fit"),
     "report": ModelFitReportSchema,
   }).strict()
 );
 
-export const StudioLoadedModelExportRequestSchema: z.ZodType<StudioLoadedModelExportRequest> = z.lazy(() =>
+export const StudioLoadedModelExportRequestSchema: z.ZodType<StudioLoadedModelExportRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "key": ModelProductKeySchema,
@@ -18619,7 +18930,7 @@ export const StudioLoadedModelExportRequestSchema: z.ZodType<StudioLoadedModelEx
   }).strict()
 );
 
-export const StudioLoadedModelImportQuerySchema: z.ZodType<StudioLoadedModelImportQuery> = z.lazy(() =>
+export const StudioLoadedModelImportQuerySchema: z.ZodType<StudioLoadedModelImportQuery, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "name": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -18628,11 +18939,11 @@ export const StudioLoadedModelImportQuerySchema: z.ZodType<StudioLoadedModelImpo
   }).strict()
 );
 
-export const StudioLoadedModelImportResultSchema: z.ZodType<StudioLoadedModelImportResult> = z.lazy(() =>
+export const StudioLoadedModelImportResultSchema: z.ZodType<StudioLoadedModelImportResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioLoadedModelImportedSchema, StudioLoadedModelDoesNotFitSchema, StudioLoadedModelUnreadableArchiveSchema])
 );
 
-export const StudioLoadedModelImportedSchema: z.ZodType<StudioLoadedModelImported> = z.lazy(() =>
+export const StudioLoadedModelImportedSchema: z.ZodType<StudioLoadedModelImported, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.literal("imported"),
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -18640,7 +18951,7 @@ export const StudioLoadedModelImportedSchema: z.ZodType<StudioLoadedModelImporte
   }).strict()
 );
 
-export const StudioLoadedModelUnreadableArchiveSchema: z.ZodType<StudioLoadedModelUnreadableArchive> = z.lazy(() =>
+export const StudioLoadedModelUnreadableArchiveSchema: z.ZodType<StudioLoadedModelUnreadableArchive, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.literal("unreadable_archive"),
     "path": z.string().min(1),
@@ -18648,26 +18959,26 @@ export const StudioLoadedModelUnreadableArchiveSchema: z.ZodType<StudioLoadedMod
   }).strict()
 );
 
-export const StudioLocalSessionSchema: z.ZodType<StudioLocalSession> = z.lazy(() =>
+export const StudioLocalSessionSchema: z.ZodType<StudioLocalSession, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.literal("local").optional(),
     "state": z.literal("open").optional(),
   }).strict()
 );
 
-export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
+export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "quote": z.string().uuid(),
   }).strict()
 );
 
-export const StudioMachineApprovalReceiptSchema: z.ZodType<StudioMachineApprovalReceipt> = z.lazy(() =>
+export const StudioMachineApprovalReceiptSchema: z.ZodType<StudioMachineApprovalReceipt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "session_id": z.string().uuid(),
   }).strict()
 );
 
-export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote> = z.lazy(() =>
+export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().uuid(),
     "machine": z.string(),
@@ -18682,7 +18993,7 @@ export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote> = z.lazy(()
   }).strict()
 );
 
-export const StudioMachineQuoteRowSchema: z.ZodType<StudioMachineQuoteRow> = z.lazy(() =>
+export const StudioMachineQuoteRowSchema: z.ZodType<StudioMachineQuoteRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "label": z.string(),
@@ -18690,20 +19001,20 @@ export const StudioMachineQuoteRowSchema: z.ZodType<StudioMachineQuoteRow> = z.l
   }).strict()
 );
 
-export const StudioMachinesChangedSchema: z.ZodType<StudioMachinesChanged> = z.lazy(() =>
+export const StudioMachinesChangedSchema: z.ZodType<StudioMachinesChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "version": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StudioMemberChoicesSchema: z.ZodType<StudioMemberChoices> = z.lazy(() =>
+export const StudioMemberChoicesSchema: z.ZodType<StudioMemberChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("coordinate_values"),
     "values": z.union([StudioListedValuesSchema, StudioRunValuesSchema]),
   }).strict()
 );
 
-export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(() =>
+export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": Sha256Schema,
@@ -18711,7 +19022,7 @@ export const StudioMemberCommandSchema: z.ZodType<StudioMemberCommand> = z.lazy(
   }).strict()
 );
 
-export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResult> = z.lazy(() =>
+export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "member": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "members": StudioProjectMembersSchema,
@@ -18719,34 +19030,34 @@ export const StudioMemberCommandResultSchema: z.ZodType<StudioMemberCommandResul
   }).strict()
 );
 
-export const StudioMemberKeySchema: z.ZodType<StudioMemberKey> = z.lazy(() =>
+export const StudioMemberKeySchema: z.ZodType<StudioMemberKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioMemberNameSchema: z.ZodType<StudioMemberName> = z.lazy(() =>
+export const StudioMemberNameSchema: z.ZodType<StudioMemberName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string().min(1),
   }).strict()
 );
 
-export const StudioMemberNameRequestSchema: z.ZodType<StudioMemberNameRequest> = z.lazy(() =>
+export const StudioMemberNameRequestSchema: z.ZodType<StudioMemberNameRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "member": z.union([StudioNewDocumentNameSchema, StudioNewStepNameSchema, StudioNewElementNameSchema]),
   }).strict()
 );
 
-export const StudioMemberRangeSchema: z.ZodType<StudioMemberRange> = z.lazy(() =>
+export const StudioMemberRangeSchema: z.ZodType<StudioMemberRange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "first": z.number().int().safe().min(0).optional(),
     "count": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioMethodPlaceSchema: z.ZodType<StudioMethodPlace> = z.lazy(() =>
+export const StudioMethodPlaceSchema: z.ZodType<StudioMethodPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("method"),
     "document": z.union([z.string(), z.null()]),
@@ -18754,7 +19065,7 @@ export const StudioMethodPlaceSchema: z.ZodType<StudioMethodPlace> = z.lazy(() =
   }).strict()
 );
 
-export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
+export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("model"),
     "document": z.union([z.string(), z.null()]),
@@ -18762,21 +19073,21 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
+export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 );
 
-export const StudioNamedValueTypeSchema: z.ZodType<StudioNamedValueType> = z.lazy(() =>
+export const StudioNamedValueTypeSchema: z.ZodType<StudioNamedValueType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string(),
     "type": ValueTypeSchema,
   }).strict()
 );
 
-export const StudioNewDocumentNameSchema: z.ZodType<StudioNewDocumentName> = z.lazy(() =>
+export const StudioNewDocumentNameSchema: z.ZodType<StudioNewDocumentName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("document"),
     "schema_id": z.string().min(1),
@@ -18784,7 +19095,7 @@ export const StudioNewDocumentNameSchema: z.ZodType<StudioNewDocumentName> = z.l
   }).strict()
 );
 
-export const StudioNewElementNameSchema: z.ZodType<StudioNewElementName> = z.lazy(() =>
+export const StudioNewElementNameSchema: z.ZodType<StudioNewElementName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("element"),
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -18793,14 +19104,14 @@ export const StudioNewElementNameSchema: z.ZodType<StudioNewElementName> = z.laz
   }).strict()
 );
 
-export const StudioNewStepNameSchema: z.ZodType<StudioNewStepName> = z.lazy(() =>
+export const StudioNewStepNameSchema: z.ZodType<StudioNewStepName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
     "step": StepKindSchema,
   }).strict()
 );
 
-export const StudioNotRunningSchema: z.ZodType<StudioNotRunning> = z.lazy(() =>
+export const StudioNotRunningSchema: z.ZodType<StudioNotRunning, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("studio_not_running"),
     "at": PlaceSchema.optional(),
@@ -18808,14 +19119,14 @@ export const StudioNotRunningSchema: z.ZodType<StudioNotRunning> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioObjectivePlaceSchema: z.ZodType<StudioObjectivePlace> = z.lazy(() =>
+export const StudioObjectivePlaceSchema: z.ZodType<StudioObjectivePlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("objective"),
     "document": z.union([z.string(), z.null()]),
   }).strict()
 );
 
-export const StudioObjectiveTermSchema: z.ZodType<StudioObjectiveTerm> = z.lazy(() =>
+export const StudioObjectiveTermSchema: z.ZodType<StudioObjectiveTerm, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "measure": ExpressionSchema,
     "measure_type": ValueTypeSchema.optional(),
@@ -18827,14 +19138,14 @@ export const StudioObjectiveTermSchema: z.ZodType<StudioObjectiveTerm> = z.lazy(
   }).strict()
 );
 
-export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValues> = z.lazy(() =>
+export const StudioObjectiveTermValuesSchema: z.ZodType<StudioObjectiveTermValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "enabled": z.boolean(),
     "reduction": ReductionSchema,
   }).strict()
 );
 
-export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage> = z.lazy(() =>
+export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetPage, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "field": NameSchema,
     "offset": DimensionSizeSchema,
@@ -18843,7 +19154,7 @@ export const StudioOperationDatasetPageSchema: z.ZodType<StudioOperationDatasetP
   }).strict()
 );
 
-export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed> = z.lazy(() =>
+export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "refusals": z.union([z.array(RefusalSchema).min(1), z.null()]).optional(),
     "defect": z.union([z.string(), z.null()]).optional(),
@@ -18854,7 +19165,7 @@ export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed> = z.l
   }).strict()
 );
 
-export const StudioPlanEdgeSchema: z.ZodType<StudioPlanEdge> = z.lazy(() =>
+export const StudioPlanEdgeSchema: z.ZodType<StudioPlanEdge, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "from_key": StudioSavedTrainKeySchema,
     "to_key": StudioSavedTrainKeySchema,
@@ -18862,7 +19173,7 @@ export const StudioPlanEdgeSchema: z.ZodType<StudioPlanEdge> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =>
+export const StudioPlanElementSchema: z.ZodType<StudioPlanElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -18874,14 +19185,14 @@ export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =
   }).strict()
 );
 
-export const StudioPlanElementRequestSchema: z.ZodType<StudioPlanElementRequest> = z.lazy(() =>
+export const StudioPlanElementRequestSchema: z.ZodType<StudioPlanElementRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "labels": z.record(z.string(), z.string()).optional(),
     "request_id": z.string(),
   }).strict()
 );
 
-export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> = z.lazy(() =>
+export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "request_id": z.string(),
@@ -18893,7 +19204,7 @@ export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> =
   }).strict()
 );
 
-export const StudioPlanFollowedInputSchema: z.ZodType<StudioPlanFollowedInput> = z.lazy(() =>
+export const StudioPlanFollowedInputSchema: z.ZodType<StudioPlanFollowedInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "of": z.string(),
@@ -18903,7 +19214,7 @@ export const StudioPlanFollowedInputSchema: z.ZodType<StudioPlanFollowedInput> =
   }).strict()
 );
 
-export const StudioPlanInputSchema: z.ZodType<StudioPlanInput> = z.lazy(() =>
+export const StudioPlanInputSchema: z.ZodType<StudioPlanInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "source_step_id": z.string(),
@@ -18917,7 +19228,7 @@ export const StudioPlanInputSchema: z.ZodType<StudioPlanInput> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanMapSchema: z.ZodType<StudioPlanMap> = z.lazy(() =>
+export const StudioPlanMapSchema: z.ZodType<StudioPlanMap, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioPlanStepSchema),
@@ -18932,7 +19243,7 @@ export const StudioPlanMapSchema: z.ZodType<StudioPlanMap> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanMapRowSchema: z.ZodType<StudioPlanMapRow> = z.lazy(() =>
+export const StudioPlanMapRowSchema: z.ZodType<StudioPlanMapRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -18947,7 +19258,7 @@ export const StudioPlanMapRowSchema: z.ZodType<StudioPlanMapRow> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanRequestSchema: z.ZodType<StudioPlanRequest> = z.lazy(() =>
+export const StudioPlanRequestSchema: z.ZodType<StudioPlanRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "element": z.union([z.string(), z.null()]).optional(),
@@ -18956,7 +19267,7 @@ export const StudioPlanRequestSchema: z.ZodType<StudioPlanRequest> = z.lazy(() =
   }).strict()
 );
 
-export const StudioPlanRequestAddressSchema: z.ZodType<StudioPlanRequestAddress> = z.lazy(() =>
+export const StudioPlanRequestAddressSchema: z.ZodType<StudioPlanRequestAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "element": z.union([z.string(), z.null()]).optional(),
@@ -18964,7 +19275,7 @@ export const StudioPlanRequestAddressSchema: z.ZodType<StudioPlanRequestAddress>
   }).strict()
 );
 
-export const StudioPlanReviewEntrySchema: z.ZodType<StudioPlanReviewEntry> = z.lazy(() =>
+export const StudioPlanReviewEntrySchema: z.ZodType<StudioPlanReviewEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "element": z.union([z.string(), z.null()]).optional(),
@@ -18978,7 +19289,7 @@ export const StudioPlanReviewEntrySchema: z.ZodType<StudioPlanReviewEntry> = z.l
   }).strict()
 );
 
-export const StudioPlanReviewSourceSchema: z.ZodType<StudioPlanReviewSource> = z.lazy(() =>
+export const StudioPlanReviewSourceSchema: z.ZodType<StudioPlanReviewSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("document"), z.literal("step"), z.literal("sweep_value"), z.literal("exception"), z.literal("variant"), z.literal("upstream")]),
     "key": z.string(),
@@ -18994,7 +19305,7 @@ export const StudioPlanReviewSourceSchema: z.ZodType<StudioPlanReviewSource> = z
   }).strict()
 );
 
-export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
+export const StudioPlanStepSchema: z.ZodType<StudioPlanStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step_id": z.string(),
@@ -19013,14 +19324,14 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanStepAddressSchema: z.ZodType<StudioPlanStepAddress> = z.lazy(() =>
+export const StudioPlanStepAddressSchema: z.ZodType<StudioPlanStepAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step_id": z.string(),
   }).strict()
 );
 
-export const StudioPlanStepCheckSchema: z.ZodType<StudioPlanStepCheck> = z.lazy(() =>
+export const StudioPlanStepCheckSchema: z.ZodType<StudioPlanStepCheck, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step_id": z.string(),
@@ -19028,7 +19339,7 @@ export const StudioPlanStepCheckSchema: z.ZodType<StudioPlanStepCheck> = z.lazy(
   }).strict()
 );
 
-export const StudioPlanStepCheckedSchema: z.ZodType<StudioPlanStepChecked> = z.lazy(() =>
+export const StudioPlanStepCheckedSchema: z.ZodType<StudioPlanStepChecked, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": z.string(),
@@ -19038,7 +19349,7 @@ export const StudioPlanStepCheckedSchema: z.ZodType<StudioPlanStepChecked> = z.l
   }).strict()
 );
 
-export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z.lazy(() =>
+export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "step": StudioPlanStepAddressSchema,
@@ -19046,7 +19357,7 @@ export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z
   }).strict()
 );
 
-export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.lazy(() =>
+export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "refusals": z.union([z.array(RefusalSchema).min(1), z.null()]).optional(),
     "defect": z.union([z.string(), z.null()]).optional(),
@@ -19056,7 +19367,7 @@ export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.l
   }).strict()
 );
 
-export const StudioPlanStepPartSchema: z.ZodType<StudioPlanStepPart> = z.lazy(() =>
+export const StudioPlanStepPartSchema: z.ZodType<StudioPlanStepPart, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step_id": z.string(),
@@ -19067,7 +19378,7 @@ export const StudioPlanStepPartSchema: z.ZodType<StudioPlanStepPart> = z.lazy(()
   }).strict()
 );
 
-export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(() =>
+export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string(),
     "rows": z.array(StudioPlanTrainRowSchema),
@@ -19078,7 +19389,7 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
   }).strict()
 );
 
-export const StudioPlanSubsetSchema: z.ZodType<StudioPlanSubset> = z.lazy(() =>
+export const StudioPlanSubsetSchema: z.ZodType<StudioPlanSubset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "terms": SubsetTermsSchema,
     "count": z.union([z.number().int().safe(), z.null()]).optional(),
@@ -19090,7 +19401,7 @@ export const StudioPlanSubsetSchema: z.ZodType<StudioPlanSubset> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow> = z.lazy(() =>
+export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -19099,7 +19410,7 @@ export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow> = z.lazy(()
   }).strict()
 );
 
-export const StudioPlannedOutputSchema: z.ZodType<StudioPlannedOutput> = z.lazy(() =>
+export const StudioPlannedOutputSchema: z.ZodType<StudioPlannedOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
     "label": z.union([z.string().min(1), z.null()]).optional(),
@@ -19108,13 +19419,13 @@ export const StudioPlannedOutputSchema: z.ZodType<StudioPlannedOutput> = z.lazy(
   }).strict()
 );
 
-export const StudioPlannedOutputsSchema: z.ZodType<StudioPlannedOutputs> = z.lazy(() =>
+export const StudioPlannedOutputsSchema: z.ZodType<StudioPlannedOutputs, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "outputs": z.array(StudioPlannedOutputSchema),
   }).strict()
 );
 
-export const StudioPlannedOutputsRequestSchema: z.ZodType<StudioPlannedOutputsRequest> = z.lazy(() =>
+export const StudioPlannedOutputsRequestSchema: z.ZodType<StudioPlannedOutputsRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -19122,7 +19433,7 @@ export const StudioPlannedOutputsRequestSchema: z.ZodType<StudioPlannedOutputsRe
   }).strict()
 );
 
-export const StudioPortFieldSchema: z.ZodType<StudioPortField> = z.lazy(() =>
+export const StudioPortFieldSchema: z.ZodType<StudioPortField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "dims": z.array(NameSchema),
     "dtype": z.union([FieldDTypeSchema, z.null()]).optional(),
@@ -19132,28 +19443,28 @@ export const StudioPortFieldSchema: z.ZodType<StudioPortField> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite> = z.lazy(() =>
+export const StudioPresentationWriteSchema: z.ZodType<StudioPresentationWrite, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "presentation": PresentationDocumentSchema,
   }).strict()
 );
 
-export const StudioProjectCreateFilesSchema: z.ZodType<StudioProjectCreateFiles> = z.lazy(() =>
+export const StudioProjectCreateFilesSchema: z.ZodType<StudioProjectCreateFiles, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(NamedFileCreationSchema).min(1),
   }).strict()
 );
 
-export const StudioProjectDocumentSchema: z.ZodType<StudioProjectDocument> = z.lazy(() =>
+export const StudioProjectDocumentSchema: z.ZodType<StudioProjectDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "configuration": ProjectConfigurationSchema,
     "snapshot": StudioProjectSnapshotSchema,
   }).strict()
 );
 
-export const StudioProjectDocumentsChangedSchema: z.ZodType<StudioProjectDocumentsChanged> = z.lazy(() =>
+export const StudioProjectDocumentsChangedSchema: z.ZodType<StudioProjectDocumentsChanged, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "before": Sha256Schema,
@@ -19163,33 +19474,33 @@ export const StudioProjectDocumentsChangedSchema: z.ZodType<StudioProjectDocumen
   }).strict()
 );
 
-export const StudioProjectExampleSchema: z.ZodType<StudioProjectExample> = z.lazy(() =>
+export const StudioProjectExampleSchema: z.ZodType<StudioProjectExample, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "name": z.string(),
   }).strict()
 );
 
-export const StudioProjectExamplesSchema: z.ZodType<StudioProjectExamples> = z.lazy(() =>
+export const StudioProjectExamplesSchema: z.ZodType<StudioProjectExamples, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "examples": z.array(StudioProjectExampleSchema),
   }).strict()
 );
 
-export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch> = z.lazy(() =>
+export const StudioProjectFilePatchSchema: z.ZodType<StudioProjectFilePatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "patches": z.array(ProjectValueEditSchema).min(1),
   }).strict()
 );
 
-export const StudioProjectListSchema: z.ZodType<StudioProjectList> = z.lazy(() =>
+export const StudioProjectListSchema: z.ZodType<StudioProjectList, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "projects": z.array(z.union([StudioProjectListEntrySchema, StudioUnreadableProjectSchema])),
   }).strict()
 );
 
-export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z.lazy(() =>
+export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "name": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -19199,14 +19510,14 @@ export const StudioProjectListEntrySchema: z.ZodType<StudioProjectListEntry> = z
   }).strict()
 );
 
-export const StudioProjectMemberNamesSchema: z.ZodType<StudioProjectMemberNames> = z.lazy(() =>
+export const StudioProjectMemberNamesSchema: z.ZodType<StudioProjectMemberNames, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "documents": z.record(z.string(), z.string()),
     "steps": z.record(z.string(), z.string()),
   }).strict()
 );
 
-export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.lazy(() =>
+export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
@@ -19230,21 +19541,21 @@ export const StudioProjectMembersSchema: z.ZodType<StudioProjectMembers> = z.laz
   }).strict()
 );
 
-export const StudioProjectMembersReadSchema: z.ZodType<StudioProjectMembersRead> = z.lazy(() =>
+export const StudioProjectMembersReadSchema: z.ZodType<StudioProjectMembersRead, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(AuthoredFileAddressSchema).min(1),
   }).strict()
 );
 
-export const StudioProjectNewSchema: z.ZodType<StudioProjectNew> = z.lazy(() =>
+export const StudioProjectNewSchema: z.ZodType<StudioProjectNew, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "example": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened> = z.lazy(() =>
+export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "configuration": ProjectConfigurationSchema,
     "snapshot": StudioProjectSnapshotSchema,
@@ -19252,7 +19563,7 @@ export const StudioProjectOpenedSchema: z.ZodType<StudioProjectOpened> = z.lazy(
   }).strict()
 );
 
-export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch> = z.lazy(() =>
+export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": AuthoredFileAddressSchema,
     "patches": z.array(ProjectValueEditSchema).min(1),
@@ -19261,7 +19572,7 @@ export const StudioProjectPatchSchema: z.ZodType<StudioProjectPatch> = z.lazy(()
   }).strict()
 );
 
-export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch> = z.lazy(() =>
+export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "presentation_revision": z.union([Sha256Schema, z.null()]).optional(),
@@ -19270,20 +19581,20 @@ export const StudioProjectPatchBatchSchema: z.ZodType<StudioProjectPatchBatch> =
   }).strict()
 );
 
-export const StudioProjectReadAgainSchema: z.ZodType<StudioProjectReadAgain> = z.lazy(() =>
+export const StudioProjectReadAgainSchema: z.ZodType<StudioProjectReadAgain, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioProjectRenameSchema: z.ZodType<StudioProjectRename> = z.lazy(() =>
+export const StudioProjectRenameSchema: z.ZodType<StudioProjectRename, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "name": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioProjectReplaySchema: z.ZodType<StudioProjectReplay> = z.lazy(() =>
+export const StudioProjectReplaySchema: z.ZodType<StudioProjectReplay, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(StudioReplayFileSchema).min(1),
@@ -19291,7 +19602,7 @@ export const StudioProjectReplaySchema: z.ZodType<StudioProjectReplay> = z.lazy(
   }).strict()
 );
 
-export const StudioProjectRevisionSchema: z.ZodType<StudioProjectRevision> = z.lazy(() =>
+export const StudioProjectRevisionSchema: z.ZodType<StudioProjectRevision, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
@@ -19299,7 +19610,7 @@ export const StudioProjectRevisionSchema: z.ZodType<StudioProjectRevision> = z.l
   }).strict()
 );
 
-export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.lazy(() =>
+export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
@@ -19319,7 +19630,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
   }).strict()
 );
 
-export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z.lazy(() =>
+export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variants": z.array(StudioProjectWindowMapVariantSchema),
     "steps": z.array(StudioProjectWindowMapStepSchema),
@@ -19334,7 +19645,7 @@ export const StudioProjectWindowMapSchema: z.ZodType<StudioProjectWindowMap> = z
   }).strict()
 );
 
-export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapAxis> = z.lazy(() =>
+export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -19344,7 +19655,7 @@ export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapA
   }).strict()
 );
 
-export const StudioProjectWindowMapAxisValueSchema: z.ZodType<StudioProjectWindowMapAxisValue> = z.lazy(() =>
+export const StudioProjectWindowMapAxisValueSchema: z.ZodType<StudioProjectWindowMapAxisValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -19353,7 +19664,7 @@ export const StudioProjectWindowMapAxisValueSchema: z.ZodType<StudioProjectWindo
   }).strict()
 );
 
-export const StudioProjectWindowMapCoordinateSchema: z.ZodType<StudioProjectWindowMapCoordinate> = z.lazy(() =>
+export const StudioProjectWindowMapCoordinateSchema: z.ZodType<StudioProjectWindowMapCoordinate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value_id": z.string(),
     "label": z.union([z.string(), z.null()]),
@@ -19362,7 +19673,7 @@ export const StudioProjectWindowMapCoordinateSchema: z.ZodType<StudioProjectWind
   }).strict()
 );
 
-export const StudioProjectWindowMapEdgeSchema: z.ZodType<StudioProjectWindowMapEdge> = z.lazy(() =>
+export const StudioProjectWindowMapEdgeSchema: z.ZodType<StudioProjectWindowMapEdge, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "from_key": StudioSavedTrainKeySchema,
     "to_key": StudioSavedTrainKeySchema,
@@ -19371,7 +19682,7 @@ export const StudioProjectWindowMapEdgeSchema: z.ZodType<StudioProjectWindowMapE
   }).strict()
 );
 
-export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowMapElement> = z.lazy(() =>
+export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowMapElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -19385,7 +19696,7 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
   }).strict()
 );
 
-export const StudioProjectWindowMapExceptionSchema: z.ZodType<StudioProjectWindowMapException> = z.lazy(() =>
+export const StudioProjectWindowMapExceptionSchema: z.ZodType<StudioProjectWindowMapException, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "count": z.number().int().safe(),
@@ -19394,7 +19705,7 @@ export const StudioProjectWindowMapExceptionSchema: z.ZodType<StudioProjectWindo
   }).strict()
 );
 
-export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMapFigure> = z.lazy(() =>
+export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMapFigure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -19403,7 +19714,7 @@ export const StudioProjectWindowMapFigureSchema: z.ZodType<StudioProjectWindowMa
   }).strict()
 );
 
-export const StudioProjectWindowMapInputSchema: z.ZodType<StudioProjectWindowMapInput> = z.lazy(() =>
+export const StudioProjectWindowMapInputSchema: z.ZodType<StudioProjectWindowMapInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "source_step_id": z.string(),
@@ -19417,7 +19728,7 @@ export const StudioProjectWindowMapInputSchema: z.ZodType<StudioProjectWindowMap
   }).strict()
 );
 
-export const StudioProjectWindowMapInputAxisSchema: z.ZodType<StudioProjectWindowMapInputAxis> = z.lazy(() =>
+export const StudioProjectWindowMapInputAxisSchema: z.ZodType<StudioProjectWindowMapInputAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value_id": z.string(),
     "label": z.union([z.string(), z.null()]),
@@ -19426,7 +19737,7 @@ export const StudioProjectWindowMapInputAxisSchema: z.ZodType<StudioProjectWindo
   }).strict()
 );
 
-export const StudioProjectWindowMapRequestSchema: z.ZodType<StudioProjectWindowMapRequest> = z.lazy(() =>
+export const StudioProjectWindowMapRequestSchema: z.ZodType<StudioProjectWindowMapRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "result": z.union([StudioSavedLightResultSchema, z.null()]).optional(),
     "previous": z.union([StudioSavedLightResultSchema, z.null()]).optional(),
@@ -19438,7 +19749,7 @@ export const StudioProjectWindowMapRequestSchema: z.ZodType<StudioProjectWindowM
   }).strict()
 );
 
-export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRow> = z.lazy(() =>
+export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -19463,7 +19774,7 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
   }).strict()
 );
 
-export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapStep> = z.lazy(() =>
+export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step_id": z.string(),
@@ -19484,7 +19795,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
   }).strict()
 );
 
-export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMapSubset> = z.lazy(() =>
+export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMapSubset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "terms": SubsetTermsSchema,
     "count": z.number().int().safe(),
@@ -19496,28 +19807,28 @@ export const StudioProjectWindowMapSubsetSchema: z.ZodType<StudioProjectWindowMa
   }).strict()
 );
 
-export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant> = z.lazy(() =>
+export const StudioProjectWindowMapVariantSchema: z.ZodType<StudioProjectWindowMapVariant, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "label": z.string().min(1),
   }).strict()
 );
 
-export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint> = z.lazy(() =>
+export const StudioRelatePointSchema: z.ZodType<StudioRelatePoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("point"),
     "position": ScenePointSchema,
   }).strict()
 );
 
-export const StudioRelatePortSchema: z.ZodType<StudioRelatePort> = z.lazy(() =>
+export const StudioRelatePortSchema: z.ZodType<StudioRelatePort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("port"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const StudioRemoteSessionSchema: z.ZodType<StudioRemoteSession> = z.lazy(() =>
+export const StudioRemoteSessionSchema: z.ZodType<StudioRemoteSession, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().uuid(),
     "name": z.string(),
@@ -19539,20 +19850,20 @@ export const StudioRemoteSessionSchema: z.ZodType<StudioRemoteSession> = z.lazy(
   }).strict()
 );
 
-export const StudioRemovalRestoredSchema: z.ZodType<StudioRemovalRestored> = z.lazy(() =>
+export const StudioRemovalRestoredSchema: z.ZodType<StudioRemovalRestored, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "record": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
   }).strict()
 );
 
-export const StudioRemoveClassMemberSchema: z.ZodType<StudioRemoveClassMember> = z.lazy(() =>
+export const StudioRemoveClassMemberSchema: z.ZodType<StudioRemoveClassMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove_member"),
     "value_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> = z.lazy(() =>
+export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "command": z.union([z.literal("stopKeepingResult"), z.literal("removeKeptResult")]),
     "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
@@ -19561,28 +19872,28 @@ export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> =
   }).strict()
 );
 
-export const StudioRemovedNameSchema: z.ZodType<StudioRemovedName> = z.lazy(() =>
+export const StudioRemovedNameSchema: z.ZodType<StudioRemovedName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "removed": z.union([z.literal("step"), z.literal("operation")]),
     "number": z.number().int().safe().min(1),
   }).strict()
 );
 
-export const StudioRemovedRunsSchema: z.ZodType<StudioRemovedRuns> = z.lazy(() =>
+export const StudioRemovedRunsSchema: z.ZodType<StudioRemovedRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "runs": z.array(StudioSavedTrainKeySchema),
   }).strict()
 );
 
-export const StudioRemovedRunsRequestSchema: z.ZodType<StudioRemovedRunsRequest> = z.lazy(() =>
+export const StudioRemovedRunsRequestSchema: z.ZodType<StudioRemovedRunsRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
   }).strict()
 );
 
-export const StudioReplayFileSchema: z.ZodType<StudioReplayFile> = z.lazy(() =>
+export const StudioReplayFileSchema: z.ZodType<StudioReplayFile, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": z.union([ReplayFileAddressSchema, ReplayDeclarationAddressSchema]),
     "before": z.union([Sha256Schema, z.null()]),
@@ -19590,14 +19901,14 @@ export const StudioReplayFileSchema: z.ZodType<StudioReplayFile> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioReplayPresentationSchema: z.ZodType<StudioReplayPresentation> = z.lazy(() =>
+export const StudioReplayPresentationSchema: z.ZodType<StudioReplayPresentation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "before": Sha256Schema,
     "after": PresentationDocumentSchema,
   }).strict()
 );
 
-export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
+export const StudioReportStepSchema: z.ZodType<StudioReportStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("report"),
     "label": z.string().min(1),
@@ -19615,19 +19926,19 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioReportValuesSchema: z.ZodType<StudioReportValues> = z.lazy(() =>
+export const StudioReportValuesSchema: z.ZodType<StudioReportValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "completeness": z.union([z.literal("complete"), z.literal("allow_omissions")]),
   }).strict()
 );
 
-export const StudioResultHoldRequestSchema: z.ZodType<StudioResultHoldRequest> = z.lazy(() =>
+export const StudioResultHoldRequestSchema: z.ZodType<StudioResultHoldRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "request_ids": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))).min(1),
   }).strict()
 );
 
-export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.lazy(() =>
+export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "files": z.array(StudioProjectFilePatchSchema).optional(),
     "created": z.array(CreateNamedDocumentSchema).optional(),
@@ -19636,14 +19947,14 @@ export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.laz
   }).strict()
 );
 
-export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
+export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
     "element": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> = z.lazy(() =>
+export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -19653,14 +19964,14 @@ export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> =
   }).strict()
 );
 
-export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice> = z.lazy(() =>
+export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "notice": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StudioResultOutputSchema: z.ZodType<StudioResultOutput> = z.lazy(() =>
+export const StudioResultOutputSchema: z.ZodType<StudioResultOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "role": z.string().min(1),
     "name": z.string().min(1),
@@ -19670,7 +19981,7 @@ export const StudioResultOutputSchema: z.ZodType<StudioResultOutput> = z.lazy(()
   }).strict()
 );
 
-export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
+export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "token": z.string().min(1).max(128),
@@ -19679,19 +19990,19 @@ export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecompute
   }).strict()
 );
 
-export const StudioResultRecomputedSchema: z.ZodType<StudioResultRecomputed> = z.lazy(() =>
+export const StudioResultRecomputedSchema: z.ZodType<StudioResultRecomputed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "submissions": z.array(StudioJobSubmissionSchema).optional(),
   }).strict()
 );
 
-export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =>
+export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
   }).strict()
 );
 
-export const StudioRunAttemptSchema: z.ZodType<StudioRunAttempt> = z.lazy(() =>
+export const StudioRunAttemptSchema: z.ZodType<StudioRunAttempt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "status": JobStatusSchema,
@@ -19700,7 +20011,7 @@ export const StudioRunAttemptSchema: z.ZodType<StudioRunAttempt> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioRunDetailSchema: z.ZodType<StudioRunDetail> = z.lazy(() =>
+export const StudioRunDetailSchema: z.ZodType<StudioRunDetail, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "notices": z.array(StudioResultNoticeSchema).optional(),
@@ -19710,28 +20021,28 @@ export const StudioRunDetailSchema: z.ZodType<StudioRunDetail> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioRunDetailsSchema: z.ZodType<StudioRunDetails> = z.lazy(() =>
+export const StudioRunDetailsSchema: z.ZodType<StudioRunDetails, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "runs": z.array(StudioRunDetailSchema),
     "notices": z.array(VersionNoticeSchema).optional(),
   }).strict()
 );
 
-export const StudioRunDetailsReadSchema: z.ZodType<StudioRunDetailsRead> = z.lazy(() =>
+export const StudioRunDetailsReadSchema: z.ZodType<StudioRunDetailsRead, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "keys": z.array(StudioSavedTrainKeySchema),
   }).strict()
 );
 
-export const StudioRunEventsSchema: z.ZodType<StudioRunEvents> = z.lazy(() =>
+export const StudioRunEventsSchema: z.ZodType<StudioRunEvents, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "cursor": StudioCursorSchema,
     "events": z.array(StudioJobEventSchema),
   }).strict()
 );
 
-export const StudioRunFollowedSchema: z.ZodType<StudioRunFollowed> = z.lazy(() =>
+export const StudioRunFollowedSchema: z.ZodType<StudioRunFollowed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
@@ -19741,33 +20052,33 @@ export const StudioRunFollowedSchema: z.ZodType<StudioRunFollowed> = z.lazy(() =
   }).strict()
 );
 
-export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember> = z.lazy(() =>
+export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": StudioSavedTrainKeySchema,
     "element": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioRunFrameSchema: z.ZodType<StudioRunFrame> = z.lazy(() =>
+export const StudioRunFrameSchema: z.ZodType<StudioRunFrame, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "frame": z.union([StudioJobFrameSchema, z.null()]),
   }).strict()
 );
 
-export const StudioRunOutputsSchema: z.ZodType<StudioRunOutputs> = z.lazy(() =>
+export const StudioRunOutputsSchema: z.ZodType<StudioRunOutputs, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
     "outputs": z.array(StudioResultOutputSchema),
   }).strict()
 );
 
-export const StudioRunOutputsRequestSchema: z.ZodType<StudioRunOutputsRequest> = z.lazy(() =>
+export const StudioRunOutputsRequestSchema: z.ZodType<StudioRunOutputsRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
   }).strict()
 );
 
-export const StudioRunRuleCheckSchema: z.ZodType<StudioRunRuleCheck> = z.lazy(() =>
+export const StudioRunRuleCheckSchema: z.ZodType<StudioRunRuleCheck, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "total": z.number().int().safe(),
     "metric_names": z.array(z.string()).optional(),
@@ -19775,24 +20086,24 @@ export const StudioRunRuleCheckSchema: z.ZodType<StudioRunRuleCheck> = z.lazy(()
   }).strict()
 );
 
-export const StudioRunRuleChosenSchema: z.ZodType<StudioRunRuleChosen> = z.lazy(() =>
+export const StudioRunRuleChosenSchema: z.ZodType<StudioRunRuleChosen, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("chosen").optional(),
+    "kind": z.literal("chosen"),
     "runs": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))),
     "count": z.number().int().safe(),
     "conditional": z.boolean().optional(),
   }).strict()
 );
 
-export const StudioRunRuleRefusedSchema: z.ZodType<StudioRunRuleRefused> = z.lazy(() =>
+export const StudioRunRuleRefusedSchema: z.ZodType<StudioRunRuleRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("refused").optional(),
+    "kind": z.literal("refused"),
     "reason": z.string(),
     "span": z.union([TextSpanSchema, z.null()]).optional(),
   }).strict()
 );
 
-export const StudioRunRuleRequestSchema: z.ZodType<StudioRunRuleRequest> = z.lazy(() =>
+export const StudioRunRuleRequestSchema: z.ZodType<StudioRunRuleRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$")),
@@ -19803,7 +20114,7 @@ export const StudioRunRuleRequestSchema: z.ZodType<StudioRunRuleRequest> = z.laz
   }).strict()
 );
 
-export const StudioRunSelectionSchema: z.ZodType<StudioRunSelection> = z.lazy(() =>
+export const StudioRunSelectionSchema: z.ZodType<StudioRunSelection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
@@ -19812,7 +20123,7 @@ export const StudioRunSelectionSchema: z.ZodType<StudioRunSelection> = z.lazy(()
   }).strict()
 );
 
-export const StudioRunTaskTrialSampleRequestSchema: z.ZodType<StudioRunTaskTrialSampleRequest> = z.lazy(() =>
+export const StudioRunTaskTrialSampleRequestSchema: z.ZodType<StudioRunTaskTrialSampleRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "evaluation_trials": z.union([z.array(z.string()).min(1), z.null()]).optional(),
     "nominal": z.boolean().optional(),
@@ -19825,7 +20136,7 @@ export const StudioRunTaskTrialSampleRequestSchema: z.ZodType<StudioRunTaskTrial
   }).strict()
 );
 
-export const StudioRunValuesSchema: z.ZodType<StudioRunValues> = z.lazy(() =>
+export const StudioRunValuesSchema: z.ZodType<StudioRunValues, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("at_run"),
     "dtype": z.union([z.literal("integer"), z.literal("real"), z.literal("boolean"), z.literal("id")]),
@@ -19833,13 +20144,13 @@ export const StudioRunValuesSchema: z.ZodType<StudioRunValues> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioRunsDismissedSchema: z.ZodType<StudioRunsDismissed> = z.lazy(() =>
+export const StudioRunsDismissedSchema: z.ZodType<StudioRunsDismissed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_ids": z.array(z.string()),
   }).strict()
 );
 
-export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRead> = z.lazy(() =>
+export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRead, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "key": StudioSavedTrainKeySchema,
@@ -19847,7 +20158,7 @@ export const StudioSavedEvaluationReadSchema: z.ZodType<StudioSavedEvaluationRea
   }).strict()
 );
 
-export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEvaluationReplayRequest> = z.lazy(() =>
+export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEvaluationReplayRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "key": StudioSavedTrainKeySchema,
@@ -19858,7 +20169,7 @@ export const StudioSavedEvaluationReplayRequestSchema: z.ZodType<StudioSavedEval
   }).strict()
 );
 
-export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationResult> = z.lazy(() =>
+export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.union([z.string(), z.null()]).optional(),
@@ -19870,7 +20181,7 @@ export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationR
   }).strict()
 );
 
-export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow> = z.lazy(() =>
+export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "request_id": z.string(),
@@ -19889,7 +20200,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
   }).strict()
 );
 
-export const StudioSavedFigureMeanRequestSchema: z.ZodType<StudioSavedFigureMeanRequest> = z.lazy(() =>
+export const StudioSavedFigureMeanRequestSchema: z.ZodType<StudioSavedFigureMeanRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "job_id": z.string(),
@@ -19897,7 +20208,7 @@ export const StudioSavedFigureMeanRequestSchema: z.ZodType<StudioSavedFigureMean
   }).strict()
 );
 
-export const StudioSavedLightHistorySchema: z.ZodType<StudioSavedLightHistory> = z.lazy(() =>
+export const StudioSavedLightHistorySchema: z.ZodType<StudioSavedLightHistory, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "result": z.union([StudioSavedLightResultSchema, z.null()]).optional(),
     "previous": z.union([StudioSavedLightResultSchema, z.null()]).optional(),
@@ -19905,7 +20216,7 @@ export const StudioSavedLightHistorySchema: z.ZodType<StudioSavedLightHistory> =
   }).strict()
 );
 
-export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z.lazy(() =>
+export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.string(),
@@ -19921,7 +20232,7 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
   }).strict()
 );
 
-export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQuoteRequest> = z.lazy(() =>
+export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQuoteRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
@@ -19931,7 +20242,7 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
   }).strict()
 );
 
-export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> = z.lazy(() =>
+export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "status": JobStatusSchema,
@@ -19946,7 +20257,7 @@ export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> =
   }).strict()
 );
 
-export const StudioSavedTrainChangeSchema: z.ZodType<StudioSavedTrainChange> = z.lazy(() =>
+export const StudioSavedTrainChangeSchema: z.ZodType<StudioSavedTrainChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.string(),
     "place": z.union([StudioModelPlaceSchema, StudioTaskPlaceSchema, StudioObjectivePlaceSchema, StudioTrainingPlaceSchema, StudioMethodPlaceSchema, StudioAnalysisPlaceSchema, StudioInputPlaceSchema, StudioSetPlaceSchema, StudioStepPlaceSchema]),
@@ -19955,7 +20266,7 @@ export const StudioSavedTrainChangeSchema: z.ZodType<StudioSavedTrainChange> = z
   }).strict()
 );
 
-export const StudioSavedTrainKeySchema: z.ZodType<StudioSavedTrainKey> = z.lazy(() =>
+export const StudioSavedTrainKeySchema: z.ZodType<StudioSavedTrainKey, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variant": z.string(),
     "step": z.string(),
@@ -19963,7 +20274,7 @@ export const StudioSavedTrainKeySchema: z.ZodType<StudioSavedTrainKey> = z.lazy(
   }).strict()
 );
 
-export const StudioSavedTrainResultSchema: z.ZodType<StudioSavedTrainResult> = z.lazy(() =>
+export const StudioSavedTrainResultSchema: z.ZodType<StudioSavedTrainResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "request_id": z.string(),
     "job_id": z.string(),
@@ -19975,7 +20286,7 @@ export const StudioSavedTrainResultSchema: z.ZodType<StudioSavedTrainResult> = z
   }).strict()
 );
 
-export const StudioSavedTrainRowSchema: z.ZodType<StudioSavedTrainRow> = z.lazy(() =>
+export const StudioSavedTrainRowSchema: z.ZodType<StudioSavedTrainRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
@@ -19991,7 +20302,7 @@ export const StudioSavedTrainRowSchema: z.ZodType<StudioSavedTrainRow> = z.lazy(
   }).strict()
 );
 
-export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequest> = z.lazy(() =>
+export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
     "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
@@ -20004,7 +20315,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
   }).strict()
 );
 
-export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.lazy(() =>
+export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string(),
     "host_answered": z.boolean(),
@@ -20020,18 +20331,18 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
   }).strict()
 );
 
-export const StudioSceneDrawnSchema: z.ZodType<StudioSceneDrawn> = z.lazy(() =>
+export const StudioSceneDrawnSchema: z.ZodType<StudioSceneDrawn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SceneRestSchema, ScenePlannedSchema, SceneUnposedSchema, SceneRecordedSchema])
 );
 
-export const StudioSceneGeometryFrameSchema: z.ZodType<StudioSceneGeometryFrame> = z.lazy(() =>
+export const StudioSceneGeometryFrameSchema: z.ZodType<StudioSceneGeometryFrame, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "geometry": z.record(z.string(), SceneMechanismGeometrySchema),
     "anchors": z.array(SceneAnchorGeometrySchema).optional(),
   }).strict()
 );
 
-export const StudioSceneGeometryRequestSchema: z.ZodType<StudioSceneGeometryRequest> = z.lazy(() =>
+export const StudioSceneGeometryRequestSchema: z.ZodType<StudioSceneGeometryRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "document_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20039,7 +20350,7 @@ export const StudioSceneGeometryRequestSchema: z.ZodType<StudioSceneGeometryRequ
   }).strict()
 );
 
-export const StudioSceneGeometryResponseSchema: z.ZodType<StudioSceneGeometryResponse> = z.lazy(() =>
+export const StudioSceneGeometryResponseSchema: z.ZodType<StudioSceneGeometryResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "document_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20048,14 +20359,14 @@ export const StudioSceneGeometryResponseSchema: z.ZodType<StudioSceneGeometryRes
   }).strict()
 );
 
-export const StudioSeenRunSchema: z.ZodType<StudioSeenRun> = z.lazy(() =>
+export const StudioSeenRunSchema: z.ZodType<StudioSeenRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": StudioSavedTrainKeySchema,
     "status": SeenStatusSchema,
   }).strict()
 );
 
-export const StudioSelectorRefSchema: z.ZodType<StudioSelectorRef> = z.lazy(() =>
+export const StudioSelectorRefSchema: z.ZodType<StudioSelectorRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "namespace": z.union([z.literal("graph_port"), z.literal("graph_edge"), z.literal("graph_output"), z.literal("recurrent_carry"), z.literal("retained_observable"), z.literal("probe"), z.literal("state_path"), z.literal("task_object"), z.literal("task_data"), z.literal("task_binding"), z.literal("mechanics_object"), z.literal("biomechanics_object"), z.literal("artifact_field"), z.literal("analysis_output"), z.literal("custom")]),
     "compact": z.string(),
@@ -20070,7 +20381,7 @@ export const StudioSelectorRefSchema: z.ZodType<StudioSelectorRef> = z.lazy(() =
   }).strict()
 );
 
-export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
+export const StudioSetChangeSchema: z.ZodType<StudioSetChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": z.union([ModelAddressSchema, z.null()]).optional(),
     "mark": SetChangeMarkSchema,
@@ -20083,7 +20394,7 @@ export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
+export const StudioSetEditSchema: z.ZodType<StudioSetEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
@@ -20095,7 +20406,7 @@ export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetEditRequestSchema: z.ZodType<StudioSetEditRequest> = z.lazy(() =>
+export const StudioSetEditRequestSchema: z.ZodType<StudioSetEditRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "selection": z.union([StudioRunSelectionSchema, z.null()]).optional(),
@@ -20104,21 +20415,21 @@ export const StudioSetEditRequestSchema: z.ZodType<StudioSetEditRequest> = z.laz
   }).strict()
 );
 
-export const StudioSetEntryPartsSchema: z.ZodType<StudioSetEntryParts> = z.lazy(() =>
+export const StudioSetEntryPartsSchema: z.ZodType<StudioSetEntryParts, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "on": WeightPartSchema,
     "off": WeightPartSchema,
   }).strict()
 );
 
-export const StudioSetEntryRefSchema: z.ZodType<StudioSetEntryRef> = z.lazy(() =>
+export const StudioSetEntryRefSchema: z.ZodType<StudioSetEntryRef, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioSetFieldSchema: z.ZodType<StudioSetField> = z.lazy(() =>
+export const StudioSetFieldSchema: z.ZodType<StudioSetField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20128,7 +20439,7 @@ export const StudioSetFieldSchema: z.ZodType<StudioSetField> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetFieldEntrySchema: z.ZodType<StudioSetFieldEntry> = z.lazy(() =>
+export const StudioSetFieldEntrySchema: z.ZodType<StudioSetFieldEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "over": z.union([z.record(IndexNameSchema, IndexRuleSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' }), z.null()]).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
@@ -20140,7 +20451,7 @@ export const StudioSetFieldEntrySchema: z.ZodType<StudioSetFieldEntry> = z.lazy(
   }).strict().superRefine((input, ctx) => { const value = { ...{"combination": "cross"}, ...input }; if ((value.entry == null) !== (value.label == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A Set entry row must have its label and the none row has no label." }); })
 );
 
-export const StudioSetIndexSchema: z.ZodType<StudioSetIndex> = z.lazy(() =>
+export const StudioSetIndexSchema: z.ZodType<StudioSetIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "name": IndexNameSchema,
     "rule": z.union([AuthoredExpressionTextSchema, z.null()]).optional(),
@@ -20149,7 +20460,7 @@ export const StudioSetIndexSchema: z.ZodType<StudioSetIndex> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetIndexValueSchema: z.ZodType<StudioSetIndexValue> = z.lazy(() =>
+export const StudioSetIndexValueSchema: z.ZodType<StudioSetIndexValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": IndexNameSchema,
     "label": z.string(),
@@ -20157,30 +20468,21 @@ export const StudioSetIndexValueSchema: z.ZodType<StudioSetIndexValue> = z.lazy(
   }).strict()
 );
 
-export const StudioSetMemberSchema: z.ZodType<StudioSetMember> = z.lazy(() =>
-  z.object({
-    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "label": z.string(),
-    "indices": z.record(IndexNameSchema, z.string()),
-    "variables": z.array(StudioSetMemberValueSchema),
-  }).strict()
-);
-
-export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue> = z.lazy(() =>
+export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
     "value": AuthoredExpressionValueSchema,
   }).strict()
 );
 
-export const StudioSetMembersSchema: z.ZodType<StudioSetMembers> = z.lazy(() =>
+export const StudioSetMembersSchema: z.ZodType<StudioSetMembers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count": z.number().int().safe(),
     "members": z.array(StudioSetPlacedMemberSchema),
   }).strict()
 );
 
-export const StudioSetMembersRequestSchema: z.ZodType<StudioSetMembersRequest> = z.lazy(() =>
+export const StudioSetMembersRequestSchema: z.ZodType<StudioSetMembersRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20189,7 +20491,7 @@ export const StudioSetMembersRequestSchema: z.ZodType<StudioSetMembersRequest> =
   }).strict()
 );
 
-export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
+export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("set"),
     "set": z.string(),
@@ -20197,7 +20499,7 @@ export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember> = z.lazy(() =>
+export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
@@ -20207,7 +20509,22 @@ export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember> = z.l
   }).strict()
 );
 
-export const StudioSetUseSchema: z.ZodType<StudioSetUse> = z.lazy(() =>
+export const StudioSetTrialFitSchema: z.ZodType<StudioSetTrialFit, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "entries": z.number().int().safe(),
+    "fitting": z.number().int().safe(),
+  }).strict()
+);
+
+export const StudioSetTrialFitRequestSchema: z.ZodType<StudioSetTrialFitRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+);
+
+export const StudioSetUseSchema: z.ZodType<StudioSetUse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20217,7 +20534,7 @@ export const StudioSetUseSchema: z.ZodType<StudioSetUse> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =>
+export const StudioSetVariableSchema: z.ZodType<StudioSetVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "variable": StoredVariableSchema,
@@ -20226,7 +20543,7 @@ export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =
   }).strict()
 );
 
-export const StudioSetVariableOriginSchema: z.ZodType<StudioSetVariableOrigin> = z.lazy(() =>
+export const StudioSetVariableOriginSchema: z.ZodType<StudioSetVariableOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "step": z.string(),
     "axis": z.string(),
@@ -20238,32 +20555,32 @@ export const StudioSetVariableOriginSchema: z.ZodType<StudioSetVariableOrigin> =
   }).strict()
 );
 
-export const StudioSetViewSchema: z.ZodType<StudioSetView> = z.lazy(() =>
+export const StudioSetViewSchema: z.ZodType<StudioSetView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
+    "count": z.number().int().safe(),
     "variable_labels": z.array(z.string()),
     "models": z.array(StudioSetViewModelSchema),
-    "placements": z.array(StudioSetFieldSchema).optional(),
   }).strict()
 );
 
-export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry> = z.lazy(() =>
+export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
+    "ordinal": z.number().int().safe(),
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
     "over": z.array(StudioSetIndexSchema).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
     "member_names": z.union([z.string(), z.null()]).optional(),
     "member_count": z.union([z.number().int().safe(), z.null()]).optional(),
-    "members": z.array(StudioSetMemberSchema).optional(),
     "variables": z.array(StudioSetVariableSchema).optional(),
     "changes": z.array(StudioSetChangeSchema).optional(),
     "problems": z.array(z.string()).optional(),
   }).strict()
 );
 
-export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel> = z.lazy(() =>
+export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "document": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
@@ -20271,33 +20588,34 @@ export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel> = z.lazy(()
   }).strict()
 );
 
-export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest> = z.lazy(() =>
+export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
+    "entries": z.union([StudioEntryRangeSchema, StudioEntryKeysSchema]).optional(),
   }).strict()
 );
 
-export const StudioSetsOfferedSchema: z.ZodType<StudioSetsOffered> = z.lazy(() =>
+export const StudioSetsOfferedSchema: z.ZodType<StudioSetsOffered, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sets": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
   }).strict()
 );
 
-export const StudioSetsOfferedRequestSchema: z.ZodType<StudioSetsOfferedRequest> = z.lazy(() =>
+export const StudioSetsOfferedRequestSchema: z.ZodType<StudioSetsOfferedRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioSettingChoicesSchema: z.ZodType<StudioSettingChoices> = z.lazy(() =>
+export const StudioSettingChoicesSchema: z.ZodType<StudioSettingChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioNameChoicesSchema, StudioValueChoicesSchema, StudioMemberChoicesSchema, StudioDependentChoicesSchema])
 );
 
-export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
+export const StudioSideRunSchema: z.ZodType<StudioSideRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": Sha256Schema,
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20315,7 +20633,7 @@ export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch> = z.lazy(() =>
+export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
@@ -20327,7 +20645,7 @@ export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch> = z.lazy(
   }).strict()
 );
 
-export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched> = z.lazy(() =>
+export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": Sha256Schema,
     "record": SideRunRecordSchema,
@@ -20335,7 +20653,7 @@ export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched> = z.l
   }).strict()
 );
 
-export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.lazy(() =>
+export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "members": StudioProjectMembersSchema,
     "run": StudioSavedTrainKeySchema,
@@ -20343,7 +20661,7 @@ export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.l
   }).strict()
 );
 
-export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun> = z.lazy(() =>
+export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "token": z.string().min(1).max(128),
     "until": z.union([z.number().int().safe().min(1), z.null()]).optional(),
@@ -20351,13 +20669,13 @@ export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun> = z.lazy(()
   }).strict()
 );
 
-export const StudioSideRunsSchema: z.ZodType<StudioSideRuns> = z.lazy(() =>
+export const StudioSideRunsSchema: z.ZodType<StudioSideRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "side_runs": z.array(StudioSideRunSchema),
   }).strict()
 );
 
-export const StudioSpendingBudgetSchema: z.ZodType<StudioSpendingBudget> = z.lazy(() =>
+export const StudioSpendingBudgetSchema: z.ZodType<StudioSpendingBudget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mode": z.literal("budget"),
     "budget_microusd": z.number().int().safe().gt(0),
@@ -20365,13 +20683,13 @@ export const StudioSpendingBudgetSchema: z.ZodType<StudioSpendingBudget> = z.laz
   }).strict()
 );
 
-export const StudioSpendingEveryRunSchema: z.ZodType<StudioSpendingEveryRun> = z.lazy(() =>
+export const StudioSpendingEveryRunSchema: z.ZodType<StudioSpendingEveryRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mode": z.literal("every_run"),
   }).strict()
 );
 
-export const StudioSpendingGrantSchema: z.ZodType<StudioSpendingGrant> = z.lazy(() =>
+export const StudioSpendingGrantSchema: z.ZodType<StudioSpendingGrant, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mode": z.literal("budget"),
     "budget_microusd": z.number().int().safe().gt(0),
@@ -20381,21 +20699,21 @@ export const StudioSpendingGrantSchema: z.ZodType<StudioSpendingGrant> = z.lazy(
   }).strict()
 );
 
-export const StudioStepNameReferenceSchema: z.ZodType<StudioStepNameReference> = z.lazy(() =>
+export const StudioStepNameReferenceSchema: z.ZodType<StudioStepNameReference, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioStepPlaceSchema: z.ZodType<StudioStepPlace> = z.lazy(() =>
+export const StudioStepPlaceSchema: z.ZodType<StudioStepPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("step"),
     "field": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioStepTrialsSchema: z.ZodType<StudioStepTrials> = z.lazy(() =>
+export const StudioStepTrialsSchema: z.ZodType<StudioStepTrials, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "conditions": z.array(StudioTrialNameSchema),
     "recorded": z.array(z.array(StudioTrialNameSchema)),
@@ -20403,13 +20721,13 @@ export const StudioStepTrialsSchema: z.ZodType<StudioStepTrials> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioStoppedCheckpointSchema: z.ZodType<StudioStoppedCheckpoint> = z.lazy(() =>
+export const StudioStoppedCheckpointSchema: z.ZodType<StudioStoppedCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "at": z.union([z.number().int().safe().gt(0), z.null()]),
   }).strict()
 );
 
-export const StudioStoreChoiceSchema: z.ZodType<StudioStoreChoice> = z.lazy(() =>
+export const StudioStoreChoiceSchema: z.ZodType<StudioStoreChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": Sha256Schema,
     "kind": StoreKindSchema,
@@ -20419,25 +20737,25 @@ export const StudioStoreChoiceSchema: z.ZodType<StudioStoreChoice> = z.lazy(() =
   }).strict()
 );
 
-export const StudioStoreFilesSchema: z.ZodType<StudioStoreFiles> = z.lazy(() =>
+export const StudioStoreFilesSchema: z.ZodType<StudioStoreFiles, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count": z.number().int().safe().min(0),
     "size_bytes": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const StudioStructuredValueSchema: z.ZodType<StudioStructuredValue> = z.lazy(() =>
+export const StudioStructuredValueSchema: z.ZodType<StudioStructuredValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([LiteralValueSchema, NameValueSchema, CallValueSchema, StudioDrawValueSchema, SequenceValueSchema, UnresolvedValueSchema, SweepListSchema, SweepSampleSchema])
 );
 
-export const StudioSubmissionActorSchema: z.ZodType<StudioSubmissionActor> = z.lazy(() =>
+export const StudioSubmissionActorSchema: z.ZodType<StudioSubmissionActor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "client": z.union([z.literal("studio"), z.literal("cli")]),
     "label": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const StudioSubmissionItemSchema: z.ZodType<StudioSubmissionItem> = z.lazy(() =>
+export const StudioSubmissionItemSchema: z.ZodType<StudioSubmissionItem, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run_key": z.string(),
     "job_id": z.union([z.string(), z.null()]).optional(),
@@ -20446,14 +20764,14 @@ export const StudioSubmissionItemSchema: z.ZodType<StudioSubmissionItem> = z.laz
   }).strict()
 );
 
-export const StudioSubsetToRowsEditSchema: z.ZodType<StudioSubsetToRowsEdit> = z.lazy(() =>
+export const StudioSubsetToRowsEditSchema: z.ZodType<StudioSubsetToRowsEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "files": z.array(StudioProjectFilePatchSchema),
   }).strict()
 );
 
-export const StudioSubsetToRowsRequestSchema: z.ZodType<StudioSubsetToRowsRequest> = z.lazy(() =>
+export const StudioSubsetToRowsRequestSchema: z.ZodType<StudioSubsetToRowsRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$")),
@@ -20463,7 +20781,7 @@ export const StudioSubsetToRowsRequestSchema: z.ZodType<StudioSubsetToRowsReques
   }).strict()
 );
 
-export const StudioSweepListSchema: z.ZodType<StudioSweepList> = z.lazy(() =>
+export const StudioSweepListSchema: z.ZodType<StudioSweepList, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("list"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20472,7 +20790,7 @@ export const StudioSweepListSchema: z.ZodType<StudioSweepList> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSweepRangeSchema: z.ZodType<StudioSweepRange> = z.lazy(() =>
+export const StudioSweepRangeSchema: z.ZodType<StudioSweepRange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("range"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20481,7 +20799,7 @@ export const StudioSweepRangeSchema: z.ZodType<StudioSweepRange> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSweepRangeRuleSchema: z.ZodType<StudioSweepRangeRule> = z.lazy(() =>
+export const StudioSweepRangeRuleSchema: z.ZodType<StudioSweepRangeRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "start": z.union([z.number().int().safe(), z.number().finite()]),
     "stop": z.union([z.number().int().safe(), z.number().finite()]),
@@ -20490,7 +20808,7 @@ export const StudioSweepRangeRuleSchema: z.ZodType<StudioSweepRangeRule> = z.laz
   }).strict()
 );
 
-export const StudioSweepSamplerSchema: z.ZodType<StudioSweepSampler> = z.lazy(() =>
+export const StudioSweepSamplerSchema: z.ZodType<StudioSweepSampler, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("sampler"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20499,7 +20817,7 @@ export const StudioSweepSamplerSchema: z.ZodType<StudioSweepSampler> = z.lazy(()
   }).strict()
 );
 
-export const StudioSweepValueSchema: z.ZodType<StudioSweepValue> = z.lazy(() =>
+export const StudioSweepValueSchema: z.ZodType<StudioSweepValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.union([z.string(), z.null()]),
@@ -20507,7 +20825,7 @@ export const StudioSweepValueSchema: z.ZodType<StudioSweepValue> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.lazy(() =>
+export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("synthesize"),
     "label": z.string().min(1),
@@ -20525,7 +20843,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
   }).strict()
 );
 
-export const StudioTaskCatalogSchema: z.ZodType<StudioTaskCatalog> = z.lazy(() =>
+export const StudioTaskCatalogSchema: z.ZodType<StudioTaskCatalog, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "blank": StoredTaskDocumentSchema,
     "documents": z.array(StudioLibraryDocumentSchema),
@@ -20533,14 +20851,14 @@ export const StudioTaskCatalogSchema: z.ZodType<StudioTaskCatalog> = z.lazy(() =
   }).strict()
 );
 
-export const StudioTaskChoiceSchema: z.ZodType<StudioTaskChoice> = z.lazy(() =>
+export const StudioTaskChoiceSchema: z.ZodType<StudioTaskChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "problem_indices": z.array(z.number().int().safe().min(0)),
   }).strict()
 );
 
-export const StudioTaskPlaceSchema: z.ZodType<StudioTaskPlace> = z.lazy(() =>
+export const StudioTaskPlaceSchema: z.ZodType<StudioTaskPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("task"),
     "document": z.union([z.string(), z.null()]),
@@ -20550,14 +20868,14 @@ export const StudioTaskPlaceSchema: z.ZodType<StudioTaskPlace> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTaskStartSchema: z.ZodType<StudioTaskStart> = z.lazy(() =>
+export const StudioTaskStartSchema: z.ZodType<StudioTaskStart, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "name": z.string(),
   }).strict()
 );
 
-export const StudioTaskTypeSchema: z.ZodType<StudioTaskType> = z.lazy(() =>
+export const StudioTaskTypeSchema: z.ZodType<StudioTaskType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "type": z.string(),
     "label": z.string(),
@@ -20565,7 +20883,7 @@ export const StudioTaskTypeSchema: z.ZodType<StudioTaskType> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrainAuthoringSchema: z.ZodType<StudioTrainAuthoring> = z.lazy(() =>
+export const StudioTrainAuthoringSchema: z.ZodType<StudioTrainAuthoring, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "step_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -20584,12 +20902,13 @@ export const StudioTrainAuthoringSchema: z.ZodType<StudioTrainAuthoring> = z.laz
   }).strict()
 );
 
-export const StudioTrainAuthoringRequestSchema: z.ZodType<StudioTrainAuthoringRequest> = z.lazy(() =>
+export const StudioTrainAuthoringRequestSchema: z.ZodType<StudioTrainAuthoringRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "change": z.union([StudioAuthoringChangeSchema, z.null()]).optional(),
@@ -20598,7 +20917,7 @@ export const StudioTrainAuthoringRequestSchema: z.ZodType<StudioTrainAuthoringRe
   }).strict()
 );
 
-export const StudioTrainCheckpointSourceSchema: z.ZodType<StudioTrainCheckpointSource> = z.lazy(() =>
+export const StudioTrainCheckpointSourceSchema: z.ZodType<StudioTrainCheckpointSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "request_id": z.string(),
@@ -20606,7 +20925,7 @@ export const StudioTrainCheckpointSourceSchema: z.ZodType<StudioTrainCheckpointS
   }).strict()
 );
 
-export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory> = z.lazy(() =>
+export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
     "attempt_start": z.number().int().safe().min(0),
@@ -20616,7 +20935,7 @@ export const StudioTrainMetricHistorySchema: z.ZodType<StudioTrainMetricHistory>
   }).strict().superRefine((value, ctx) => { if (value.ends.some((end, i) => end <= (i === 0 ? value.start_exclusive : value.ends[i - 1]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Train metric intervals must strictly advance the update coordinate" }); if (value.metrics.some(({ mean, min, max }) => [mean, min, max].some((values) => values.length !== value.ends.length))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Train metrics must report every interval" }); })
 );
 
-export const StudioTrainMetricIntervalSchema: z.ZodType<StudioTrainMetricInterval> = z.lazy(() =>
+export const StudioTrainMetricIntervalSchema: z.ZodType<StudioTrainMetricInterval, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "start_exclusive": z.number().int().safe().min(0),
     "end_inclusive": z.number().int().safe().gt(0),
@@ -20624,7 +20943,7 @@ export const StudioTrainMetricIntervalSchema: z.ZodType<StudioTrainMetricInterva
   }).strict()
 );
 
-export const StudioTrainMetricReadingSchema: z.ZodType<StudioTrainMetricReading> = z.lazy(() =>
+export const StudioTrainMetricReadingSchema: z.ZodType<StudioTrainMetricReading, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.array(z.string()).min(1),
     "label": z.string(),
@@ -20632,7 +20951,7 @@ export const StudioTrainMetricReadingSchema: z.ZodType<StudioTrainMetricReading>
   }).strict()
 );
 
-export const StudioTrainMetricReductionSchema: z.ZodType<StudioTrainMetricReduction> = z.lazy(() =>
+export const StudioTrainMetricReductionSchema: z.ZodType<StudioTrainMetricReduction, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "count": z.number().int().safe().gt(0),
     "mean": z.number().finite(),
@@ -20642,7 +20961,7 @@ export const StudioTrainMetricReductionSchema: z.ZodType<StudioTrainMetricReduct
   }).strict()
 );
 
-export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> = z.lazy(() =>
+export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "path": z.array(z.string()).min(1),
     "label": z.string(),
@@ -20653,7 +20972,7 @@ export const StudioTrainMetricSeriesSchema: z.ZodType<StudioTrainMetricSeries> =
   }).strict()
 );
 
-export const StudioTrainStartEditSchema: z.ZodType<StudioTrainStartEdit> = z.lazy(() =>
+export const StudioTrainStartEditSchema: z.ZodType<StudioTrainStartEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "files": z.array(StudioProjectFilePatchSchema),
@@ -20661,14 +20980,15 @@ export const StudioTrainStartEditSchema: z.ZodType<StudioTrainStartEdit> = z.laz
   }).strict()
 );
 
-export const StudioTrainStartRequestSchema: z.ZodType<StudioTrainStartRequest> = z.lazy(() =>
+export const StudioTrainStartRequestSchema: z.ZodType<StudioTrainStartRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "source": z.union([StepReferenceSchema, LoadedModelReferenceSchema, z.null()]).optional(),
   }).strict()
 );
 
-export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
+export const StudioTrainStepSchema: z.ZodType<StudioTrainStep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("train"),
     "label": z.string().min(1),
@@ -20686,7 +21006,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrainingPlaceSchema: z.ZodType<StudioTrainingPlace> = z.lazy(() =>
+export const StudioTrainingPlaceSchema: z.ZodType<StudioTrainingPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "part": z.literal("training"),
     "document": z.union([z.string(), z.null()]),
@@ -20694,7 +21014,7 @@ export const StudioTrainingPlaceSchema: z.ZodType<StudioTrainingPlace> = z.lazy(
   }).strict()
 );
 
-export const StudioTrajectorySampleAxisSchema: z.ZodType<StudioTrajectorySampleAxis> = z.lazy(() =>
+export const StudioTrajectorySampleAxisSchema: z.ZodType<StudioTrajectorySampleAxis, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "length": z.number().int().safe().min(0),
     "units": z.union([z.string(), z.null()]).optional(),
@@ -20704,7 +21024,7 @@ export const StudioTrajectorySampleAxisSchema: z.ZodType<StudioTrajectorySampleA
   }).strict().superRefine((input, ctx) => { const value = { ...{"metadata": {}}, ...input }; if (value.values != null && value.values.length !== value.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "time axis values length must equal length" }); })
 );
 
-export const StudioTrajectoryTrackSchema: z.ZodType<StudioTrajectoryTrack> = z.lazy(() =>
+export const StudioTrajectoryTrackSchema: z.ZodType<StudioTrajectoryTrack, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "anchor_id": z.string(),
     "selector": StudioSelectorRefSchema,
@@ -20718,13 +21038,13 @@ export const StudioTrajectoryTrackSchema: z.ZodType<StudioTrajectoryTrack> = z.l
   }).strict().superRefine((input, ctx) => { const value = { ...{"dtype": "float32", "metadata": {}}, ...input }; if (value.samples.some((sample) => sample.length !== value.dim)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "track samples must match dim" }); })
 );
 
-export const StudioTrashEmptiedSchema: z.ZodType<StudioTrashEmptied> = z.lazy(() =>
+export const StudioTrashEmptiedSchema: z.ZodType<StudioTrashEmptied, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "emptied": StudioStoreFilesSchema,
   }).strict()
 );
 
-export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.lazy(() =>
+export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
     "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
@@ -20770,7 +21090,7 @@ export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.laz
   }).strict()
 );
 
-export const StudioTrialAuthoringRequestSchema: z.ZodType<StudioTrialAuthoringRequest> = z.lazy(() =>
+export const StudioTrialAuthoringRequestSchema: z.ZodType<StudioTrialAuthoringRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
@@ -20780,7 +21100,7 @@ export const StudioTrialAuthoringRequestSchema: z.ZodType<StudioTrialAuthoringRe
   }).strict()
 );
 
-export const StudioTrialBindingEditSchema: z.ZodType<StudioTrialBindingEdit> = z.lazy(() =>
+export const StudioTrialBindingEditSchema: z.ZodType<StudioTrialBindingEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("binding"),
     "input_id": z.string(),
@@ -20788,14 +21108,14 @@ export const StudioTrialBindingEditSchema: z.ZodType<StudioTrialBindingEdit> = z
   }).strict()
 );
 
-export const StudioTrialDocumentEditSchema: z.ZodType<StudioTrialDocumentEdit> = z.lazy(() =>
+export const StudioTrialDocumentEditSchema: z.ZodType<StudioTrialDocumentEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("task"), z.literal("objective")]),
     "edits": z.array(ProjectValueEditSchema).min(1),
   }).strict()
 );
 
-export const StudioTrialDocumentResetSchema: z.ZodType<StudioTrialDocumentReset> = z.lazy(() =>
+export const StudioTrialDocumentResetSchema: z.ZodType<StudioTrialDocumentReset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("reset"),
     "document": z.union([z.literal("task"), z.literal("objective")]),
@@ -20803,7 +21123,7 @@ export const StudioTrialDocumentResetSchema: z.ZodType<StudioTrialDocumentReset>
   }).strict()
 );
 
-export const StudioTrialEpochSchema: z.ZodType<StudioTrialEpoch> = z.lazy(() =>
+export const StudioTrialEpochSchema: z.ZodType<StudioTrialEpoch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -20811,7 +21131,7 @@ export const StudioTrialEpochSchema: z.ZodType<StudioTrialEpoch> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrialEpochInstanceSchema: z.ZodType<StudioTrialEpochInstance> = z.lazy(() =>
+export const StudioTrialEpochInstanceSchema: z.ZodType<StudioTrialEpochInstance, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -20820,7 +21140,7 @@ export const StudioTrialEpochInstanceSchema: z.ZodType<StudioTrialEpochInstance>
   }).strict()
 );
 
-export const StudioTrialExpressionEditSchema: z.ZodType<StudioTrialExpressionEdit> = z.lazy(() =>
+export const StudioTrialExpressionEditSchema: z.ZodType<StudioTrialExpressionEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("expression"),
     "path": PointerSchema,
@@ -20828,7 +21148,7 @@ export const StudioTrialExpressionEditSchema: z.ZodType<StudioTrialExpressionEdi
   }).strict()
 );
 
-export const StudioTrialExpressionMenuRequestSchema: z.ZodType<StudioTrialExpressionMenuRequest> = z.lazy(() =>
+export const StudioTrialExpressionMenuRequestSchema: z.ZodType<StudioTrialExpressionMenuRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
     "run": StudioSavedTrainKeySchema,
@@ -20838,7 +21158,7 @@ export const StudioTrialExpressionMenuRequestSchema: z.ZodType<StudioTrialExpres
   }).strict()
 );
 
-export const StudioTrialFieldSchema: z.ZodType<StudioTrialField> = z.lazy(() =>
+export const StudioTrialFieldSchema: z.ZodType<StudioTrialField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
     "text": z.string(),
@@ -20859,7 +21179,7 @@ export const StudioTrialFieldSchema: z.ZodType<StudioTrialField> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrialInputSchema: z.ZodType<StudioTrialInput> = z.lazy(() =>
+export const StudioTrialInputSchema: z.ZodType<StudioTrialInput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "address": ModelAddressSchema,
@@ -20871,35 +21191,35 @@ export const StudioTrialInputSchema: z.ZodType<StudioTrialInput> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrialNameSchema: z.ZodType<StudioTrialName> = z.lazy(() =>
+export const StudioTrialNameSchema: z.ZodType<StudioTrialName, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.union([z.string(), z.null()]),
   }).strict()
 );
 
-export const StudioTrialObjectiveSourceSchema: z.ZodType<StudioTrialObjectiveSource> = z.lazy(() =>
+export const StudioTrialObjectiveSourceSchema: z.ZodType<StudioTrialObjectiveSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("train"), z.literal("synthesize"), z.literal("own")]),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const StudioTrialObjectiveTermAddSchema: z.ZodType<StudioTrialObjectiveTermAdd> = z.lazy(() =>
+export const StudioTrialObjectiveTermAddSchema: z.ZodType<StudioTrialObjectiveTermAdd, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("add_objective_term"),
     "term": StudioObjectiveTermSchema,
   }).strict()
 );
 
-export const StudioTrialOutputSchema: z.ZodType<StudioTrialOutput> = z.lazy(() =>
+export const StudioTrialOutputSchema: z.ZodType<StudioTrialOutput, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "value": ScopedValueSchema,
   }).strict()
 );
 
-export const StudioTrialRelateSchema: z.ZodType<StudioTrialRelate> = z.lazy(() =>
+export const StudioTrialRelateSchema: z.ZodType<StudioTrialRelate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("relate"),
     "first": z.union([TrialAnchorPlaceSchema, TrialVariablePlaceSchema, TrialSignalPlaceSchema, StudioRelatePortSchema]),
@@ -20907,7 +21227,7 @@ export const StudioTrialRelateSchema: z.ZodType<StudioTrialRelate> = z.lazy(() =
   }).strict()
 );
 
-export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayResponse> = z.lazy(() =>
+export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "n_steps": z.number().int().safe(),
     "state_time": z.array(z.number().finite()),
@@ -20919,7 +21239,7 @@ export const StudioTrialReplayResponseSchema: z.ZodType<StudioTrialReplayRespons
   }).strict()
 );
 
-export const StudioTrialResetSchema: z.ZodType<StudioTrialReset> = z.lazy(() =>
+export const StudioTrialResetSchema: z.ZodType<StudioTrialReset, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "address": ModelAddressSchema,
     "address_text": z.string(),
@@ -20930,46 +21250,46 @@ export const StudioTrialResetSchema: z.ZodType<StudioTrialReset> = z.lazy(() =>
   }).strict()
 );
 
-export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope> = z.lazy(() =>
+export const StudioTrialStepScopeSchema: z.ZodType<StudioTrialStepScope, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("step"),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
   }).strict()
 );
 
-export const StudioTrialStructureDrawSchema: z.ZodType<StudioTrialStructureDraw> = z.lazy(() =>
+export const StudioTrialStructureDrawSchema: z.ZodType<StudioTrialStructureDraw, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioTrialStructureDrawnSchema, StudioTrialStructureRefusedSchema])
 );
 
-export const StudioTrialStructureDrawnSchema: z.ZodType<StudioTrialStructureDrawn> = z.lazy(() =>
+export const StudioTrialStructureDrawnSchema: z.ZodType<StudioTrialStructureDrawn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("drawn"),
     "task": StoredTaskDocumentSchema,
   }).strict()
 );
 
-export const StudioTrialStructureEditSchema: z.ZodType<StudioTrialStructureEdit> = z.lazy(() =>
+export const StudioTrialStructureEditSchema: z.ZodType<StudioTrialStructureEdit, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("structure"),
     "changes": z.array(TaskStructureChangeSchema).min(1),
   }).strict()
 );
 
-export const StudioTrialStructureRefusedSchema: z.ZodType<StudioTrialStructureRefused> = z.lazy(() =>
+export const StudioTrialStructureRefusedSchema: z.ZodType<StudioTrialStructureRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("refused"),
     "problems": z.array(ProblemSchema).min(1),
   }).strict()
 );
 
-export const StudioTrialStructureRequestSchema: z.ZodType<StudioTrialStructureRequest> = z.lazy(() =>
+export const StudioTrialStructureRequestSchema: z.ZodType<StudioTrialStructureRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "structure": StudioTrialTaskStructureSchema,
     "changes": z.array(TaskStructureChangeSchema).min(1),
   }).strict()
 );
 
-export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure> = z.lazy(() =>
+export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "task": TaskDocumentSchema,
     "stored": StoredTaskDocumentSchema,
@@ -20978,14 +21298,14 @@ export const StudioTrialTaskStructureSchema: z.ZodType<StudioTrialTaskStructure>
   }).strict()
 );
 
-export const StudioTrialUnresolvedLinkSchema: z.ZodType<StudioTrialUnresolvedLink> = z.lazy(() =>
+export const StudioTrialUnresolvedLinkSchema: z.ZodType<StudioTrialUnresolvedLink, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string(),
     "path": z.array(z.string()),
   }).strict()
 );
 
-export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(() =>
+export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string().min(1),
     "name": z.string().min(1),
@@ -20996,7 +21316,7 @@ export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(
   }).strict()
 );
 
-export const StudioUnreachableSchema: z.ZodType<StudioUnreachable> = z.lazy(() =>
+export const StudioUnreachableSchema: z.ZodType<StudioUnreachable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("studio_unreachable"),
     "at": PlaceSchema.optional(),
@@ -21004,7 +21324,7 @@ export const StudioUnreachableSchema: z.ZodType<StudioUnreachable> = z.lazy(() =
   }).strict()
 );
 
-export const StudioUnreadableJobSchema: z.ZodType<StudioUnreadableJob> = z.lazy(() =>
+export const StudioUnreadableJobSchema: z.ZodType<StudioUnreadableJob, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string(),
     "job_id": z.string(),
@@ -21013,7 +21333,7 @@ export const StudioUnreadableJobSchema: z.ZodType<StudioUnreadableJob> = z.lazy(
   }).strict()
 );
 
-export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> = z.lazy(() =>
+export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "folder": z.string(),
@@ -21021,7 +21341,7 @@ export const StudioUnreadableProjectSchema: z.ZodType<StudioUnreadableProject> =
   }).strict()
 );
 
-export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z.lazy(() =>
+export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "ordinal": z.number().int().safe(),
     "label": z.string(),
@@ -21030,11 +21350,11 @@ export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z
   }).strict()
 );
 
-export const StudioValidationMembersSchema: z.ZodType<StudioValidationMembers> = z.lazy(() =>
+export const StudioValidationMembersSchema: z.ZodType<StudioValidationMembers, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([StudioValidationMembersListedSchema, StudioValidationMembersRefusedSchema])
 );
 
-export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMembersListed> = z.lazy(() =>
+export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMembersListed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("listed"),
     "count": z.number().int().safe(),
@@ -21042,14 +21362,14 @@ export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMemb
   }).strict()
 );
 
-export const StudioValidationMembersRefusedSchema: z.ZodType<StudioValidationMembersRefused> = z.lazy(() =>
+export const StudioValidationMembersRefusedSchema: z.ZodType<StudioValidationMembersRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("refused"),
     "reason": z.string(),
   }).strict()
 );
 
-export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMembersRequest> = z.lazy(() =>
+export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMembersRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": z.string(),
     "trial": StoredValidationTrialSchema,
@@ -21057,14 +21377,14 @@ export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMem
   }).strict()
 );
 
-export const StudioValueChoicesSchema: z.ZodType<StudioValueChoices> = z.lazy(() =>
+export const StudioValueChoicesSchema: z.ZodType<StudioValueChoices, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("coordinate_value"),
     "coordinates": z.array(StudioCoordinateChoiceSchema),
   }).strict()
 );
 
-export const StudioValueEnumerableSpecSchema: z.ZodType<StudioValueEnumerableSpec> = z.lazy(() =>
+export const StudioValueEnumerableSpecSchema: z.ZodType<StudioValueEnumerableSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "form": z.union([z.literal("list"), z.literal("range"), z.literal("sampler")]),
     "values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
@@ -21077,7 +21397,7 @@ export const StudioValueEnumerableSpecSchema: z.ZodType<StudioValueEnumerableSpe
   }).strict().superRefine((input, ctx) => { const value = { ...{"scale": "linear"}, ...input }; if (value.form === 'list' && (!value.values || value.values.length === 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep list enumerables require at least one value" }); if (value.form === 'range' && (value.start == null || value.stop == null || value.count == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep range enumerables require start, stop, and count" }); if (value.form === 'range' && value.count != null && value.count < 1) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep range count must be positive" }); if (value.form === 'range' && value.scale === 'log' && value.start != null && value.stop != null && (value.start <= 0 || value.stop <= 0)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "log sweep ranges require positive start and stop" }); if (value.form === 'sampler' && (value.sampler == null || value.n == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep sampler enumerables require sampler and n" }); if (value.form === 'sampler' && value.n != null && value.n < 1) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep sampler n must be positive" }); })
 );
 
-export const StudioValueSpecSchema: z.ZodType<StudioValueSpec> = z.lazy(() =>
+export const StudioValueSpecSchema: z.ZodType<StudioValueSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.string().optional(),
     "value_form": z.union([z.literal("literal"), z.literal("reference"), z.literal("expression"), z.literal("function"), z.literal("schedule"), z.literal("distribution")]),
@@ -21099,7 +21419,7 @@ export const StudioValueSpecSchema: z.ZodType<StudioValueSpec> = z.lazy(() =>
   }).strict().superRefine((input, ctx) => { const value = { ...{"schema_version": "feedbax.spec.studio.value.v2", "variation": {"scope": "fixed", "enumerable": null, "stochastic_policy": null, "metadata": {}}, "metadata": {}}, ...input }; if (value.schema_version !== 'feedbax.spec.studio.value.v2') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "unsupported StudioValueSpec schema version" }); if (value.mode !== (value.value_form === 'literal' ? 'constant' : value.value_form)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "StudioValueSpec mode must match value_form compatibility alias" }); if (value.value_form === 'literal' && value.variation.scope !== 'sweep' && value.sampling_scope != null && value.sampling_scope !== 'fixed') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "literal fixed values must not carry a sampling_scope" }); if (value.value_form === 'distribution' && value.variation.scope === 'run' && value.variation.stochastic_policy != null && value.variation.stochastic_policy !== 'shared_per_run') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "run distribution specs sample once and share" }); if (value.value_form === 'distribution' && value.variation.scope === 'replicate' && value.variation.stochastic_policy != null && value.variation.stochastic_policy !== 'resample_per_replicate') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "replicate distribution specs resample per replicate" }); })
 );
 
-export const StudioValueStructureSchema: z.ZodType<StudioValueStructure> = z.lazy(() =>
+export const StudioValueStructureSchema: z.ZodType<StudioValueStructure, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": StudioStructuredValueSchema,
     "arguments": z.array(z.string()).optional(),
@@ -21107,7 +21427,7 @@ export const StudioValueStructureSchema: z.ZodType<StudioValueStructure> = z.laz
   }).strict()
 );
 
-export const StudioValueVariationSpecSchema: z.ZodType<StudioValueVariationSpec> = z.lazy(() =>
+export const StudioValueVariationSpecSchema: z.ZodType<StudioValueVariationSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "scope": z.union([z.literal("fixed"), z.literal("snapshot"), z.literal("run"), z.literal("replicate"), z.literal("trial"), z.literal("epoch"), z.literal("timestep"), z.literal("sweep")]),
     "enumerable": z.union([StudioValueEnumerableSpecSchema, z.null()]).optional(),
@@ -21116,7 +21436,7 @@ export const StudioValueVariationSpecSchema: z.ZodType<StudioValueVariationSpec>
   }).strict().superRefine((input, ctx) => { const value = { ...{"metadata": {}}, ...input }; if (value.scope === 'sweep' && value.enumerable == null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "sweep variation requires an enumerable list, range, or sampler+n" }); if (value.scope !== 'sweep' && value.enumerable != null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "enumerable payloads are only valid for sweep variation" }); if (value.scope === 'run' && value.stochastic_policy != null && value.stochastic_policy !== 'shared_per_run') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "run variation samples once and shares within the run" }); if (value.scope === 'replicate' && value.stochastic_policy != null && value.stochastic_policy !== 'resample_per_replicate') ctx.addIssue({ code: z.ZodIssueCode.custom, message: "replicate variation resamples per replicate" }); })
 );
 
-export const StudioVenueCursorSchema: z.ZodType<StudioVenueCursor> = z.lazy(() =>
+export const StudioVenueCursorSchema: z.ZodType<StudioVenueCursor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "session_id": z.string().uuid(),
     "stream_id": z.string().min(1),
@@ -21124,14 +21444,14 @@ export const StudioVenueCursorSchema: z.ZodType<StudioVenueCursor> = z.lazy(() =
   }).strict()
 );
 
-export const StudioVenueStreamSchema: z.ZodType<StudioVenueStream> = z.lazy(() =>
+export const StudioVenueStreamSchema: z.ZodType<StudioVenueStream, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "session_id": z.string().uuid(),
     "stream_id": z.string().min(1),
   }).strict()
 );
 
-export const SubsetTermsSchema: z.ZodType<SubsetTerms> = z.lazy(() =>
+export const SubsetTermsSchema: z.ZodType<SubsetTerms, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "rule": z.string().optional(),
     "bound_ranks": z.union([z.array(BoundRankSchema), z.null()]).optional(),
@@ -21139,7 +21459,7 @@ export const SubsetTermsSchema: z.ZodType<SubsetTerms> = z.lazy(() =>
   }).strict()
 );
 
-export const SweepSchema: z.ZodType<Sweep> = z.lazy(() =>
+export const SweepSchema: z.ZodType<Sweep, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AxisSchema, z.null()])).optional(),
     "rows": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([RowSchema, z.null()])).optional(),
@@ -21149,7 +21469,7 @@ export const SweepSchema: z.ZodType<Sweep> = z.lazy(() =>
   }).strict()
 );
 
-export const SweepExceptionSchema: z.ZodType<SweepException> = z.lazy(() =>
+export const SweepExceptionSchema: z.ZodType<SweepException, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "patches": z.record(SweepTargetSchema, z.union([PatchValueSchema, z.null()])).optional(),
     "where": z.union([SweepExceptionTermsSchema, z.null()]).optional(),
@@ -21157,40 +21477,40 @@ export const SweepExceptionSchema: z.ZodType<SweepException> = z.lazy(() =>
   }).strict()
 );
 
-export const SweepExceptionTermsSchema: z.ZodType<SweepExceptionTerms> = z.lazy(() =>
+export const SweepExceptionTermsSchema: z.ZodType<SweepExceptionTerms, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "rule": z.string().optional(),
     "rows": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$"))).optional(),
   }).strict()
 );
 
-export const SweepListSchema: z.ZodType<SweepList> = z.lazy(() =>
+export const SweepListSchema: z.ZodType<SweepList, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("list").optional(),
+    "kind": z.literal("list"),
     "members": z.array(ExpressionSchema).min(1),
   }).strict()
 );
 
-export const SweepSampleSchema: z.ZodType<SweepSample> = z.lazy(() =>
+export const SweepSampleSchema: z.ZodType<SweepSample, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("sample").optional(),
+    "kind": z.literal("sample"),
     "draw": DrawValueSchema,
     "count": z.number().int().safe().gt(0),
   }).strict()
 );
 
-export const SweepTargetSchema: z.ZodType<SweepTarget> = z.lazy(() =>
+export const SweepTargetSchema: z.ZodType<SweepTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.string().regex(new RegExp("^(?:(?:(?:steps|documents)\\.\\??[A-Za-z0-9_][A-Za-z0-9_-]*\\.)?\\{[\\s\\S]+\\}|[^.]+(?:\\.[^.]+)*)$"))
 );
 
-export const SyncFailedSchema: z.ZodType<SyncFailed> = z.lazy(() =>
+export const SyncFailedSchema: z.ZodType<SyncFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("sync_failed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const SynthesizedModelOriginSchema: z.ZodType<SynthesizedModelOrigin> = z.lazy(() =>
+export const SynthesizedModelOriginSchema: z.ZodType<SynthesizedModelOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": ModelProductKeySchema,
     "job_id": z.string().min(1),
@@ -21199,7 +21519,7 @@ export const SynthesizedModelOriginSchema: z.ZodType<SynthesizedModelOrigin> = z
   }).strict()
 );
 
-export const TableColumnSchema: z.ZodType<TableColumn> = z.lazy(() =>
+export const TableColumnSchema: z.ZodType<TableColumn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": z.union([NameSchema, VariableBindingSchema]),
     "header": z.union([z.string().min(1), z.null()]).optional(),
@@ -21207,21 +21527,21 @@ export const TableColumnSchema: z.ZodType<TableColumn> = z.lazy(() =>
   }).strict()
 );
 
-export const TableContentSchema: z.ZodType<TableContent> = z.lazy(() =>
+export const TableContentSchema: z.ZodType<TableContent, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "columns": z.array(TableContentColumnSchema),
     "rows": z.array(z.array(z.string())),
   }).strict()
 );
 
-export const TableContentColumnSchema: z.ZodType<TableContentColumn> = z.lazy(() =>
+export const TableContentColumnSchema: z.ZodType<TableContentColumn, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "header": z.string(),
     "numeric": z.boolean(),
   }).strict()
 );
 
-export const TableElementSchema: z.ZodType<TableElement> = z.lazy(() =>
+export const TableElementSchema: z.ZodType<TableElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "table": StoredTableSchema,
     "label": z.string().min(1),
@@ -21229,17 +21549,17 @@ export const TableElementSchema: z.ZodType<TableElement> = z.lazy(() =>
   }).strict()
 );
 
-export const TableProductSchema: z.ZodType<TableProduct> = z.lazy(() =>
+export const TableProductSchema: z.ZodType<TableProduct, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "content": ContentRefSchema,
   }).strict()
 );
 
-export const TakesSchema: z.ZodType<Takes> = z.lazy(() =>
+export const TakesSchema: z.ZodType<Takes, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.union([z.literal("all"), z.literal("one")]), WholeDimensionsSchema])
 );
 
-export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
+export const TargetOptionSchema: z.ZodType<TargetOption, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "profile": z.union([LocalTargetProfileSchema, SessionTargetProfileSchema]),
     "run_kinds": z.array(z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report")])),
@@ -21247,14 +21567,14 @@ export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
   }).strict()
 );
 
-export const TargetRealizationSchema: z.ZodType<TargetRealization> = z.lazy(() =>
+export const TargetRealizationSchema: z.ZodType<TargetRealization, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "environment": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "placement": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
   }).strict()
 );
 
-export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
+export const TaskDocumentSchema: z.ZodType<TaskDocument, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "variables": z.array(VariableSchema),
@@ -21269,24 +21589,24 @@ export const TaskDocumentSchema: z.ZodType<TaskDocument> = z.lazy(() =>
   }).strict()
 );
 
-export const TaskDocumentReference_DocumentReference_Schema: z.ZodType<TaskDocumentReference_DocumentReference_> = z.lazy(() =>
+export const TaskDocumentReference_DocumentReference_Schema: z.ZodType<TaskDocumentReference_DocumentReference_, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("task"),
     "source": DocumentReferenceSchema,
   }).strict()
 );
 
-export const TaskEpochShareSchema: z.ZodType<TaskEpochShare> = z.lazy(() =>
+export const TaskEpochShareSchema: z.ZodType<TaskEpochShare, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "epoch": z.string(),
     "share": z.array(z.number().finite()),
   }).strict()
 );
 
-export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
+export const TaskPortSchema: z.ZodType<TaskPort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string().regex(new RegExp("\\S")),
-    "kind": z.literal("task").optional(),
+    "kind": z.literal("task"),
     "task_key": z.union([z.string(), z.null()]).optional(),
     "objective": z.union([z.literal("always"), ObjectiveWhenSchema, z.null()]).optional(),
     "seed_parameter": z.union([z.string(), z.null()]).optional(),
@@ -21294,14 +21614,14 @@ export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
   }).strict()
 );
 
-export const TaskSignalAggregateSchema: z.ZodType<TaskSignalAggregate> = z.lazy(() =>
+export const TaskSignalAggregateSchema: z.ZodType<TaskSignalAggregate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "presence": z.array(z.number().finite()),
     "percentiles": z.union([z.array(z.union([z.array(z.array(z.number().finite())), z.null()])), z.null()]),
   }).strict()
 );
 
-export const TaskSignalSourceSchema: z.ZodType<TaskSignalSource> = z.lazy(() =>
+export const TaskSignalSourceSchema: z.ZodType<TaskSignalSource, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "owner": z.literal("task"),
     "run": StudioSavedTrainKeySchema,
@@ -21309,11 +21629,11 @@ export const TaskSignalSourceSchema: z.ZodType<TaskSignalSource> = z.lazy(() =>
   }).strict()
 );
 
-export const TaskStructureChangeSchema: z.ZodType<TaskStructureChange> = z.lazy(() =>
+export const TaskStructureChangeSchema: z.ZodType<TaskStructureChange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([AddMemberSchema, RemoveMemberSchema, feedbax__contracts__task_structure__RenameMemberSchema, MoveMemberSchema, SetTypeSchema, SetSpanSchema, MakeAbsentSchema, MakePresentSchema, SetLinkSchema, RepeatEpochsSchema, SetRepeatCountSchema, RemoveRepeatSchema, SetVariableCountSchema, SetVariableMarkerSchema, AddValidationTrialSchema, AddValidationColumnSchema, SetValidationIndexSchema, AddValidationIndexValueSchema])
 );
 
-export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue> = z.lazy(() =>
+export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "epoch": z.string(),
     "start": z.number().int().safe(),
@@ -21322,7 +21642,7 @@ export const TaskTimelineCueSchema: z.ZodType<TaskTimelineCue> = z.lazy(() =>
   }).strict()
 );
 
-export const TaskTrialSampleRequestSchema: z.ZodType<TaskTrialSampleRequest> = z.lazy(() =>
+export const TaskTrialSampleRequestSchema: z.ZodType<TaskTrialSampleRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "evaluation_trials": z.union([z.array(z.string()).min(1), z.null()]).optional(),
     "nominal": z.boolean().optional(),
@@ -21337,7 +21657,7 @@ export const TaskTrialSampleRequestSchema: z.ZodType<TaskTrialSampleRequest> = z
   }).strict().superRefine((input, ctx) => { const value = { ...{"nominal": false, "seed": 0, "count": 8, "aggregate": false, "input_bindings": {}}, ...input }; if ((value.task == null) === (value.python_task == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Select one Task document or registered Python task." }); })
 );
 
-export const TaskTrialSampleResponseSchema: z.ZodType<TaskTrialSampleResponse> = z.lazy(() =>
+export const TaskTrialSampleResponseSchema: z.ZodType<TaskTrialSampleResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_version": z.string().optional(),
     "task": z.string(),
@@ -21348,21 +21668,21 @@ export const TaskTrialSampleResponseSchema: z.ZodType<TaskTrialSampleResponse> =
   }).strict()
 );
 
-export const TaskVariableRangeSchema: z.ZodType<TaskVariableRange> = z.lazy(() =>
+export const TaskVariableRangeSchema: z.ZodType<TaskVariableRange, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "least": jsonValueSchema,
     "greatest": jsonValueSchema,
   }).strict()
 );
 
-export const TextSpanSchema: z.ZodType<TextSpan> = z.lazy(() =>
+export const TextSpanSchema: z.ZodType<TextSpan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "start": z.number().int().safe(),
     "end": z.number().int().safe(),
   }).strict()
 );
 
-export const TextTooLongSchema: z.ZodType<TextTooLong> = z.lazy(() =>
+export const TextTooLongSchema: z.ZodType<TextTooLong, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("text_too_long"),
     "at": PlaceSchema.optional(),
@@ -21370,7 +21690,7 @@ export const TextTooLongSchema: z.ZodType<TextTooLong> = z.lazy(() =>
   }).strict()
 );
 
-export const TextTooShortSchema: z.ZodType<TextTooShort> = z.lazy(() =>
+export const TextTooShortSchema: z.ZodType<TextTooShort, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("text_too_short"),
     "at": PlaceSchema.optional(),
@@ -21378,14 +21698,14 @@ export const TextTooShortSchema: z.ZodType<TextTooShort> = z.lazy(() =>
   }).strict()
 );
 
-export const TicketNeedsOneChoiceSchema: z.ZodType<TicketNeedsOneChoice> = z.lazy(() =>
+export const TicketNeedsOneChoiceSchema: z.ZodType<TicketNeedsOneChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("ticket_needs_one_choice"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const TicketWaitingSchema: z.ZodType<TicketWaiting> = z.lazy(() =>
+export const TicketWaitingSchema: z.ZodType<TicketWaiting, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("ticket_waiting"),
     "at": PlaceSchema.optional(),
@@ -21394,14 +21714,14 @@ export const TicketWaitingSchema: z.ZodType<TicketWaiting> = z.lazy(() =>
   }).strict()
 );
 
-export const TimeValueSchema: z.ZodType<TimeValue> = z.lazy(() =>
+export const TimeValueSchema: z.ZodType<TimeValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "value": z.number().finite(),
     "unit": z.union([z.literal("s"), z.literal("st")]),
   }).strict()
 );
 
-export const TooFewItemsSchema: z.ZodType<TooFewItems> = z.lazy(() =>
+export const TooFewItemsSchema: z.ZodType<TooFewItems, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("too_few_items"),
     "at": PlaceSchema.optional(),
@@ -21409,7 +21729,7 @@ export const TooFewItemsSchema: z.ZodType<TooFewItems> = z.lazy(() =>
   }).strict()
 );
 
-export const TooManyItemsSchema: z.ZodType<TooManyItems> = z.lazy(() =>
+export const TooManyItemsSchema: z.ZodType<TooManyItems, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("too_many_items"),
     "at": PlaceSchema.optional(),
@@ -21417,12 +21737,13 @@ export const TooManyItemsSchema: z.ZodType<TooManyItems> = z.lazy(() =>
   }).strict()
 );
 
-export const TrainFieldRequestSchema: z.ZodType<TrainFieldRequest> = z.lazy(() =>
+export const TrainFieldRequestSchema: z.ZodType<TrainFieldRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "field": z.union([z.string(), z.null()]).optional(),
@@ -21430,7 +21751,7 @@ export const TrainFieldRequestSchema: z.ZodType<TrainFieldRequest> = z.lazy(() =
   }).strict()
 );
 
-export const TrainFieldResponseSchema: z.ZodType<TrainFieldResponse> = z.lazy(() =>
+export const TrainFieldResponseSchema: z.ZodType<TrainFieldResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "sites": z.record(z.string(), StudioFieldSiteSchema).optional(),
     "function_lists": z.record(z.string(), z.array(StudioFieldFunctionSchema)).optional(),
@@ -21444,7 +21765,7 @@ export const TrainFieldResponseSchema: z.ZodType<TrainFieldResponse> = z.lazy(()
   }).strict()
 );
 
-export const TrainFieldViewSchema: z.ZodType<TrainFieldView> = z.lazy(() =>
+export const TrainFieldViewSchema: z.ZodType<TrainFieldView, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
     "text": z.string(),
@@ -21464,11 +21785,11 @@ export const TrainFieldViewSchema: z.ZodType<TrainFieldView> = z.lazy(() =>
   }).strict()
 );
 
-export const TrainMetricValueSchema: z.ZodType<TrainMetricValue> = z.lazy(() =>
+export const TrainMetricValueSchema: z.ZodType<TrainMetricValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.number().int().safe(), z.number().finite(), z.array(TrainMetricValueSchema), z.null()])
 );
 
-export const TrainedModelOriginSchema: z.ZodType<TrainedModelOrigin> = z.lazy(() =>
+export const TrainedModelOriginSchema: z.ZodType<TrainedModelOrigin, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "key": ModelProductKeySchema,
     "job_id": z.string().min(1),
@@ -21478,7 +21799,7 @@ export const TrainedModelOriginSchema: z.ZodType<TrainedModelOrigin> = z.lazy(()
   }).strict()
 );
 
-export const TrainingTrajectoryPayloadSchema: z.ZodType<TrainingTrajectoryPayload> = z.lazy(() =>
+export const TrainingTrajectoryPayloadSchema: z.ZodType<TrainingTrajectoryPayload, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "schema_id": z.literal("feedbax.event.studio.training_trajectory").optional(),
     "schema_version": z.literal("feedbax.event.studio.training_trajectory.v1").optional(),
@@ -21495,7 +21816,7 @@ export const TrainingTrajectoryPayloadSchema: z.ZodType<TrainingTrajectoryPayloa
   }).strict()
 );
 
-export const TrajectoryEncodingsSchema: z.ZodType<TrajectoryEncodings> = z.lazy(() =>
+export const TrajectoryEncodingsSchema: z.ZodType<TrajectoryEncodings, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "x": z.union([NameSchema, VariableBindingSchema]),
     "y": z.union([NameSchema, VariableBindingSchema]),
@@ -21505,7 +21826,7 @@ export const TrajectoryEncodingsSchema: z.ZodType<TrajectoryEncodings> = z.lazy(
   }).strict()
 );
 
-export const TrialAggregateSchema: z.ZodType<TrialAggregate> = z.lazy(() =>
+export const TrialAggregateSchema: z.ZodType<TrialAggregate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("aggregate"),
     "epochs": z.array(TaskEpochShareSchema),
@@ -21516,14 +21837,14 @@ export const TrialAggregateSchema: z.ZodType<TrialAggregate> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialAnchorPlaceSchema: z.ZodType<TrialAnchorPlace> = z.lazy(() =>
+export const TrialAnchorPlaceSchema: z.ZodType<TrialAnchorPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("anchor"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const TrialBoundarySummarySchema: z.ZodType<TrialBoundarySummary> = z.lazy(() =>
+export const TrialBoundarySummarySchema: z.ZodType<TrialBoundarySummary, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mean": z.number().finite(),
     "lower": z.number().finite(),
@@ -21531,7 +21852,7 @@ export const TrialBoundarySummarySchema: z.ZodType<TrialBoundarySummary> = z.laz
   }).strict()
 );
 
-export const TrialClockSchema: z.ZodType<TrialClock> = z.lazy(() =>
+export const TrialClockSchema: z.ZodType<TrialClock, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "picked": z.union([TrialPickSchema, z.null()]).optional(),
     "replicate": z.union([z.number().int().safe().min(0), z.null()]).optional(),
@@ -21543,51 +21864,51 @@ export const TrialClockSchema: z.ZodType<TrialClock> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialClockAlignmentSchema: z.ZodType<TrialClockAlignment> = z.lazy(() =>
+export const TrialClockAlignmentSchema: z.ZodType<TrialClockAlignment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "origin": z.number().finite(),
     "span": TrialClockSpanSchema,
   }).strict()
 );
 
-export const TrialClockChoiceSchema: z.ZodType<TrialClockChoice> = z.lazy(() =>
+export const TrialClockChoiceSchema: z.ZodType<TrialClockChoice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
   }).strict()
 );
 
-export const TrialClockMeanSchema: z.ZodType<TrialClockMean> = z.lazy(() =>
+export const TrialClockMeanSchema: z.ZodType<TrialClockMean, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "by": z.union([z.array(z.string()), z.null()]),
     "align": z.union([z.string(), z.null()]),
   }).strict()
 );
 
-export const TrialClockSpanSchema: z.ZodType<TrialClockSpan> = z.lazy(() =>
+export const TrialClockSpanSchema: z.ZodType<TrialClockSpan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "start": z.number().finite(),
     "end": z.number().finite(),
   }).strict()
 );
 
-export const TrialComputedPlaceSchema: z.ZodType<TrialComputedPlace> = z.lazy(() =>
+export const TrialComputedPlaceSchema: z.ZodType<TrialComputedPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("computed"),
     "samples": z.array(z.union([ScenePointSchema, z.null()])),
   }).strict()
 );
 
-export const TrialDisplaySchema: z.ZodType<TrialDisplay> = z.lazy(() =>
+export const TrialDisplaySchema: z.ZodType<TrialDisplay, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([TrialRecordsSchema, TrialAggregateSchema, TrialUnavailableSchema])
 );
 
-export const TrialFigureTimeSchema: z.ZodType<TrialFigureTime> = z.lazy(() =>
+export const TrialFigureTimeSchema: z.ZodType<TrialFigureTime, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "zero_epoch": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const TrialMeanSchema: z.ZodType<TrialMean> = z.lazy(() =>
+export const TrialMeanSchema: z.ZodType<TrialMean, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "selection": TrialMeanSelectionSchema,
     "conditions": z.array(TrialMeanConditionSchema),
@@ -21595,7 +21916,7 @@ export const TrialMeanSchema: z.ZodType<TrialMean> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialMeanConditionSchema: z.ZodType<TrialMeanCondition> = z.lazy(() =>
+export const TrialMeanConditionSchema: z.ZodType<TrialMeanCondition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "values": z.record(z.string(), jsonValueSchema),
     "trials": z.record(z.string(), TrialClockAlignmentSchema),
@@ -21606,7 +21927,7 @@ export const TrialMeanConditionSchema: z.ZodType<TrialMeanCondition> = z.lazy(()
   }).strict()
 );
 
-export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch> = z.lazy(() =>
+export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "epoch": z.string(),
     "occurrence": z.number().int().safe(),
@@ -21615,21 +21936,21 @@ export const TrialMeanEpochSchema: z.ZodType<TrialMeanEpoch> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialMeanOptionsSchema: z.ZodType<TrialMeanOptions> = z.lazy(() =>
+export const TrialMeanOptionsSchema: z.ZodType<TrialMeanOptions, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "by": z.array(TrialClockChoiceSchema),
     "align": z.array(TrialClockChoiceSchema),
   }).strict()
 );
 
-export const TrialMeanSelectionSchema: z.ZodType<TrialMeanSelection> = z.lazy(() =>
+export const TrialMeanSelectionSchema: z.ZodType<TrialMeanSelection, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "by": z.union([z.array(z.string()), z.null()]).optional(),
     "align": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
-export const TrialMeanShelfSchema: z.ZodType<TrialMeanShelf> = z.lazy(() =>
+export const TrialMeanShelfSchema: z.ZodType<TrialMeanShelf, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "times": z.array(z.number().finite()),
     "epochs": z.array(TrialMeanEpochSchema),
@@ -21639,25 +21960,25 @@ export const TrialMeanShelfSchema: z.ZodType<TrialMeanShelf> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialMeanTermShareSchema: z.ZodType<TrialMeanTermShare> = z.lazy(() =>
+export const TrialMeanTermShareSchema: z.ZodType<TrialMeanTermShare, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "steps": z.array(z.number().finite()),
     "problems": z.array(ProblemSchema),
   }).strict()
 );
 
-export const TrialPickSchema: z.ZodType<TrialPick> = z.lazy(() =>
+export const TrialPickSchema: z.ZodType<TrialPick, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "trials": z.union([z.literal("nominal"), z.literal("samples"), z.literal("recorded")]),
     "showing": TrialShowingSchema,
   }).strict()
 );
 
-export const TrialPlaceSchema: z.ZodType<TrialPlace> = z.lazy(() =>
+export const TrialPlaceSchema: z.ZodType<TrialPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([TrialAnchorPlaceSchema, TrialVariablePlaceSchema, TrialSignalPlaceSchema, TrialComputedPlaceSchema])
 );
 
-export const TrialRecordSchema: z.ZodType<TrialRecord> = z.lazy(() =>
+export const TrialRecordSchema: z.ZodType<TrialRecord, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "inits": z.record(z.string(), jsonValueSchema),
@@ -21674,7 +21995,7 @@ export const TrialRecordSchema: z.ZodType<TrialRecord> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialRecordsSchema: z.ZodType<TrialRecords> = z.lazy(() =>
+export const TrialRecordsSchema: z.ZodType<TrialRecords, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("trials"),
     "shared": z.record(z.string(), jsonValueSchema),
@@ -21682,21 +22003,21 @@ export const TrialRecordsSchema: z.ZodType<TrialRecords> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialRelationSchema: z.ZodType<TrialRelation> = z.lazy(() =>
+export const TrialRelationSchema: z.ZodType<TrialRelation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "first": TrialPlaceSchema,
     "second": TrialPlaceSchema,
   }).strict()
 );
 
-export const TrialReplayMeanSchema: z.ZodType<TrialReplayMean> = z.lazy(() =>
+export const TrialReplayMeanSchema: z.ZodType<TrialReplayMean, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("mean"),
     "mean": TrialMeanSchema,
   }).strict()
 );
 
-export const TrialSeriesSummarySchema: z.ZodType<TrialSeriesSummary> = z.lazy(() =>
+export const TrialSeriesSummarySchema: z.ZodType<TrialSeriesSummary, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mean": z.array(z.array(z.number().finite())),
     "lower": z.array(z.array(z.number().finite())),
@@ -21704,7 +22025,7 @@ export const TrialSeriesSummarySchema: z.ZodType<TrialSeriesSummary> = z.lazy(()
   }).strict()
 );
 
-export const TrialSetEntrySchema: z.ZodType<TrialSetEntry> = z.lazy(() =>
+export const TrialSetEntrySchema: z.ZodType<TrialSetEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": z.string(),
     "set": z.string(),
@@ -21714,7 +22035,7 @@ export const TrialSetEntrySchema: z.ZodType<TrialSetEntry> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialSetFieldSchema: z.ZodType<TrialSetField> = z.lazy(() =>
+export const TrialSetFieldSchema: z.ZodType<TrialSetField, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "axis": SetAxisSchema,
     "sampling": SetTrialSamplingSchema,
@@ -21722,21 +22043,21 @@ export const TrialSetFieldSchema: z.ZodType<TrialSetField> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialShowingSchema: z.ZodType<TrialShowing> = z.lazy(() =>
+export const TrialShowingSchema: z.ZodType<TrialShowing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.union([z.literal("one"), z.literal("all"), z.literal("mean")]),
     "index": z.number().int().safe().min(0),
   }).strict()
 );
 
-export const TrialSignalPlaceSchema: z.ZodType<TrialSignalPlace> = z.lazy(() =>
+export const TrialSignalPlaceSchema: z.ZodType<TrialSignalPlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("signal"),
     "id": z.string(),
   }).strict()
 );
 
-export const TrialStateTrackSchema: z.ZodType<TrialStateTrack> = z.lazy(() =>
+export const TrialStateTrackSchema: z.ZodType<TrialStateTrack, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "samples": z.array(z.array(z.number().finite())),
     "units": z.union([z.string(), z.null()]),
@@ -21744,7 +22065,7 @@ export const TrialStateTrackSchema: z.ZodType<TrialStateTrack> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialTermSchema: z.ZodType<TrialTerm> = z.lazy(() =>
+export const TrialTermSchema: z.ZodType<TrialTerm, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "problems": z.array(ProblemSchema).optional(),
     "steps": z.array(z.boolean()),
@@ -21757,7 +22078,7 @@ export const TrialTermSchema: z.ZodType<TrialTerm> = z.lazy(() =>
   }).strict()
 );
 
-export const TrialTermAggregateSchema: z.ZodType<TrialTermAggregate> = z.lazy(() =>
+export const TrialTermAggregateSchema: z.ZodType<TrialTermAggregate, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "problems": z.array(ProblemSchema).optional(),
     "steps": z.array(z.number().finite()),
@@ -21767,28 +22088,28 @@ export const TrialTermAggregateSchema: z.ZodType<TrialTermAggregate> = z.lazy(()
   }).strict()
 );
 
-export const TrialUnavailableSchema: z.ZodType<TrialUnavailable> = z.lazy(() =>
+export const TrialUnavailableSchema: z.ZodType<TrialUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("problems"),
     "problems": z.array(ProblemSchema),
   }).strict()
 );
 
-export const TrialVariablePlaceSchema: z.ZodType<TrialVariablePlace> = z.lazy(() =>
+export const TrialVariablePlaceSchema: z.ZodType<TrialVariablePlace, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("variable"),
     "id": z.string(),
   }).strict()
 );
 
-export const TrialViewUnavailableSchema: z.ZodType<TrialViewUnavailable> = z.lazy(() =>
+export const TrialViewUnavailableSchema: z.ZodType<TrialViewUnavailable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("trial_view_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const UnboundRequiredSchema: z.ZodType<UnboundRequired> = z.lazy(() =>
+export const UnboundRequiredSchema: z.ZodType<UnboundRequired, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unbound_required"),
     "at": PlaceSchema.optional(),
@@ -21796,7 +22117,7 @@ export const UnboundRequiredSchema: z.ZodType<UnboundRequired> = z.lazy(() =>
   }).strict()
 );
 
-export const UndeclaredMetricSchema: z.ZodType<UndeclaredMetric> = z.lazy(() =>
+export const UndeclaredMetricSchema: z.ZodType<UndeclaredMetric, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("undeclared_metric"),
     "at": PlaceSchema.optional(),
@@ -21804,14 +22125,14 @@ export const UndeclaredMetricSchema: z.ZodType<UndeclaredMetric> = z.lazy(() =>
   }).strict()
 );
 
-export const UngroupCompositeSchema: z.ZodType<UngroupComposite> = z.lazy(() =>
+export const UngroupCompositeSchema: z.ZodType<UngroupComposite, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("ungroup"),
     "address": ModelAddressSchema,
   }).strict()
 );
 
-export const UnknownAddressSchema: z.ZodType<UnknownAddress> = z.lazy(() =>
+export const UnknownAddressSchema: z.ZodType<UnknownAddress, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_address"),
     "at": PlaceSchema.optional(),
@@ -21819,7 +22140,7 @@ export const UnknownAddressSchema: z.ZodType<UnknownAddress> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownCommandSchema: z.ZodType<UnknownCommand> = z.lazy(() =>
+export const UnknownCommandSchema: z.ZodType<UnknownCommand, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_command"),
     "at": PlaceSchema.optional(),
@@ -21827,7 +22148,7 @@ export const UnknownCommandSchema: z.ZodType<UnknownCommand> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownResultSchema: z.ZodType<UnknownResult> = z.lazy(() =>
+export const UnknownResultSchema: z.ZodType<UnknownResult, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_result"),
     "at": PlaceSchema.optional(),
@@ -21835,7 +22156,7 @@ export const UnknownResultSchema: z.ZodType<UnknownResult> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownRowSchema: z.ZodType<UnknownRow> = z.lazy(() =>
+export const UnknownRowSchema: z.ZodType<UnknownRow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_row"),
     "at": PlaceSchema.optional(),
@@ -21844,7 +22165,7 @@ export const UnknownRowSchema: z.ZodType<UnknownRow> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownRunSchema: z.ZodType<UnknownRun> = z.lazy(() =>
+export const UnknownRunSchema: z.ZodType<UnknownRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_run"),
     "at": PlaceSchema.optional(),
@@ -21852,7 +22173,7 @@ export const UnknownRunSchema: z.ZodType<UnknownRun> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownSchemaSchema: z.ZodType<UnknownSchema> = z.lazy(() =>
+export const UnknownSchemaSchema: z.ZodType<UnknownSchema, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_schema"),
     "at": PlaceSchema.optional(),
@@ -21860,7 +22181,7 @@ export const UnknownSchemaSchema: z.ZodType<UnknownSchema> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownSelectorSchema: z.ZodType<UnknownSelector> = z.lazy(() =>
+export const UnknownSelectorSchema: z.ZodType<UnknownSelector, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_selector"),
     "at": PlaceSchema.optional(),
@@ -21868,7 +22189,7 @@ export const UnknownSelectorSchema: z.ZodType<UnknownSelector> = z.lazy(() =>
   }).strict()
 );
 
-export const UnknownSideRunSchema: z.ZodType<UnknownSideRun> = z.lazy(() =>
+export const UnknownSideRunSchema: z.ZodType<UnknownSideRun, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unknown_side_run"),
     "at": PlaceSchema.optional(),
@@ -21876,21 +22197,21 @@ export const UnknownSideRunSchema: z.ZodType<UnknownSideRun> = z.lazy(() =>
   }).strict()
 );
 
-export const UnreachableTargetSchema: z.ZodType<UnreachableTarget> = z.lazy(() =>
+export const UnreachableTargetSchema: z.ZodType<UnreachableTarget, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "state": z.literal("unreachable"),
     "reason": z.string(),
   }).strict()
 );
 
-export const UnresolvedValueSchema: z.ZodType<UnresolvedValue> = z.lazy(() =>
+export const UnresolvedValueSchema: z.ZodType<UnresolvedValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("unresolved").optional(),
+    "kind": z.literal("unresolved").default("unresolved"),
     "text": z.string(),
   }).strict()
 );
 
-export const UnsupportedPlanSchema: z.ZodType<UnsupportedPlan> = z.lazy(() =>
+export const UnsupportedPlanSchema: z.ZodType<UnsupportedPlan, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("unsupported_plan"),
     "at": PlaceSchema.optional(),
@@ -21898,15 +22219,15 @@ export const UnsupportedPlanSchema: z.ZodType<UnsupportedPlan> = z.lazy(() =>
   }).strict()
 );
 
-export const UntilSchema: z.ZodType<Until> = z.lazy(() =>
+export const UntilSchema: z.ZodType<Until, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
-    "kind": z.literal("until").optional(),
+    "kind": z.literal("until").default("until"),
     "condition": ExpressionSchema,
     "limit": TimeValueSchema,
   }).strict()
 );
 
-export const UpdateCadenceSchema: z.ZodType<UpdateCadence> = z.lazy(() =>
+export const UpdateCadenceSchema: z.ZodType<UpdateCadence, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "every": z.number().int().safe().gt(0).max(9007199254740991),
     "from": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
@@ -21914,13 +22235,13 @@ export const UpdateCadenceSchema: z.ZodType<UpdateCadence> = z.lazy(() =>
   }).strict()
 );
 
-export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
+export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "at": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 );
 
-export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved> = z.lazy(() =>
+export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("update_not_saved"),
     "at": PlaceSchema.optional(),
@@ -21930,26 +22251,26 @@ export const UpdateNotSavedSchema: z.ZodType<UpdateNotSaved> = z.lazy(() =>
   }).strict()
 );
 
-export const UpdateRuleSchema: z.ZodType<UpdateRule> = z.lazy(() =>
+export const UpdateRuleSchema: z.ZodType<UpdateRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)
 );
 
-export const UserPortSpecSchema: z.ZodType<UserPortSpec> = z.lazy(() =>
+export const UserPortSpecSchema: z.ZodType<UserPortSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "inputs": z.array(z.string()).optional(),
     "outputs": z.array(z.string()).optional(),
   }).strict()
 );
 
-export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule> = z.lazy(() =>
+export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, UpdateRuleSchema])
 );
 
-export const ValidationIndexSchema: z.ZodType<ValidationIndex> = z.lazy(() =>
+export const ValidationIndexSchema: z.ZodType<ValidationIndex, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([SequenceValueSchema, z.array(z.tuple([IndexNameSchema, ExpressionSchema])).min(1)])
 );
 
-export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(() =>
+export const ValidationPlacementSchema: z.ZodType<ValidationPlacement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "location": z.union([z.literal("live"), z.literal("ordinary")]),
     "reason": z.union([z.literal("within_budget"), z.literal("late"), z.literal("unqualified"), z.literal("unmeasured"), z.literal("over_budget"), z.literal("driver_occupied")]),
@@ -21957,14 +22278,14 @@ export const ValidationPlacementSchema: z.ZodType<ValidationPlacement> = z.lazy(
   }).strict()
 );
 
-export const ValidationTrialKeysSchema: z.ZodType<ValidationTrialKeys> = z.lazy(() =>
+export const ValidationTrialKeysSchema: z.ZodType<ValidationTrialKeys, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "identity": z.literal("base_id"),
     "entry_variables": z.array(z.string()).optional(),
   }).strict()
 );
 
-export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =>
+export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.union([z.string().min(1), z.null()]).optional(),
     "variables": z.record(z.string(), ExpressionSchema).optional(),
@@ -21975,11 +22296,11 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
   }).strict()
 );
 
-export const ValidityReasonSchema: z.ZodType<ValidityReason> = z.lazy(() =>
+export const ValidityReasonSchema: z.ZodType<ValidityReason, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([FileDifferenceSchema, InputDifferenceSchema, OutputFormDifferenceSchema])
 );
 
-export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =>
+export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_above_maximum"),
     "at": PlaceSchema.optional(),
@@ -21987,11 +22308,11 @@ export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =
   }).strict()
 );
 
-export const ValueBaseSchema: z.ZodType<ValueBase> = z.lazy(() =>
+export const ValueBaseSchema: z.ZodType<ValueBase, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.union([z.literal("real"), z.literal("integer"), z.literal("boolean"), z.literal("text")])
 );
 
-export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =>
+export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_below_minimum"),
     "at": PlaceSchema.optional(),
@@ -21999,14 +22320,14 @@ export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =
   }).strict()
 );
 
-export const ValueMissingSchema: z.ZodType<ValueMissing> = z.lazy(() =>
+export const ValueMissingSchema: z.ZodType<ValueMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_missing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ValueNotAboveSchema: z.ZodType<ValueNotAbove> = z.lazy(() =>
+export const ValueNotAboveSchema: z.ZodType<ValueNotAbove, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_above"),
     "at": PlaceSchema.optional(),
@@ -22014,7 +22335,7 @@ export const ValueNotAboveSchema: z.ZodType<ValueNotAbove> = z.lazy(() =>
   }).strict()
 );
 
-export const ValueNotBelowSchema: z.ZodType<ValueNotBelow> = z.lazy(() =>
+export const ValueNotBelowSchema: z.ZodType<ValueNotBelow, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_below"),
     "at": PlaceSchema.optional(),
@@ -22022,14 +22343,14 @@ export const ValueNotBelowSchema: z.ZodType<ValueNotBelow> = z.lazy(() =>
   }).strict()
 );
 
-export const ValueNotExpectedSchema: z.ZodType<ValueNotExpected> = z.lazy(() =>
+export const ValueNotExpectedSchema: z.ZodType<ValueNotExpected, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_expected"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ValueNotOneOfSchema: z.ZodType<ValueNotOneOf> = z.lazy(() =>
+export const ValueNotOneOfSchema: z.ZodType<ValueNotOneOf, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_one_of"),
     "at": PlaceSchema.optional(),
@@ -22037,14 +22358,14 @@ export const ValueNotOneOfSchema: z.ZodType<ValueNotOneOf> = z.lazy(() =>
   }).strict()
 );
 
-export const ValueNotValidSchema: z.ZodType<ValueNotValid> = z.lazy(() =>
+export const ValueNotValidSchema: z.ZodType<ValueNotValid, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_not_valid"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const ValueTypeSchema: z.ZodType<ValueType> = z.lazy(() =>
+export const ValueTypeSchema: z.ZodType<ValueType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "base": ValueBaseSchema,
     "shape": z.array(z.number().int().safe().gt(0)).optional(),
@@ -22053,14 +22374,14 @@ export const ValueTypeSchema: z.ZodType<ValueType> = z.lazy(() =>
   }).strict()
 );
 
-export const ValueWrongTypeSchema: z.ZodType<ValueWrongType> = z.lazy(() =>
+export const ValueWrongTypeSchema: z.ZodType<ValueWrongType, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("value_wrong_type"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VariableSchema: z.ZodType<Variable> = z.lazy(() =>
+export const VariableSchema: z.ZodType<Variable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
     "name": z.string(),
@@ -22072,70 +22393,70 @@ export const VariableSchema: z.ZodType<Variable> = z.lazy(() =>
   }).strict()
 );
 
-export const VariableBindingSchema: z.ZodType<VariableBinding> = z.lazy(() =>
+export const VariableBindingSchema: z.ZodType<VariableBinding, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "variable": NameSchema,
     "select": z.record(NameSchema, z.union([CoordinateScalarSchema, IndexSelectionSchema])).optional(),
   }).strict()
 );
 
-export const VariantRunsSchema: z.ZodType<VariantRuns> = z.lazy(() =>
+export const VariantRunsSchema: z.ZodType<VariantRuns, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("variant"),
     "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
-export const VenueBusySchema: z.ZodType<VenueBusy> = z.lazy(() =>
+export const VenueBusySchema: z.ZodType<VenueBusy, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_busy"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueClosingSchema: z.ZodType<VenueClosing> = z.lazy(() =>
+export const VenueClosingSchema: z.ZodType<VenueClosing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_closing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueExpiredSchema: z.ZodType<VenueExpired> = z.lazy(() =>
+export const VenueExpiredSchema: z.ZodType<VenueExpired, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_expired"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueFenceUnreadableSchema: z.ZodType<VenueFenceUnreadable> = z.lazy(() =>
+export const VenueFenceUnreadableSchema: z.ZodType<VenueFenceUnreadable, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_unavailable"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueFencedSchema: z.ZodType<VenueFenced> = z.lazy(() =>
+export const VenueFencedSchema: z.ZodType<VenueFenced, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_fenced"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueInitializedSchema: z.ZodType<VenueInitialized> = z.lazy(() =>
+export const VenueInitializedSchema: z.ZodType<VenueInitialized, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_initialized"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueNotClosingSchema: z.ZodType<VenueNotClosing> = z.lazy(() =>
+export const VenueNotClosingSchema: z.ZodType<VenueNotClosing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_not_closing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VenueObservationSchema: z.ZodType<VenueObservation> = z.lazy(() =>
+export const VenueObservationSchema: z.ZodType<VenueObservation, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "status": z.string().min(1),
     "started_at_ms": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
@@ -22143,14 +22464,14 @@ export const VenueObservationSchema: z.ZodType<VenueObservation> = z.lazy(() =>
   }).strict()
 );
 
-export const VenueUninitializedSchema: z.ZodType<VenueUninitialized> = z.lazy(() =>
+export const VenueUninitializedSchema: z.ZodType<VenueUninitialized, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("session_uninitialized"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const VersionNoticeSchema: z.ZodType<VersionNotice> = z.lazy(() =>
+export const VersionNoticeSchema: z.ZodType<VersionNotice, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.array(CodeDifferenceSchema).optional(),
     "outside_computation": z.array(CodeDifferenceSchema).optional(),
@@ -22159,11 +22480,11 @@ export const VersionNoticeSchema: z.ZodType<VersionNotice> = z.lazy(() =>
   }).strict()
 );
 
-export const WeightPartSchema: z.ZodType<WeightPart> = z.lazy(() =>
+export const WeightPartSchema: z.ZodType<WeightPart, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.number().finite().min(0)
 );
 
-export const WeightedSetTrialsSchema: z.ZodType<WeightedSetTrials> = z.lazy(() =>
+export const WeightedSetTrialsSchema: z.ZodType<WeightedSetTrials, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("weighted"),
     "weights": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), WeightPartSchema).optional(),
@@ -22171,19 +22492,19 @@ export const WeightedSetTrialsSchema: z.ZodType<WeightedSetTrials> = z.lazy(() =
   }).strict()
 );
 
-export const WholeDimensionsSchema: z.ZodType<WholeDimensions> = z.lazy(() =>
+export const WholeDimensionsSchema: z.ZodType<WholeDimensions, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "parameter": z.string().min(1),
   }).strict()
 );
 
-export const WindowSchema: z.ZodType<Window> = z.lazy(() =>
+export const WindowSchema: z.ZodType<Window, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "spans": z.array(z.union([WindowEpochSchema, WindowIntervalSchema, WindowMomentSchema])),
   }).strict()
 );
 
-export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =>
+export const WindowArrangementSchema: z.ZodType<WindowArrangement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "mode": z.union([z.literal("map"), z.literal("both"), z.literal("details")]),
     "primaryView": ProjectWindowViewSchema,
@@ -22209,7 +22530,7 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
   }).strict()
 );
 
-export const WindowEpochSchema: z.ZodType<WindowEpoch> = z.lazy(() =>
+export const WindowEpochSchema: z.ZodType<WindowEpoch, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("epoch"),
     "epoch": z.string(),
@@ -22217,7 +22538,7 @@ export const WindowEpochSchema: z.ZodType<WindowEpoch> = z.lazy(() =>
   }).strict()
 );
 
-export const WindowEpochAnchorSchema: z.ZodType<WindowEpochAnchor> = z.lazy(() =>
+export const WindowEpochAnchorSchema: z.ZodType<WindowEpochAnchor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("epoch"),
     "epoch": z.string(),
@@ -22226,7 +22547,7 @@ export const WindowEpochAnchorSchema: z.ZodType<WindowEpochAnchor> = z.lazy(() =
   }).strict()
 );
 
-export const WindowIntervalSchema: z.ZodType<WindowInterval> = z.lazy(() =>
+export const WindowIntervalSchema: z.ZodType<WindowInterval, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("interval"),
     "start": WindowPositionSchema,
@@ -22234,48 +22555,48 @@ export const WindowIntervalSchema: z.ZodType<WindowInterval> = z.lazy(() =>
   }).strict()
 );
 
-export const WindowMomentSchema: z.ZodType<WindowMoment> = z.lazy(() =>
+export const WindowMomentSchema: z.ZodType<WindowMoment, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("moment"),
     "at": WindowPositionSchema,
   }).strict()
 );
 
-export const WindowMustReconnectSchema: z.ZodType<WindowMustReconnect> = z.lazy(() =>
+export const WindowMustReconnectSchema: z.ZodType<WindowMustReconnect, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("window_must_reconnect"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WindowPositionSchema: z.ZodType<WindowPosition> = z.lazy(() =>
+export const WindowPositionSchema: z.ZodType<WindowPosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "anchor": z.union([WindowTrialAnchorSchema, WindowEpochAnchorSchema]),
     "offset": z.union([TimeValueSchema, z.union([CallValueSchema, DrawValueSchema, NameValueSchema, UnresolvedValueSchema]), z.null()]).optional(),
   }).strict()
 );
 
-export const WindowRelativePositionSchema: z.ZodType<WindowRelativePosition> = z.lazy(() =>
+export const WindowRelativePositionSchema: z.ZodType<WindowRelativePosition, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "offset": z.union([TimeValueSchema, z.union([CallValueSchema, DrawValueSchema, NameValueSchema, UnresolvedValueSchema])]),
   }).strict()
 );
 
-export const WindowTrialAnchorSchema: z.ZodType<WindowTrialAnchor> = z.lazy(() =>
+export const WindowTrialAnchorSchema: z.ZodType<WindowTrialAnchor, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("trial"),
     "edge": z.union([z.literal("start"), z.literal("end")]),
   }).strict()
 );
 
-export const WireElementSchema: z.ZodType<WireElement> = z.lazy(() =>
+export const WireElementSchema: z.ZodType<WireElement, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
   }).strict()
 );
 
-export const WireSpecSchema: z.ZodType<WireSpec> = z.lazy(() =>
+export const WireSpecSchema: z.ZodType<WireSpec, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")), z.null()]).optional(),
     "source_node": z.string(),
@@ -22286,75 +22607,75 @@ export const WireSpecSchema: z.ZodType<WireSpec> = z.lazy(() =>
   }).strict()
 );
 
-export const WorkerExitedSchema: z.ZodType<WorkerExited> = z.lazy(() =>
+export const WorkerExitedSchema: z.ZodType<WorkerExited, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_exit"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerImportFailedSchema: z.ZodType<WorkerImportFailed> = z.lazy(() =>
+export const WorkerImportFailedSchema: z.ZodType<WorkerImportFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_import_failed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerInterruptedSchema: z.ZodType<WorkerInterrupted> = z.lazy(() =>
+export const WorkerInterruptedSchema: z.ZodType<WorkerInterrupted, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_interrupted"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerLaunchFailedSchema: z.ZodType<WorkerLaunchFailed> = z.lazy(() =>
+export const WorkerLaunchFailedSchema: z.ZodType<WorkerLaunchFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_launch_failed"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerLostSchema: z.ZodType<WorkerLost> = z.lazy(() =>
+export const WorkerLostSchema: z.ZodType<WorkerLost, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_lost"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerResultMissingSchema: z.ZodType<WorkerResultMissing> = z.lazy(() =>
+export const WorkerResultMissingSchema: z.ZodType<WorkerResultMissing, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_result_missing"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerSignalSchema: z.ZodType<WorkerSignal> = z.lazy(() =>
+export const WorkerSignalSchema: z.ZodType<WorkerSignal, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_signal"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const WorkerSpawnFailedSchema: z.ZodType<WorkerSpawnFailed> = z.lazy(() =>
+export const WorkerSpawnFailedSchema: z.ZodType<WorkerSpawnFailed, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "code": z.literal("worker_spawn"),
     "at": PlaceSchema.optional(),
   }).strict()
 );
 
-export const _SizeSchema: z.ZodType<_Size> = z.lazy(() =>
+export const _SizeSchema: z.ZodType<_Size, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.number().finite().gt(0)
 );
 
-export const feedbax__contracts__side_run__SideRunPatches__1Schema: z.ZodType<feedbax__contracts__side_run__SideRunPatches__1> = z.lazy(() =>
+export const feedbax__contracts__side_run__SideRunPatches__1Schema: z.ZodType<feedbax__contracts__side_run__SideRunPatches__1, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string(), PatchValueSchema)
 );
 
-export const feedbax__contracts__side_run__SideRunPatches__2Schema: z.ZodType<feedbax__contracts__side_run__SideRunPatches__2> = z.lazy(() =>
+export const feedbax__contracts__side_run__SideRunPatches__2Schema: z.ZodType<feedbax__contracts__side_run__SideRunPatches__2, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.record(z.string(), PatchValueSchema).refine((entries) => Object.keys(entries).length >= 1, { message: 'expected at least 1 entries' })
 );
 
-export const feedbax__contracts__studio_project__RenameMemberSchema: z.ZodType<feedbax__contracts__studio_project__RenameMember> = z.lazy(() =>
+export const feedbax__contracts__studio_project__RenameMemberSchema: z.ZodType<feedbax__contracts__studio_project__RenameMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "kind": z.literal("rename"),
     "family": KeyedFamilySchema,
@@ -22364,7 +22685,7 @@ export const feedbax__contracts__studio_project__RenameMemberSchema: z.ZodType<f
   }).strict()
 );
 
-export const feedbax__contracts__task_structure__RenameMemberSchema: z.ZodType<feedbax__contracts__task_structure__RenameMember> = z.lazy(() =>
+export const feedbax__contracts__task_structure__RenameMemberSchema: z.ZodType<feedbax__contracts__task_structure__RenameMember, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "op": z.literal("rename"),
     "member": MemberSchema,
@@ -22781,6 +23102,7 @@ export interface ContractTypeMap {
   NoFailedOpening: NoFailedOpening;
   NoFeedbax: NoFeedbax;
   NoRequest: NoRequest;
+  NoResponse: NoResponse;
   NoResumableCheckpoint: NoResumableCheckpoint;
   NoScriptedWindows: NoScriptedWindows;
   NoSpace: NoSpace;
@@ -23249,6 +23571,8 @@ export interface ContractTypeMap {
   StudioDocumentChoice: StudioDocumentChoice;
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
   StudioDrawValue: StudioDrawValue;
+  StudioEntryKeys: StudioEntryKeys;
+  StudioEntryRange: StudioEntryRange;
   StudioErrorReport: StudioErrorReport;
   StudioEvaluateStep: StudioEvaluateStep;
   StudioEvaluateValueSource: StudioEvaluateValueSource;
@@ -23467,12 +23791,13 @@ export interface ContractTypeMap {
   StudioSetFieldEntry: StudioSetFieldEntry;
   StudioSetIndex: StudioSetIndex;
   StudioSetIndexValue: StudioSetIndexValue;
-  StudioSetMember: StudioSetMember;
   StudioSetMemberValue: StudioSetMemberValue;
   StudioSetMembers: StudioSetMembers;
   StudioSetMembersRequest: StudioSetMembersRequest;
   StudioSetPlace: StudioSetPlace;
   StudioSetPlacedMember: StudioSetPlacedMember;
+  StudioSetTrialFit: StudioSetTrialFit;
+  StudioSetTrialFitRequest: StudioSetTrialFitRequest;
   StudioSetUse: StudioSetUse;
   StudioSetVariable: StudioSetVariable;
   StudioSetVariableOrigin: StudioSetVariableOrigin;
@@ -23731,7 +24056,7 @@ export interface ContractTypeMap {
 
 export type ContractName = keyof ContractTypeMap;
 
-export const contractSchemas: { readonly [K in ContractName]: z.ZodType<ContractTypeMap[K]> } = {
+export const contractSchemas: { readonly [K in ContractName]: z.ZodType<ContractTypeMap[K], z.ZodTypeDef, unknown> } = {
   AcausalConnectionSpec: AcausalConnectionSpecSchema,
   AcausalGraphSpec: AcausalGraphSpecSchema,
   AcceleratorUnavailable: AcceleratorUnavailableSchema,
@@ -24139,6 +24464,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NoFailedOpening: NoFailedOpeningSchema,
   NoFeedbax: NoFeedbaxSchema,
   NoRequest: NoRequestSchema,
+  NoResponse: NoResponseSchema,
   NoResumableCheckpoint: NoResumableCheckpointSchema,
   NoScriptedWindows: NoScriptedWindowsSchema,
   NoSpace: NoSpaceSchema,
@@ -24607,6 +24933,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioDocumentChoice: StudioDocumentChoiceSchema,
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
   StudioDrawValue: StudioDrawValueSchema,
+  StudioEntryKeys: StudioEntryKeysSchema,
+  StudioEntryRange: StudioEntryRangeSchema,
   StudioErrorReport: StudioErrorReportSchema,
   StudioEvaluateStep: StudioEvaluateStepSchema,
   StudioEvaluateValueSource: StudioEvaluateValueSourceSchema,
@@ -24825,12 +25153,13 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetFieldEntry: StudioSetFieldEntrySchema,
   StudioSetIndex: StudioSetIndexSchema,
   StudioSetIndexValue: StudioSetIndexValueSchema,
-  StudioSetMember: StudioSetMemberSchema,
   StudioSetMemberValue: StudioSetMemberValueSchema,
   StudioSetMembers: StudioSetMembersSchema,
   StudioSetMembersRequest: StudioSetMembersRequestSchema,
   StudioSetPlace: StudioSetPlaceSchema,
   StudioSetPlacedMember: StudioSetPlacedMemberSchema,
+  StudioSetTrialFit: StudioSetTrialFitSchema,
+  StudioSetTrialFitRequest: StudioSetTrialFitRequestSchema,
   StudioSetUse: StudioSetUseSchema,
   StudioSetVariable: StudioSetVariableSchema,
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,

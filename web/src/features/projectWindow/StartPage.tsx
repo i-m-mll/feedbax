@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, FolderOpen, Plus, Search } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { createProjectFolder, deleteProjectFolder, listProjectExamples, listProjectFolders } from '@/api/projectFolders';
+import { call } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioDateTime, studioFormat, studioName, studioReason, type StudioNameId,
@@ -59,7 +59,7 @@ function NameDialog({ naming, onChange, onClose }: { naming: Naming; onChange(na
   const [invalid, setInvalid] = useState(false);
   const problemId = useId();
   const create = useMutation({
-    mutationFn: ({ name, example }: Naming) => createProjectFolder({ name, example: example?.id }),
+    mutationFn: ({ name, example }: Naming) => call('newProject', { name, example: example?.id }, {}),
     onSuccess: (document) => window.location.assign(projectHref(document.snapshot.project_id)),
   });
   const busy = create.isPending || create.isSuccess;
@@ -95,7 +95,7 @@ function NameDialog({ naming, onChange, onClose }: { naming: Naming; onChange(na
 function DeleteDialog({ project, onClose }: { project: StudioProjectListEntry; onClose(): void }) {
   const queries = useQueryClient();
   const remove = useMutation({
-    mutationFn: () => deleteProjectFolder(project.project_id),
+    mutationFn: () => call('deleteProject', {}, { project: project.project_id }),
     onSuccess: async () => {
       await queries.invalidateQueries({ queryKey: projectsKey });
       onClose();
@@ -143,8 +143,8 @@ function folderName(folder: string) {
  * recently modified first. Opening a project, or making one, is the only way out.
  */
 export function StartPage() {
-  const projects = useQuery({ queryKey: projectsKey, queryFn: ({ signal }) => listProjectFolders(signal) });
-  const examples = useQuery({ queryKey: ['studio-project-examples'], queryFn: ({ signal }) => listProjectExamples(signal) });
+  const projects = useQuery({ queryKey: projectsKey, queryFn: ({ signal }) => call('listProjects', {}, { signal }) });
+  const examples = useQuery({ queryKey: ['studio-project-examples'], queryFn: async ({ signal }) => (await call('listProjectExamples', {}, { signal })).examples });
   const [filter, setFilter] = useState('');
   const [naming, setNaming] = useState<Naming>();
   const [deleting, setDeleting] = useState<StudioProjectListEntry>();

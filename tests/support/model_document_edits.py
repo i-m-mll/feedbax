@@ -26,7 +26,7 @@ class _Project:
         self.client = TestClient(create_app(projects_dir=tmp_path))
 
     def snapshot(self):
-        response = self.client.get(URL)
+        response = self.client.post(URL + "/op/readProject", json={})
         assert response.status_code == 200, response.text
         return response.json()
 
@@ -52,7 +52,7 @@ class _Project:
 
     def model_edit(self, operation, *, step=None, chosen=(), files=(), document="model", choice=None):
         snapshot = self.snapshot()
-        return self.client.post(f"{URL}/model/edit", json={
+        return self.client.post(f"{URL}/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": document, "command": {"operation": operation}, "chosen_steps": list(chosen),
             "files": list(files), "store_choice": choice, **({"step": step} if step else {}),
@@ -72,7 +72,7 @@ class _Project:
         return result
 
     def fields(self, step, edit, document="model", **body):
-        response = self.client.post(f"{URL}/model/fields", json={
+        response = self.client.post(f"{URL}/op/readModelFields", json={
             "revision": self.snapshot()["revision"], "document": document, "owner": PLANT, "run": self.run(step),
             "address": MASS, "edit": edit, **body,
         })

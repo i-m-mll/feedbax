@@ -1802,9 +1802,9 @@ def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordin
     try:
         chosen = choose(rule, runs, coordinates=lambda run: run[1], producer="this step", ranked=False)
     except RuleRefusal as refusal:
-        return StudioRunRuleCheck(total=len(runs), result=StudioRunRuleRefused(reason=refusal.detail, span=refusal.span))
+        return StudioRunRuleCheck(total=len(runs), result=StudioRunRuleRefused(kind="refused", reason=refusal.detail, span=refusal.span))
     return StudioRunRuleCheck(
-        total=len(runs), result=StudioRunRuleChosen(runs=[row for row, _ in chosen.rows], count=len(chosen.rows)),
+        total=len(runs), result=StudioRunRuleChosen(kind="chosen", runs=[row for row, _ in chosen.rows], count=len(chosen.rows)),
     )
 
 
@@ -2812,7 +2812,7 @@ class ProjectPlanService:
             )
         except RuleRefusal as refusal:
             return StudioRunRuleCheck(
-                total=len(rows), metric_names=metrics, result=StudioRunRuleRefused(reason=refusal.detail, span=refusal.span),
+                total=len(rows), metric_names=metrics, result=StudioRunRuleRefused(kind="refused", reason=refusal.detail, span=refusal.span),
             )
         best = chosen.best
         groups = {tuple(coordinates[id(row)][axis].value_id for axis in best.per) for row in chosen.rows} if best else ()
@@ -2830,6 +2830,7 @@ class ProjectPlanService:
                 )) if isinstance(row, PlannedRun) else None
             ))
         return StudioRunRuleCheck(total=len(rows), metric_names=metrics, result=StudioRunRuleChosen(
+            kind="chosen",
             runs=[row.key.row for row in members],
             count=best.count * len(groups) if best else len(members),
             conditional=bool(chosen.conditions),
@@ -2842,7 +2843,6 @@ class ProjectPlanService:
         """
         from feedbax.web.services.trial_scope import file_value
         from feedbax.web.services.project_folder import preview_authored_files
-        from feedbax.web.services.authored_scope import preview_plan
 
         view = self.read(project_id, revision=body.revision, steps={(body.variant, body.step)})
         before = view.settled.plan
@@ -2888,8 +2888,8 @@ class ProjectPlanService:
         file = file_value(address, authored, (*at, "where"), frozen.model_dump(mode="json", exclude_unset=True))
         if selection.checkpoint is None:
             file.patches.extend(file_value(address, authored, (*at, "checkpoint"), "last").patches)
-        after = preview_plan(
-            self.folders, view.settled, preview_authored_files(project, [file]), steps={(body.variant, body.step)},
+        after = self.folders.candidate(view.settled, preview_authored_files(project, [file])).plan(
+            {(body.variant, body.step)},
         )
         selected = {
             run.key: run for run in after.runs

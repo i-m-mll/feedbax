@@ -15,7 +15,7 @@ async function open(page: Page, request: APIRequestContext, weight: StoredExpres
   const { snapshot } = await seedManagedProject(request, await drawPartsWeighted(weight));
   const writes: unknown[] = [];
   page.on('request', (sent) => {
-    if (sent.method() === 'POST' && sent.url().endsWith('/authoring/trials') && sent.postDataJSON()?.change) writes.push(sent.postDataJSON().change);
+    if (sent.method() === 'POST' && sent.url().endsWith('/op/readTrialAuthoring') && sent.postDataJSON()?.change) writes.push(sent.postDataJSON().change);
   });
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();

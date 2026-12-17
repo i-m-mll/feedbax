@@ -310,7 +310,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     assert by_request[plan.elements[ElementKey(analyze.key, "direct_profile")].request_id]["state"] == "succeeded"
 
     with TestClient(create_app(projects_dir=projects)) as client:
-        response = client.post("/api/projects/mapped/authoring/analyze", json={
+        response = client.post("/api/projects/mapped/op/readAnalyzeAuthoring", json={
             "revision": review.revision,
             "key": {"variant": analyze.key.variant, "step": analyze.key.step, "row": analyze.key.row},
         })

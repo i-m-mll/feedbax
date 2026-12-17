@@ -197,6 +197,7 @@ class _Reader:
         self.spans[()] = _span(node)
         if node.data == "sweep":
             return SweepList(
+                kind="list",
                 members=tuple(
                     self.expr(item, ("members", i)) for i, item in enumerate(node.children)
                 )
@@ -221,7 +222,7 @@ class _Reader:
             draw = self.expr(arguments[0], ("draw",))
             if not isinstance(draw, DrawValue):
                 _fail(arguments[0], ProblemCode.TYPE_MISMATCH, "Sample requires a draw.", ("draw",))
-            return SweepSample(draw=draw, count=count.value)
+            return SweepSample(kind="sample", draw=draw, count=count.value)
         return self.expr(node, ())
 
     def expr(self, node: Tree, path: NodePath) -> Expression:

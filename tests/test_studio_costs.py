@@ -162,7 +162,7 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
     save_project(root, Project.model_validate(raw), name=NAME)
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        revision = client.get(URL).json()["revision"]
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
         first = _plan(client, revision)
         assert len(first["evaluations"]) == 4
         assert ("refused", "/evaluation_type") in {(placed(problem, "step"), placed(problem, "path")) for problem in first["problems"]}
@@ -194,17 +194,17 @@ def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypat
     monkeypatch.setattr(canonical_evaluate, "decode_rollout_request", counted)
     monkeypatch.setattr(project_plan, "decode_rollout_request", counted)
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        plan = _plan(client, client.get(URL).json()["revision"])
+        plan = _plan(client, client.post(URL + "/op/readProject", json={}).json()["revision"])
     assert len(plan["evaluations"]) == 4 and not decoded, decoded
     problems = [(placed(problem, "step"), placed(problem, "path")) for problem in plan["problems"] if placed(problem, "step") == "refused"]
     assert problems == [("refused", "/evaluation_type")], problems
 
 
 _STEP_READS = {
-    "train-form": ("authoring/train/train-0", "train-0", 1),
-    "task": ("authoring/trials", "train-0", 1),
-    "conditions": ("authoring/trials", "evaluate-0", 1),
-    "analysis": ("authoring/analyze", "wide-analysis-0", 3),
+    "train-form": ("op/readTrainAuthoring", "train-0", 1),
+    "task": ("op/readTrialAuthoring", "train-0", 1),
+    "conditions": ("op/readTrialAuthoring", "evaluate-0", 1),
+    "analysis": ("op/readAnalyzeAuthoring", "wide-analysis-0", 3),
 }
 """Each read's route, its step, and the number of requests that step makes."""
 
@@ -224,8 +224,8 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
                 assert shown.status_code == 200, shown.text
             with _compiled(composed[steps]) as work:
                 response = client.post(f"{URL}/{path}", json={
-                    "revision": revision, ("key" if path.endswith("analyze") else "run"): _row(step),
-                })
+                    "revision": revision, ("key" if path.endswith("AnalyzeAuthoring") else "run"): _row(step),
+                } | ({"step": step} if path.endswith("readTrainAuthoring") else {}))
             assert response.status_code == 200, response.text
         assert work["resolve"] <= resolves, work
         assert work["lower_analyze"] <= (read == "analysis") and work["encode_request"] <= requests, work
@@ -242,7 +242,8 @@ def test_a_field_edit_reads_the_saved_plan_once(tmp_path, monkeypatch):
     with studio(tmp_path, SMALL) as (client, _, revision):
         _plan(client, revision)
         reads.clear()
-        response = client.post(f"{URL}/authoring/train/train-0/fields", json={
+        response = client.post(f"{URL}/op/readTrainFields", json={
+            "step": "train-0",
             "revision": revision, "run": _row("train-0"), "field": "/seed", "edit": {"kind": "text", "text": "7"},
         })
     assert response.status_code == 200 and response.json()["files"], response.text
@@ -297,7 +298,7 @@ def test_a_report_file_compiles_nothing_and_opens_each_object_once_whatever_the_
             for number in range(1, revisions):
                 project.steps["train-0"].label = f"Train 0, saved {number}"
                 save_project(root / NAME, project)
-                revision = client.get(URL).json()["revision"]
+                revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
                 _plan(client, revision)
                 seen.add(revision)
             assert len(seen) == revisions
@@ -687,7 +688,7 @@ def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_res
             for number in range(revisions):
                 project.steps["train"].label = f"Train, saved {number}"
                 save_project(root / "branching", project)
-                assert client.get("/api/projects/branching").status_code == 200
+                assert client.post("/api/projects/branching/op/readProject", json={}).status_code == 200
                 client.app.state.project_folders.read_plan("branching", revision=None)
             project.steps["train"].label = "Train, resumed"
             save_project(root / "branching", project)
@@ -842,7 +843,7 @@ def test_a_train_runs_read_dropped_at_any_wait_starts_no_check_and_the_next_read
             yield
 
     with studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         service = client.app.state.project_plan
         monkeypatch.setattr(service.jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
             AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
@@ -941,7 +942,7 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
     by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"])
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        revision = client.get(URL).json()["revision"]
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
         row = client.app.state.project_folders.read_plan(NAME, revision=revision, steps={("compare", "fit")}).plan
         row = next(planned.key.row for planned in row.rows if (planned.key.variant, planned.key.step) == ("compare", "fit"))
         owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
@@ -953,17 +954,16 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
             "document": fit["base"]["inline"]["trial_documents"]["model"]["document"], "owner": owner,
         }
         with counting(by_step) as read:
-            assert client.post(f"{URL}/model/fields", json=body).status_code == 200
+            assert client.post(f"{URL}/op/readModelFields", json=body).status_code == 200
         with counting(by_step) as edited:
-            narrowed = client.post(f"{URL}/model/fields", json=body | {
+            narrowed = client.post(f"{URL}/op/readModelFields", json=body | {
                 "address": field.model_dump(mode="json"), "edit": {"kind": "text", "text": "3"}, "chosen_steps": ["fit"],
             })
             assert narrowed.status_code == 200, narrowed.text
     assert dict(read["CompileSession._step"].inputs) == {}
-    # The edit's store choice then reads the whole plan (`choose_prepared_edit`); each step still compiles once.
-    assert dict(edited["CompileSession._step"].inputs) == dict.fromkeys(
-        (("compare", "other"), ("base", "fit"), ("base", "other")), 1,
-    )
+    # The users are read from every step of the run's variant; the store choice reads only the steps naming what
+    # each store changes, all of them in that variant.
+    assert dict(edited["CompileSession._step"].inputs) == {("compare", "other"): 1}
     choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
     assert choices["selected_readers"]["steps"] == ["fit"]
 
@@ -1508,7 +1508,7 @@ def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete
     with _held_steps(monkeypatch) as release, TestClient(create_app(
         projects_dir=tmp_path / "projects", automatic_run="off",
     )) as client:
-        opened = client.get(f"/api/projects/{project}").json()
+        opened = client.post(f"/api/projects/{project}/op/readProject", json={}).json()
         project, revision = opened["project_id"], opened["revision"]
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as compiled_steps, counting(compose_step) as counts:
             reply = client.get(f"/api/projects/{project}/plan-structure", params={"revision": revision})
@@ -1549,7 +1549,7 @@ def test_a_step_read_of_the_plan_structure_is_that_steps_event(tmp_path, monkeyp
 
     _branching_folder(tmp_path / "projects")
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
-        opened = client.get("/api/projects/branching").json()
+        opened = client.post("/api/projects/branching/op/readProject", json={}).json()
         project, revision = opened["project_id"], opened["revision"]
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as compiled_steps:
             reply = client.get(f"/api/projects/{project}/plan-step", params={
@@ -2018,7 +2018,7 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
         first_compile()
         calls.clear()
         with TestClient(create_app(projects_dir=folders, automatic_run="off")) as client:
-            revision = client.get(f"/api/projects/{session.project}").json()["revision"]
+            revision = client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
             calls.clear()
             with _opened(store, monkeypatch) as opened:
                 whole_train_runs(client, session.project, revision)
@@ -2041,7 +2041,7 @@ def test_a_plan_read_states_where_each_attempt_runs_and_what_it_allows_with_no_r
     controller = FailedOpenings(tmp_path / "controller")
     owner = CountedOwner((controller.driver.root,))
     with studio(tmp_path / "projects", LARGE, owner) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
         requests = {run.key.step: run.request_id for run in settled.plan.runs}
 
@@ -2110,11 +2110,11 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
 
     monkeypatch.setattr(HostClient, "_call", counted)
     with _session(tmp_path, inline_host, monkeypatch, producer_kept=kept, twin=twin) as session:
-        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
         whole_train_runs(session.client, session.project, revision)
         counts = []
         for name, submitted, again in ((("first", steps, False), ("again", ("analyze",), True))):
-            revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+            revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
             calls.clear()
             response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
                 "revision": revision, "token": token(f"{session.project}-{kept}-{name}"), "again": again,
@@ -2160,16 +2160,16 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     with studio(tmp_path, SMALL) as (client, _, revision):
         # Beside the Trains, Evaluates fed by them and Analyses: a Train with no Objective, which cannot run, and a
         # Train whose run failed.
-        project = client.get(URL).json()
+        project = client.post(URL + "/op/readProject", json={}).json()
         steps = project["project"]["steps"]
         unrunnable = deepcopy(steps["train-0"])
         del unrunnable["base"]["inline"]["trial_documents"]["objective"]
         failing = deepcopy(steps["train-0"])
         failing["base"]["inline"]["seed"] = 99
-        added = client.post(f"{URL}/files", json={"revision": revision, "files": [
+        added = client.post(f"{URL}/op/createProjectFiles", json={"revision": revision, "files": [
             {"kind": "step", "id": "unrunnable", "step": unrunnable}, {"kind": "step", "id": "failing", "step": failing},
         ]})
-        assert added.status_code == 201, added.text
+        assert added.status_code == 200, added.text
         revision = added.json()["revision"]
         settled = client.app.state.project_folders.read_plan(project["project_id"], revision=revision)
         (run,) = (run for run in settled.plan.runs if run.key.step == "failing")
@@ -2222,7 +2222,7 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
     from tests.support.host import wait_until
 
     with studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         whole_train_runs(client, project, revision)
         gates: list[Event] = []
         read = project_plan.read_settled_project_plan
@@ -2317,7 +2317,7 @@ def _rechecked(
     from tests.support.host import wait_until
 
     with studio(root, steps) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         service = client.app.state.project_plan
         requested_train_runs(client, project, revision)
         for edit in range(edits):
@@ -2421,7 +2421,7 @@ def _terminal_rechecked(
     from tests.support.checked_runs import requested_train_runs
 
     with studio(root, steps) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         service = client.app.state.project_plan
         requested_train_runs(client, project, revision)
         for edit in range(edits):
@@ -2477,7 +2477,7 @@ def test_a_window_that_asks_for_no_automatic_run_starts_none_and_keeps_none_from
 
     admitted: list[tuple] = []
     with studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         jobs = client.app.state.project_plan.jobs
         monkeypatch.setattr(jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
             AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
@@ -2526,7 +2526,7 @@ def test_a_save_that_changes_no_request_reads_no_status_and_an_event_reads_only_
     monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
     for steps in (SMALL, LARGE):
         with studio(tmp_path / str(steps), steps) as (client, _, revision):
-            project = client.get(URL).json()["project_id"]
+            project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
             wait_until(lambda: _drained(client))
@@ -2576,7 +2576,7 @@ def test_an_earlier_revisions_job_at_a_shown_rows_address_reads_that_row_again(t
     from tests.support.checked_runs import requested_train_runs
 
     with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         assert client.get("/api/jobs", params={"project": project}).status_code == 200
         requested_train_runs(client, project, revision)
         wait_until(lambda: _drained(client))
@@ -2646,7 +2646,7 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
         with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (
             client, _, revision,
         ), ExitStack() as stack:
-            project = client.get(URL).json()["project_id"]
+            project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
             remote = client.app.state.remote_runs
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
@@ -2705,7 +2705,7 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
         with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path / name.replace(" ", "-"), steps, machines) as (
             client, _, revision,
         ), ExitStack() as stack:
-            project = client.get(URL).json()["project_id"]
+            project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
             wait_until(lambda: _drained(client))
@@ -2745,7 +2745,7 @@ def _recorded_files(
     from feedbax.contracts.jobs import StudioPlanStepChecked
     from feedbax.validity import project_admission
 
-    project = client.get(URL).json()["project_id"]
+    project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
     folder = client.app.state.project_folders.read_plan(project, revision=None)
     root = folder.project_root
     (root / "data").mkdir()
@@ -2918,7 +2918,7 @@ def _retired_rows(
     from tests.support.checked_runs import requested_train_runs
 
     with studio(root, steps) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
         readers = {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
         requests = [
@@ -2975,7 +2975,7 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
     limit = 64
     """The reads after which the job stops reporting if the whole check has not ended."""
     with studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         service = client.app.state.project_plan
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
         request = next(run.request_id for run in settled.plan.runs if run.key.step == "train-0")
@@ -3038,7 +3038,7 @@ def _whole_check_calls(root: Path, steps: int, width: int) -> int:
 
     save_project(root / NAME, swept_project(steps, width))
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        opened = client.get(URL).json()
+        opened = client.post(URL + "/op/readProject", json={}).json()
         project, revision = opened["project_id"], opened["revision"]
         folders = client.app.state.project_folders
         folders.read_plan(project, revision=revision)
@@ -3076,7 +3076,7 @@ def _first_compile_calls(root: Path, steps: int, width: int, forget: Callable[[]
 
     save_project(root / NAME, swept_project(steps, width))
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        opened = client.get(URL).json()
+        opened = client.post(URL + "/op/readProject", json={}).json()
         forget()
         with _python_calls() as calls:
             client.app.state.project_folders.read_plan(opened["project_id"], revision=opened["revision"])
@@ -3186,7 +3186,7 @@ def _stepwise(root: Path, steps: int, monkeypatch) -> Iterator[tuple[TestClient,
     monkeypatch.setattr(CompileSession, "_step", held)
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
         try:
-            opened = client.get(URL).json()
+            opened = client.post(URL + "/op/readProject", json={}).json()
             project = opened["project_id"]
             asked = client.get(f"{URL}/train-runs", params={"revision": opened["revision"]})
             assert asked.status_code == 200, asked.text
@@ -3286,7 +3286,7 @@ def _admission_visits(root: Path, steps: int, asked: int, monkeypatch) -> int:
 
     save_project(root / NAME, swept_project(steps, 3))
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        opened = client.get(URL).json()
+        opened = client.post(URL + "/op/readProject", json={}).json()
         project, revision = opened["project_id"], opened["revision"]
         folders = client.app.state.project_folders
         plan = folders.read_plan(project, revision=revision).plan
@@ -3325,7 +3325,7 @@ def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(
     steps = LARGE
     with studio(tmp_path, steps) as (client, store, revision):
         jobs = client.app.state.job_service
-        settled = client.app.state.project_folders.read_plan(client.get(URL).json()["project_id"], revision=revision)
+        settled = client.app.state.project_folders.read_plan(client.post(URL + "/op/readProject", json={}).json()["project_id"], revision=revision)
         upstream = {("default", "train-1"), ("default", "evaluate-1")}
         shown = ("default", "velocity-analysis-1")
         checked = read_settled_project_plan(settled, jobs, steps=upstream)
@@ -3360,7 +3360,7 @@ def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_n
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     shown, read = ("default", "velocity-analysis-1"), {("default", "evaluate-1")}
     with studio(tmp_path, LARGE) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         view = ResultView(store)
         receipts = {ref.sha256 for ref in SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs().values()}
         composed: Counter[str] = Counter()
@@ -3414,7 +3414,7 @@ def test_a_stopped_checkpoint_is_one_host_call_and_starts_no_check(tmp_path, mon
         calls = []
         host = client.app.state.job_service.host
         monkeypatch.setattr(host, "stopped_checkpoint", lambda job_id, **scope: calls.append((job_id, scope)) or 3)
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         with counting(compose_step) as counts:
             reply = client.get(f"{URL}/jobs/job-1/stopped-checkpoint", params={"revision": revision})
     assert reply.status_code == 200 and reply.json() == {"at": 3}, reply.text
@@ -3883,7 +3883,7 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
     work = []
     for size in (SMALL, LARGE):
         with studio(tmp_path / str(size), size) as (client, store, revision):
-            project = client.get(URL).json()["project_id"]
+            project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
             client.app.state.project_folders.read_plan(project, revision=revision)
             composed: Counter[str] = Counter()
             # The first launch also fills caches the process keeps; the second is the one compared.
@@ -3896,7 +3896,7 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
     assert work[0] == work[1] and work[0][1].keys() == {"evaluate-0"}, work
 
     with studio(tmp_path / "read", SMALL) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         blobs = ImmutableArtifactBlobProvider(store)
         record = SideRunRecord(
             schema_version=SIDE_RUN_SCHEMA, step="evaluate-0", row="default", patches={"params.seed": SetValue(value=5)},
@@ -3952,7 +3952,7 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     with studio(tmp_path, SMALL) as (client, store, revision):
-        project = client.get(URL).json()["project_id"]
+        project = client.post(URL + "/op/readProject", json={}).json()["project_id"]
         view = ResultView(store)
         receipts = {ref.sha256 for ref in SuccessView(ImmutableArtifactBlobProvider(store)).attempt_refs().values()}
         composed: Counter[str] = Counter()
@@ -4062,7 +4062,7 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
         projects_dir=tmp_path / "projects", automatic_run="off", recorded_folders=lambda: recorded,
     )) as client:
         assert not locked and not sessions and not (tmp_path / "host").exists()
-        reply = client.get(f"/api/projects/{recorded[0].project_id}")
+        reply = client.post(f"/api/projects/{recorded[0].project_id}/op/readProject", json={})
         assert reply.status_code == 200, reply.text
     assert locked.keys() == {recorded[0].path}
 
@@ -4139,7 +4139,7 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
 
     with studio(root, steps) as (client, _, _):
         selectors = sorted({
-            name for name, step in client.get(URL).json()["project"]["steps"].items() if step["kind"] != "train"
+            name for name, step in client.post(URL + "/op/readProject", json={}).json()["project"]["steps"].items() if step["kind"] != "train"
         })
         with monkeypatch.context() as patch:
             patch.setattr(HostClient, "_call", counted_call)
@@ -4170,7 +4170,7 @@ def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_v
     for steps in (SMALL, LARGE):
         with studio(tmp_path / str(steps), steps) as (client, _, _):
             selectors = sorted({
-                name for name, step in client.get(URL).json()["project"]["steps"].items() if step["kind"] != "train"
+                name for name, step in client.post(URL + "/op/readProject", json={}).json()["project"]["steps"].items() if step["kind"] != "train"
             })
 
             def run(selectors=selectors, steps=steps) -> tuple[int, Counter[str]]:
@@ -4542,7 +4542,7 @@ def _cold_run_decodes(
                 patch.setattr(module, name, counted)
             run(*asked)
             ran = deepcopy(decoded)
-            shown = whole_train_runs(client, client.get(URL).json()["project_id"], None)["window_map"]["evaluations"]
+            shown = whole_train_runs(client, client.post(URL + "/op/readProject", json={}).json()["project_id"], None)["window_map"]["evaluations"]
             rows = {row["key"]["step"]: row["result"]["size_bytes"] for row in shown if row["key"]["step"] in asked}
             assert set(rows) == set(asked) and all(count == 1 for count in decoded["receipt"].values()), decoded
         out = io.StringIO()
@@ -4808,7 +4808,7 @@ def test_a_steps_trials_read_the_saved_results_of_the_runs_asked_alone(tmp_path,
 
         def details(runs: int, asked: int) -> int:
             project = f"runs-{runs}"
-            revision = client.get(f"/api/projects/{project}").json()["revision"]
+            revision = client.post(f"/api/projects/{project}/op/readProject", json={}).json()["revision"]
             plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
             rows = [row for row in plan.rows if row.key.step == "conditions"]
             assert len(rows) == runs
@@ -4875,9 +4875,9 @@ def test_an_analyze_reply_names_its_lists_and_a_picker_reads_the_range_it_asks_f
         save_project(tmp_path / name, Project.model_validate(raw), name=name)
         with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
             url = f"/api/projects/{name}"
-            body = {"revision": client.get(url).json()["revision"], "key": _row("analyze")}
+            body = {"revision": client.post(url + "/op/readProject", json={}).json()["revision"], "key": _row("analyze")}
             work.clear()
-            response = client.post(f"{url}/authoring/analyze", json=body)
+            response = client.post(f"{url}/op/readAnalyzeAuthoring", json=body)
             assert response.status_code == 200, response.text
             opened, reply = work.copy(), response.json()
             offered = [
@@ -4892,7 +4892,7 @@ def test_an_analyze_reply_names_its_lists_and_a_picker_reads_the_range_it_asks_f
             labelled = {}
             for asked in (10, 80):
                 work.clear()
-                answer = client.post(f"{url}/authoring/analyze-values", json=body | {
+                answer = client.post(f"{url}/op/readAnalyzeValues", json=body | {
                     "address": offered[0]["address"], "range": {"first": 0, "count": asked},
                 })
                 assert answer.status_code == 200, answer.text
@@ -4928,7 +4928,7 @@ def test_opening_an_analyze_step_reads_the_attempts_of_the_evaluates_it_stacks_a
             plan = client.app.state.project_folders.read_plan(NAME, revision=revision).plan
             (evaluate,) = (run.request_id for run in plan.runs if run.key.step == "evaluate-0")
             read.clear()
-            response = client.post(f"{URL}/authoring/analyze", json={"revision": revision, "key": _row("wide-analysis-0")})
+            response = client.post(f"{URL}/op/readAnalyzeAuthoring", json={"revision": revision, "key": _row("wide-analysis-0")})
             assert response.status_code == 200, response.text
             assert read == [evaluate], steps
 
@@ -5231,7 +5231,7 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 patch.setattr(source, "_parsed", parsing)
                 patch.setattr(source, "_compare", comparing)
                 patch.setattr(result_accounts.ResultView, "read_source", reading)
-                revision = client.get(url).json()["revision"]
+                revision = client.post(url + "/op/readProject", json={}).json()["revision"]
                 if edited is not None:
                     client.app.state.project_folders.compiles.code_key(projects / PAIRS)
                     with edited.open("a") as stream:
@@ -5296,7 +5296,7 @@ def test_run_details_state_each_distinct_notice_once_whatever_the_runs(trained, 
 
     def details(pairs: int) -> tuple[dict, int]:
         with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
-            revision = client.get(url).json()["revision"]
+            revision = client.post(url + "/op/readProject", json={}).json()["revision"]
             keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
             response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
             assert response.status_code == 200, response.text
@@ -5437,7 +5437,7 @@ def _saved_change(
     save_project(root / NAME, project)
     last = max((name for name in project.steps if name.startswith("report-")), key=lambda name: int(name[7:]))
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        opened = client.get(URL).json()
+        opened = client.post(URL + "/op/readProject", json={}).json()
         project_id = opened["project_id"]
         folders = client.app.state.project_folders
         folders.read_plan(project_id, revision=opened["revision"])
@@ -6014,7 +6014,7 @@ def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(t
 
     with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
         client = session.client
-        opened = client.get(f"/api/projects/{session.project}").json()
+        opened = client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()
         project, revision = opened["project_id"], opened["revision"]
         assert client.get("/api/jobs", params={"project": project}).status_code == 200
         requested_train_runs(client, project, revision)
@@ -6136,17 +6136,17 @@ def test_printing_a_refusal_names_its_runs_from_the_plan_and_compiles_nothing(fi
 
 
 _MODEL_SERVICE_READS = {
-    "model-fields": ("model/fields", "train-1", lambda run: {
+    "model-fields": ("op/readModelFields", "train-1", lambda run: {
         "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
     }),
-    "evaluated-model-fields": ("model/fields", "evaluate-1", lambda run: {
+    "evaluated-model-fields": ("op/readModelFields", "evaluate-1", lambda run: {
         "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
         "evaluate_scope": {"kind": "step"},
     }),
-    "model-projection": ("model/projection", "train-1", lambda run: {
+    "model-projection": ("op/readModelProjection", "train-1", lambda run: {
         "run": run, "document": "point-mass", "rows": [run["row"]],
     }),
-    "analyze": ("authoring/analyze", "velocity-analysis-1", lambda run: {"key": run}),
+    "analyze": ("op/readAnalyzeAuthoring", "velocity-analysis-1", lambda run: {"key": run}),
     "model-export": ("loaded-models/export", "train-1", lambda run: {"key": run, "job_id": "absent", "completed_updates": 1}),
 }
 """Each read of the Model and Analyze services: its route, the step it shows, and its body for a run of that step."""
@@ -6186,7 +6186,7 @@ def _model_service_work(root: Path, steps: int, read: str, monkeypatch) -> tuple
     lowered = "feedbax.contracts.stored_model:StoredModelDocument.lower"
     work = []
     with TestClient(create_app(projects_dir=root / "shown", automatic_run="off")) as client:
-        revision = client.get(URL).json()["revision"]
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
         asked = {"revision": revision} | body({"variant": "default", "step": step, "row": row.key.row})
         for _ in range(2):
             composed: Counter[str] = Counter()
@@ -6240,7 +6240,7 @@ def _trial_service_reads(root: Path, steps: int, monkeypatch) -> list[tuple[str,
         return {"variant": "default", "step": step, "row": row}
 
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        revision = client.get(URL).json()["revision"]
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
         folders = client.app.state.project_folders
 
         def post(path: str, body: dict) -> Callable[[], object]:
@@ -6251,12 +6251,12 @@ def _trial_service_reads(root: Path, steps: int, monkeypatch) -> list[tuple[str,
             return call
 
         reads = {
-            "train trials": post("authoring/trials", {"run": run("train-0", "rate=r1")}),
-            "evaluate trials": post("authoring/trials", {"run": run("evaluate-1", evaluates[1])}),
-            "evaluate model": post("model/evaluate-model", {
+            "train trials": post("op/readTrialAuthoring", {"run": run("train-0", "rate=r1")}),
+            "evaluate trials": post("op/readTrialAuthoring", {"run": run("evaluate-1", evaluates[1])}),
+            "evaluate model": post("op/readEvaluateModel", {
                 "run": run("evaluate-2", evaluates[2]), "scope": {"kind": "rows", "rows": [evaluates[2]]},
             }),
-            "document choice": post("authoring/documents/choose", {
+            "document choice": post("op/chooseDocument", {
                 "run": run("train-3", "rate=v1"), "role": "task", "document": "simple-reaches-task",
             }),
             "row model": lambda: row_model(folders, NAME, folders.read(NAME, revision=revision).project, SimpleNamespace(
@@ -6319,7 +6319,7 @@ def _service_reads(root: Path) -> dict[str, tuple[str, dict, int, frozenset[str]
     train, evaluate = _first_row(root, "train-0"), _first_row(root, "evaluate-0")
     job = "0" * 32
     return {
-        "run-rule": ("authoring/run-rule", {"variant": "default", "step": "train-0", "rule": "first 1"}, 200,
+        "run-rule": ("op/checkRunRule", {"variant": "default", "step": "train-0", "rule": "first 1"}, 200,
                      frozenset({"train-0"})),
         "duplicate-run": ("op/prepareSetEdit", {"command": {"kind": "duplicate_run", "run": train, "rows": []}}, 200,
                           frozenset({"train-0"})),
@@ -6346,7 +6346,7 @@ def test_an_authoring_read_compiles_the_steps_it_returns_cold_and_none_warm_at_e
         route, body, status, returned = _service_reads(root)[read]
         monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / f"home-{steps}"))
         with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-            revision = client.get(URL).json()["revision"]
+            revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
             counts = []
             for _ in ("cold", "warm"):
                 with counting(by_step) as work:
@@ -6358,3 +6358,206 @@ def test_an_authoring_read_compiles_the_steps_it_returns_cold_and_none_warm_at_e
         assert not warm, (steps, warm)
         compiled[steps] = cold
     assert len(set(map(len, compiled.values()))) == 1, compiled
+
+
+_MASS = "/interior/components/plant/fields/mass"
+_SET_WORK = (
+    "feedbax.web.services.set_view:_entry", "feedbax.contracts.member_family:_expand_selection",
+    "feedbax.contracts.stored_model:StoredModelDocument.lower", "feedbax.web.services.set_view:_changes",
+    "feedbax.web.services.set_view:entries_between_runs",
+)
+
+
+def _set_folder(root: Path, steps: int, entries: int, members: int = 0) -> Path:
+    """The swept project of ``steps`` steps with the Set `many`, which no step reads: ``entries`` entries that each
+    change the Model the Train steps read, and a family of ``members`` members when it is given."""
+    from tests.support.populated_project import swept_project
+
+    raw = swept_project(steps, 3).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    listed = {f"e{index}": {
+        "label": f"Entry {index}", "differences": {_MASS: {"value": 1 + index / 1000}},
+        "task_variables": {"gain": {"label": "Gain", "type": {"base": "real"}, "value": str(index)}},
+    } for index in range(entries)}
+    if members:
+        listed["family"] = {
+            "label": "Family", "over": {"k": f"0..{members - 1}"}, "differences": {_MASS: {"value": 2.0}},
+            "task_variables": {"gain": {"label": "Gain", "type": {"base": "real"}, "value": "k"}},
+        }
+    raw["documents"]["many"] = {"schema": "feedbax.set_document.v2", "label": "Many", "payload": {"entries": listed}}
+    save_project(root / NAME, Project.model_validate(raw))
+    return root
+
+
+@contextmanager
+def _set_studio(root: Path, monkeypatch) -> Iterator[TestClient]:
+    """A new backend over ``root``, with nothing kept from an earlier one and nothing compiled in the background."""
+    from feedbax._recent import forget_every_recent
+    from feedbax.planner.compile_session import CompileSession
+
+    forget_every_recent()
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        yield client
+
+
+def _set_post(client: TestClient, operation: str, body: dict) -> tuple[dict, dict[str, int]]:
+    """``operation``'s answer for the current revision, and the Set work it did."""
+    revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
+    with counting(*_SET_WORK) as counts:
+        reply = client.post(f"{URL}/op/{operation}", json={"revision": revision} | body)
+    assert reply.status_code == 200, reply.text
+    named = (name.split(":")[1] for name in _SET_WORK)
+    return reply.json(), {name.rsplit(".", 1)[-1]: counts[name].calls for name in named}
+
+
+def _set_edit(client: TestClient, command: dict) -> tuple[list[dict], dict[str, int]]:
+    """Prepare ``command`` on the Set `many` and save it as Studio does; its files and the Set work it did."""
+    edit, work = _set_post(client, "prepareSetEdit", {"command": {"step": "train-0", "set": "many"} | command})
+    assert not edit.get("store_choices"), edit
+    revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
+    written = client.patch(URL, json={"revision": revision, "created": edit.get("created", []), "files": edit["files"]})
+    assert written.status_code == 200, written.text
+    return edit["files"], work
+
+
+@pytest.mark.parametrize(("shown", "entries", "steps", "saves"), [
+    (8, 100, 10, 1), (32, 100, 10, 1), (8, 1000, 10, 1), (8, 100, 40, 1), (8, 100, 10, 20),
+])
+def test_a_set_view_builds_the_entries_it_shows_and_a_repeat_lowers_nothing(shown, entries, steps, saves, tmp_path, monkeypatch):
+    """Caught: opening a Set builds, or lowers a Model for, every entry, binds a family's members, or works out which
+    entries fit in trials; or a second view of the same entries lowers again. Varies the entries shown, the Set's size,
+    the rest of the project and the Set's history separately: the work follows the entries shown alone."""
+    with _set_studio(_set_folder(tmp_path, steps, entries), monkeypatch) as client:
+        for number in range(saves):
+            _set_edit(client, {"kind": "rename_set_entry", "entry": "e1", "label": f"Earlier {number}"})
+        asked = {"step": "train-0", "set": "many", "entries": {"first": 40, "count": shown}}
+        view, cold = _set_post(client, "readSetView", asked)
+        again, warm = _set_post(client, "readSetView", asked)
+    assert view == again and view["count"] == entries
+    assert [entry["ordinal"] for entry in view["models"][0]["entries"]] == list(range(40, 40 + shown))
+    assert cold["_entry"] == warm["_entry"] == shown, cold
+    assert cold["_expand_selection"] == cold["entries_between_runs"] == 0, cold
+    assert cold["lower"] <= 1 + shown and cold["_changes"] <= shown, cold
+    assert warm["lower"] == warm["_changes"] == 0, warm
+
+
+def test_an_entry_edit_writes_a_patch_of_that_entry_whatever_the_sets_size(tmp_path, monkeypatch):
+    """Caught: an edit of one entry rewrites the whole Set, so its patch grows with the entries it does not touch, or
+    builds the view of entries."""
+    written = {}
+    for entries in (100, 400):
+        with _set_studio(_set_folder(tmp_path / str(entries), 10, entries), monkeypatch) as client:
+            files, work = _set_edit(client, {"kind": "rename_set_entry", "entry": "e7", "label": "Renamed"})
+            assert work["_entry"] == 0, work
+            assert client.post(URL + "/op/readProject", json={}).json()["project"]["documents"]["many"]["payload"]["entries"]["e7"]["label"] == "Renamed"
+        written[entries] = len(json.dumps(files))
+    assert written[100] == written[400], written
+
+
+def test_the_count_of_entries_that_fit_in_trials_follows_the_entries_and_is_kept(tmp_path, monkeypatch):
+    """Caught: the count of entries a step's trials can use grows with the rest of the project or with a family's
+    members, is worked out again for a second read or after a save that leaves the Set and the Models as they were."""
+    asked = {"step": "train-0", "set": "many"}
+    work = {}
+    for steps, entries, members in ((110, 16, 64), (330, 16, 64), (110, 16, 640), (110, 48, 64)):
+        root = _set_folder(tmp_path / f"{steps}-{entries}-{members}", steps, entries, members)
+        with _set_studio(root, monkeypatch) as client:
+            fit, cold = _set_post(client, "readSetTrialFit", asked)
+            assert fit == {"entries": entries + 1, "fitting": 0}, fit
+            _, warm = _set_post(client, "readSetTrialFit", asked)
+            saved = client.patch(URL, json=_relabelled(client.post(URL + "/op/readProject", json={}).json()["revision"], ["rates"], "Saved")
+                                 .model_dump(mode="json", exclude_unset=True))
+            assert saved.status_code == 200, saved.text
+            _, after = _set_post(client, "readSetTrialFit", asked)
+        assert cold["_expand_selection"] == 0 and cold["_entry"] == 0, cold
+        assert warm["_changes"] == warm["lower"] == after["_changes"] == after["lower"] == 0, (warm, after)
+        work[steps, entries, members] = cold["_changes"]
+    assert work[110, 16, 64] == work[330, 16, 64] == work[110, 16, 640] == 17, work
+    assert work[110, 48, 64] == 49, work
+
+
+
+def _solo_set_project(steps: int) -> Project:
+    """`swept_project(steps, 3)` with `train-0` swept by a Set of its own, `rates-solo`, which no other step reads."""
+    from tests.support.populated_project import swept_project
+
+    raw = swept_project(steps, 3).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["rates-solo"] = deepcopy(raw["documents"]["rates"]) | {"label": "Rates solo"}
+    raw["steps"]["train-0"]["sweep"] = {"axes": {"rate": {"set": "rates-solo"}}}
+    return Project.model_validate(raw)
+
+
+_EDITS = ("train field", "set entry rename", "checkpoint rule")
+"""The edits whose preparation is counted: each asks which runs each place it could be stored reaches."""
+
+
+def _edit_preparation(root: Path, steps: int, saves: int, monkeypatch) -> dict[str, dict[str, object]]:
+    """What preparing each of `_EDITS` costs on the project of ``steps`` steps after ``saves`` saved edits of a step
+    it does not read, once the window has read every step: the steps compiled, the rows compared, the document
+    lookups and the whole-project validations."""
+    from feedbax.planner.compile_session import CompileSession
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    save_project(root / "projects" / NAME, _solo_set_project(steps))
+    compiled = Derivation(
+        "feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"],
+    )
+    validated = Derivation(BaseModel.model_validate, key=lambda arguments: arguments["cls"].__name__)
+    compared = "feedbax.planner.reach:row_signature"
+    looked_up = "feedbax.contracts.project_resolution:_Documents.payload"
+    counts = {}
+    with TestClient(create_app(projects_dir=root / "projects", automatic_run="off")) as client:
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
+        for edit in range(saves):
+            revision = _edited(client, revision, "report-1", edit)
+        whole_train_runs(client, NAME, revision)
+        plan = client.app.state.project_folders.read_plan(NAME, revision=revision).plan
+        train, evaluate = (
+            {"variant": "default", "step": step, "row": plan.parts["default", step].rows[0].key.row}
+            for step in ("train-0", "evaluate-0")
+        )
+        bodies = {
+            "train field": ("op/readTrainFields", {
+                "step": "train-0", "run": train, "field": "/seed", "edit": {"kind": "text", "text": "7"},
+            }),
+            "set entry rename": ("op/prepareSetEdit", {"command": {
+                "kind": "rename_set_entry", "step": "train-0", "set": "rates-solo", "entry": "r1", "label": "Renamed",
+            }}),
+            "checkpoint rule": ("op/prepareCheckpointRuleEdit", {"run": evaluate, "edit": {
+                "kind": "set", "scope": {"kind": "rows", "rows": [evaluate["row"]]}, "rule": "last",
+            }}),
+        }
+        for name in _EDITS:
+            route, body = bodies[name]
+            with counting(compiled, validated, compared, looked_up) as work:
+                reply = client.post(f"{URL}/{route}", json=body | {"revision": revision})
+            assert reply.status_code == 200, reply.text
+            counts[name] = {
+                "compiled": dict(work["_Compiler.compile_step"].inputs),
+                "compared": work["row_signature"].calls,
+                "looked up": work["_Documents.payload"].calls,
+                "projects validated": work["BaseModel.model_validate"].inputs["Project"],
+            }
+    return counts
+
+
+def test_preparing_an_edit_compiles_and_compares_only_the_steps_that_read_it_whatever_the_rest_and_history(
+    tmp_path, monkeypatch,
+):
+    """Caught: preparing a Train field edit, a Set entry rename or a checkpoint rule compiles, compares or looks up
+    more as the project grows (110 and 330 steps) or as earlier saves accumulate (none and three), or validates the
+    whole project: the edit's reach is read from every step's plan, or the edited project is validated whole."""
+    small = _edit_preparation(tmp_path / "small", 110, 0, monkeypatch)
+    assert _edit_preparation(tmp_path / "large", 330, 0, monkeypatch) == small
+    assert _edit_preparation(tmp_path / "saved", 110, 3, monkeypatch) == small
+    for name, work in small.items():
+        assert not work["projects validated"], (name, work)
+        assert set(work["compiled"]) <= {"train-0", "evaluate-0", "velocity-analysis-0", "wide-analysis-0"}, (
+            name, work,
+        )

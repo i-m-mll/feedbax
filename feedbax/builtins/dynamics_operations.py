@@ -34,6 +34,7 @@ _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
 CONDITION = "condition"
 _ROLLOUT_AXES = ("checkpoint", "update", "condition", "trial", "state_time")
 _PCA_INPUT = DatasetInputPort(
+    kind="dataset",
     label="States", schema_ids=(STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
 )
 _PCA = DatasetPort(
@@ -177,8 +178,8 @@ class FixedPointParameters(StrictModel):
 
 @operation(settings=FixedPointParameters, label="Fixed points", numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def fixed_points(
-    model: Annotated[Graph, ModelPort(label="Model", selectors={"held_states": "model_states"})],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_parameter="seed")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model", selectors={"held_states": "model_states"})],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
 ) -> Annotated[DatasetCall, DatasetOutput(
     "roots", FIXED_POINTS, label="Fixed points", carries="task",

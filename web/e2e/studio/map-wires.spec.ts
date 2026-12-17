@@ -144,11 +144,12 @@ test('a compact card keeps its size as the plan is read', async ({ page, studio 
   const opening = await holdPlan(page, '/api/projects/' + project);
   await page.goto('/?project=' + encodeURIComponent(project));
   await opening.sent;
+  // Every step's card is compact, the selected one included: selecting moves no card.
   const cards = page.locator('[data-map-canvas] [data-map-density="compact"]');
-  await expect(cards).toHaveCount(4);
+  await expect(cards).toHaveCount(5);
   const heights = () => cards.evaluateAll((all) => all.map((card) => (card as HTMLElement).offsetHeight));
   const before = await heights();
   opening.release();
-  await expect(cards.locator('[data-status-mark]')).toHaveCount(4);
+  await expect(cards.locator('[data-status-mark]')).toHaveCount(5);
   expect(await heights()).toEqual(before);
 });

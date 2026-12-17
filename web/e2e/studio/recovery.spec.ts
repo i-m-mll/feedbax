@@ -124,7 +124,7 @@ sharedTest('a test server serves its pages without the notes toolbar or source s
 
 sharedTest('an endpoint answering with an error fails its own region only', async ({ page, studio, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
-  await page.route((url) => url.pathname.endsWith('/model/projection'), (route) =>
+  await page.route((url) => url.pathname.endsWith('/op/readModelProjection'), (route) =>
     route.fulfill({ status: 500, contentType: 'application/json', body: '{"defect":"0badc0de"}' }));
   await page.goto(studio.origin + '/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();

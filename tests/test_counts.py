@@ -177,7 +177,7 @@ class _Nothing(StrictModel):
 
 
 def _twice(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids=("tests.counted",), variables={
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Dataset", schema_ids=("tests.counted",), variables={
         "speed": FieldDescriptor(dims=("trial", "cell"), dtype="float", label="Speed"),
     })],
     params: _Nothing,

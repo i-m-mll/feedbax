@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { checkRunRule } from '@/api/studioAuthoring';
+import { call } from '@/api/request';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { RuleField, type RuleFieldCommand, type RuleFieldProblem } from '@/components/values/RuleField';
 import type { PlanInputView, PlanStepView } from '@/features/pipeline/planView';
@@ -20,9 +20,9 @@ export interface RuleScope {
 
 const check = (scope: RuleScope, step: string, rule: string, ranked: boolean, base: boolean, results: readonly string[]) => ({
   queryKey: ['run-rule', scope.project, scope.revision, scope.variant, step, rule, ranked, base, results] as const,
-  queryFn: ({ signal }: { signal: AbortSignal }) => checkRunRule(scope.project, {
+  queryFn: ({ signal }: { signal: AbortSignal }) => call('checkRunRule', {
     revision: scope.revision, variant: scope.variant, step, rule, ranked, ...base && { base },
-  } satisfies StudioRunRuleRequest, signal),
+  } satisfies StudioRunRuleRequest, { project: scope.project, signal }),
   staleTime: Infinity,
 });
 

@@ -100,7 +100,7 @@ async function openStoredModel(request: APIRequestContext, home: string, scope: 
   const seeded = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', home, seeded.configuration.project, scope);
   const read = async () => {
-    const opened = await request.get(`${seeded.projectPath}/open`);
+    const opened = await request.post(`${seeded.projectPath}/op/readProjectOpened`, { data: {} });
     expect(opened.ok(), await opened.text()).toBe(true);
     return (await opened.json() as StudioProjectDocument).snapshot;
   };

@@ -741,7 +741,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tm
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         service = client.app.state.project_plan
-        revision = expect(client.get(path)).json()["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={})).json()["revision"]
 
         def run(label, steps):
             items = expect(client.post(f"{path}/train-runs", json={

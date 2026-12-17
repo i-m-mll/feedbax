@@ -1,6 +1,6 @@
 """Store an edit of a step's definition by the scope of the runs it is made for."""
 
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -15,6 +15,7 @@ from feedbax.contracts.model_edit import (
     AxisValueRuns, ListedRuns, StepRuns, VariantRuns,
 )
 from feedbax.contracts.project import (
+    document_references, step_sets,
     BasedDocument, Differences, Document, DocumentBase, DocumentEdit, DocumentReference, InlineBase, Payload, Project,
     DifferenceNotApplied, KeyedCollectionPath, OrderDocumentMembers, OrderProjectValue,
     RemoveDocumentValue, RemoveProjectValue,
@@ -41,13 +42,12 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.studio_project import AuthoredFileAddress, CreateNamedDocument, StudioProjectFilePatch
 from feedbax.project_members import generated_name, numbered_document_label
-from feedbax.project_folder import _free_member_name, document_file
+from feedbax.project_folder import Candidate, _free_member_name, document_file
 from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.web.services.analysis_scopes import placed_edits
 from feedbax.web.services.axis_values import axis_values, values_rule
-from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import preview_authored_files
 from feedbax.project_location import ProjectFolderInvalid
 
@@ -309,26 +309,28 @@ def reached_steps(project: Project, chosen: Collection[str]) -> frozenset[str]:
     return frozenset(chosen) | base_descendants(project, chosen)
 
 
-def refuse_unreached(plan, candidate, reach: Collection[RunKey]) -> None:
+def refuse_unreached(candidate: Candidate, reach: Collection[RunKey]) -> None:
     """Refuse a candidate that changes the request of a run outside ``reach``, the runs of the reached steps.
 
     A run fed by a reached run's product may change its request with it, provided its own definition does not change.
     """
-    previous = {run.key: run for run in plan.runs}
-    current = {run.key: run for run in candidate.runs}
+    steps = candidate.request_steps()
+    plan, after = candidate.saved(steps), candidate.plan(steps)
+    previous = {run.key: run for at in steps if (part := plan.parts.get(at)) is not None for run in part.runs}
+    current = {run.key: run for at in steps if (part := after.parts.get(at)) is not None for run in part.runs}
     changed = {
         key for key in previous.keys() | current.keys()
         if getattr(previous.get(key), "request_id", None) != getattr(current.get(key), "request_id", None)
     }
     affected = changed & set(reach)
-    for graph in (plan, candidate):
-        for run in graph.runs:
+    for runs in (previous, current):
+        for run in runs.values():
             if run.key in changed and any(binding.producer in affected for binding in run.inputs.values()):
-                other = previous.get(run.key) if graph is candidate else current.get(run.key)
+                other = previous.get(run.key) if runs is current else current.get(run.key)
                 if other is not None:
                     before = decode_request(plan.requests[previous[run.key].request_id], plan.documents.__getitem__)
-                    after = decode_request(candidate.requests[current[run.key].request_id], candidate.documents.__getitem__)
-                    if before.spec != after.spec:
+                    now = decode_request(after.requests[current[run.key].request_id], after.documents.__getitem__)
+                    if before.spec != now.spec:
                         continue
                 affected.add(run.key)
     if changed - affected:
@@ -339,7 +341,10 @@ def reached_runs(
     plan, variants: Collection[str], selected: Collection[RunKey], steps: Collection[str],
 ) -> frozenset[RunKey]:
     """The runs an edit for ``selected`` may change: those and every run of the reached ``steps`` in ``variants``."""
-    return frozenset(selected) | {row.key for row in plan.rows if row.key.variant in variants and row.key.step in steps}
+    return frozenset(selected) | {
+        row.key for variant in variants for step in steps if (part := plan.parts.get((variant, step))) is not None
+        for row in part.rows
+    }
 
 
 type DocumentUsers = Callable[[str], Collection[str]]
@@ -497,26 +502,11 @@ def _document_name(project: Project, name: str, taken: Collection[str]) -> str:
     return _free_member_name(data, "documents", name)
 
 
-def _references(payload: Any, at: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], DocumentReference]]:
-    if isinstance(payload, dict):
-        if isinstance(payload.get("document"), str):
-            try:
-                yield at, DocumentReference.model_validate(payload)
-                return
-            except ValidationError:
-                pass
-        for key, value in payload.items():
-            yield from _references(value, (*at, key))
-    elif isinstance(payload, list):
-        for index, value in enumerate(payload):
-            yield from _references(value, (*at, str(index)))
-
-
 def _step_references(
     project: Project, step: str, *, regions: StoredRegionResolver,
 ) -> dict[tuple[str, ...], DocumentReference]:
     payload = authored_payload(project, step, regions=regions)
-    return dict(_references(payload)) if payload is not None else {}
+    return dict(document_references(payload)) if payload is not None else {}
 
 
 def _slot_write(payload: Any, slot: str, document: str) -> OverridePatch:
@@ -1142,11 +1132,12 @@ def train_selection(
             regions=plans.folders.regions,
         )
         if not defer_scope and (stored.files or stored.created):
-            # Until reach is a query of the plan, any run's request can be the one the edit changes.
-            settled = plans.read(steps=plans.steps())
-            candidate = preview_plan(plans.folders, settled, preview_stored(project, stored))
-            refuse_unreached(settled.plan, candidate, selected or reached_runs(
-                settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
+            candidate = plans.folders.candidate(
+                settled, preview_stored(project, stored), lambda steps: plans.read(None, steps=steps),
+            )
+            refuse_unreached(candidate, selected or reached_runs(
+                plans.read(steps=plans.steps(stored.reached)).plan,
+                {scope.variant} if variant else settled.plan.variants, (), stored.reached,
             ))
         return stored
 
@@ -1243,13 +1234,8 @@ def selected_value(project: Project, step: str, scope: RunScope) -> SelectedValu
 
 
 def set_readers(project: Project, name: str) -> frozenset[str]:
-    """The steps whose sweep has an axis reading the Set document ``name``, and the steps based on them."""
-    direct = {step for step, authored in project.steps.items() if
-              any(field.axis.set == name for field in step_set_fields(project.steps, step).values())
-              or authored.sweep is not None and any(
-                  isinstance(axis, SetAxis) and axis.set == name for axis in authored.sweep.axes.values()
-              )}
-    return frozenset(direct) | base_descendants(project, direct)
+    """The steps that use the Set document ``name``, through their bases (`step_sets`)."""
+    return frozenset(step for step in project.steps if name in step_sets(project.steps, step))
 
 
 @dataclass(frozen=True)

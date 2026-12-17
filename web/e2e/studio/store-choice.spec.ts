@@ -10,7 +10,7 @@ test('renaming a term two Trains read asks at its cell where the name applies, a
   const names = async () => {
     const { revision } = await readSaved(request, projectPath);
     return Promise.all(['train', 'sibling'].map(async (step) => {
-      const response = await request.post(projectPath + '/authoring/trials', {
+      const response = await request.post(projectPath + '/op/readTrialAuthoring', {
         data: { revision, run: { variant: 'default', step, row: 'default' } },
       });
       expect(response.ok(), await response.text()).toBe(true);

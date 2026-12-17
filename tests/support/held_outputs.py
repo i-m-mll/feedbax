@@ -160,7 +160,7 @@ class Session:
         self, name: str, *, again_baseline: bool = False, steps: tuple[str, ...] = ("baseline", "analyze"),
     ) -> dict:
         """Admit ``steps``, the Evaluate again if ``again_baseline``, and return the submission."""
-        response = self.client.get(f"/api/projects/{self.project}")
+        response = self.client.post(f"/api/projects/{self.project}/op/readProject", json={})
         assert response.status_code == 200, response.text
         revision = response.json()["revision"]
         assert not whole_train_runs(self.client, self.project, revision)["window_map"]["problems"]
@@ -176,7 +176,7 @@ class Session:
     def admit_automatic(self, name: str, step: str) -> dict:
         """Admit the row of ``step`` as maintenance's automatic run would, and return the submission."""
         state = self.client.app.state
-        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        revision = self.client.post(f"/api/projects/{self.project}/op/readProject", json={}).json()["revision"]
         admission = state.job_service.admit_plan(
             state.project_folders,
             state.project_plan.read(self.project, revision=revision, steps={("default", step)}).settled,
@@ -186,7 +186,7 @@ class Session:
 
     def edit(self, path: str, value: object) -> None:
         """Change the analysis document at ``path``."""
-        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        revision = self.client.post(f"/api/projects/{self.project}/op/readProject", json={}).json()["revision"]
         response = self.client.patch(f"/api/projects/{self.project}", json={
             "revision": revision, "address": {"kind": "document", "id": "velocity-analysis"},
             "patches": [{"op": "replace", "path": path, "value": value}],
@@ -220,7 +220,7 @@ class Session:
 
     def shown(self, operation: str) -> tuple[dict, list[dict]]:
         """The plan's row of the Analyze element ``operation``, and the plan's Problems."""
-        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        revision = self.client.post(f"/api/projects/{self.project}/op/readProject", json={}).json()["revision"]
         window = whole_train_runs(self.client, self.project, revision)["window_map"]
         (request,) = (
             request for element in window["analysis_elements"] if element["name"] == operation
@@ -231,7 +231,7 @@ class Session:
     def again(self, name: str) -> dict[str, dict]:
         """Run the Analyze again, and return each settled job by its request."""
         response = self.client.post(f"/api/projects/{self.project}/train-runs", json={
-            "revision": self.client.get(f"/api/projects/{self.project}").json()["revision"],
+            "revision": self.client.post(f"/api/projects/{self.project}/op/readProject", json={}).json()["revision"],
             "token": token(f"{self.project}-{name}"),
             "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}], "again": True,
         })

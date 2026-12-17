@@ -14,6 +14,7 @@ from contextlib import AbstractContextManager
 import json
 from typing import IO, Any
 from urllib.parse import quote, urlencode
+from urllib.request import Request
 
 _HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
@@ -233,16 +234,24 @@ def completed_part(held: dict, share: dict) -> dict:
     }}
 
 
+def window_request(url: str, body: dict | None, origin: str) -> Request:
+    """A request of a desktop window to ``url``: a GET, or a POST of ``body``, which the window's origin allows."""
+    return Request(
+        url, method="GET" if body is None else "POST", data=None if body is None else json.dumps(body).encode(),
+        headers={"Origin": origin, "Content-Type": "application/json"},
+    )
+
+
 def checked_train_runs(
-    open: Callable[[str], AbstractContextManager[IO[bytes]]], project: str, revision: str,
+    open: Callable[..., AbstractContextManager[IO[bytes]]], project: str, revision: str,
 ) -> dict:
     """The revision's `train-runs` reply with each step's `plan_step_checked` or `plan_check_failed` event merged in,
     once every step holds the outcome of the check the request started (`unchecked`).
 
-    ``open`` opens a path under `/api` with a GET and its response. Opens the event connection at the cursor of a
+    ``open`` opens a path under `/api`, with a POST of its second argument when it has one, and its response. Opens the event connection at the cursor of a
     project read made before asking, so that no step's event can be missed.
     """
-    with open(f"/projects/{quote(project)}/open") as response:
+    with open(f"/projects/{quote(project)}/op/readProjectOpened", {}) as response:
         cursor = json.load(response)["cursor"]
     def read(**query: str) -> dict:
         with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision} | query)}") as response:

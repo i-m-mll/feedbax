@@ -160,7 +160,7 @@ function replayPosition(replay: TrialReplay) {
 
 /** The id of the trial these tests show, among those the result of `row` recorded. */
 async function shownTrial(page: Page, projectPath: string, row: StudioSavedEvaluationRow) {
-  const { revision } = await (await page.request.get(projectPath)).json() as StudioProjectSnapshot;
+  const { revision } = await (await page.request.post(projectPath + '/op/readProject', { data: {} })).json() as StudioProjectSnapshot;
   const { recorded, results } = await stepTrials(page.request, projectPath, revision, row.key);
   return recorded[results[row.result!.job_id]][trialIndex].id;
 }
@@ -210,7 +210,7 @@ async function showTrial(page: Page, projectPath: string, row: StudioSavedEvalua
   const segments = page.getByRole('region', { name: studioName('shelf'), exact: true })
     .getByRole('group', { name: studioName('epochs'), exact: true }).locator('[data-shelf-mark]');
   await expect(segments).toHaveCount(recorded.length);
-  const opened = await page.request.get(projectPath);
+  const opened = await page.request.post(projectPath + '/op/readProject', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const epochLabels = taskMemberLabels(await opened.json() as StudioProjectSnapshot, 'epochs');
   for (const [index, { epoch, start, end }] of recorded.entries()) {
@@ -511,7 +511,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(train.disposition).toBe('admitted');
   await expect(runsTable(page).getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   const trainRequest = (await plan(snapshot.revision)).rows.find(({ key }) => key.step === 'train')!.request_id;
-  const creating = posted(page, projectPath + '/files');
+  const creating = posted(page, projectPath + '/op/createProjectFiles');
   await command(mapCard(page, 'train'), 'newStep').click();
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
@@ -853,7 +853,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await expect(checkpoint.getByRole('heading')).toHaveText(label);
   await expect(checkpoint.getByRole('button', { name: studioName('newStep'), exact: true })).toBeEnabled();
 
-  const creating = posted(page, projectPath + '/files');
+  const creating = posted(page, projectPath + '/op/createProjectFiles');
   await checkpoint.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toHaveAttribute('aria-disabled', 'true');
   await chooseStepKind(page, 'Evaluate');

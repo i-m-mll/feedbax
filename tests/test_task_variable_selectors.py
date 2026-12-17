@@ -64,7 +64,7 @@ def test_a_declared_task_variable_is_opened_and_read_whether_coordinate_or_field
     save_project(folders.root / "derived", Project.model_validate(_reading("declared", "far")))
     path = "/api/projects/derived"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(path).raise_for_status().json()["revision"]
+        revision = client.post(path + "/op/readProject", json={}).raise_for_status().json()["revision"]
         response = client.post(f"{path}/train-runs", json={
             "revision": revision, "token": token("derived"),
             "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("rollout", "analyze")],

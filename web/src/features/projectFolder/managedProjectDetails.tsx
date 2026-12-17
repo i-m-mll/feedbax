@@ -1,7 +1,7 @@
 import type { SourceNaming } from '@/components/values/adapters/fieldView';
 import { stepName } from '@/components/pipeline/mapGroups';
 import { documentPayload } from './documentPayload';
-import type { NamedRun } from './namedRun';
+import type { NamedRun } from '@/features/projectWindow/heldGestures';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { fetchSavedEvaluationReplay } from '@/api/jobs';
@@ -412,7 +412,8 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const graphScope = input.documentScopes.graph;
   /** Whether the Model's topology commands apply; a gesture made while the workspace is unsettled waits for it. */
   const named = input.entry && !input.entry.runs;
-  const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined);
+  const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined,
+    { keys: input.entry ? [input.entry.ref.entry] : [] });
   const entry = input.entry && {
     ...input.entry, projected: entryOnModel(entryRead.data?.models ?? [], input.entry.ref.entry, storedId),
   };
@@ -438,6 +439,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     askStore: input.askStore,
     fieldChosenSteps: graphScope?.lit,
     planCurrent: input.planCurrent,
+    step: input.step?.id,
     fieldRows: input.fieldRows,
     fieldAxes: input.fieldAxes,
     fieldEditable: !outside && Boolean(input.namedRun && (named || (

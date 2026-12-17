@@ -230,7 +230,7 @@ def test_evaluate_ungroup_eligibility_reads_the_selected_axis_model(tmp_path):
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def reason(value):
-            response = client.post(f"/api/projects/{project}/model/evaluate-model", json={
+            response = client.post(f"/api/projects/{project}/op/readEvaluateModel", json={
                 "revision": snapshot.revision,
                 "run": {"variant": "default", "step": "check", "row": f"model-choice={value}"},
                 "scope": {"kind": "axis_value", "axis": "model-choice", "value": value},

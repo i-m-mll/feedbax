@@ -59,3 +59,10 @@ it('keeps the results a step had as they were until an edit changes it or a step
   expect(after.get(id('train'))!.map.rows[0].status).toBeUndefined();
   expect(after.get(id('evaluate'))!.map.rows.map(({ status }) => status)).toEqual(['succeeded', 'succeeded']);
 });
+
+// Catches: a step an Undo removed, still held from the revision before, drawn with names that no longer hold it.
+it('draws only the steps the saved revision names', () => {
+  const removed = { base: { documents: {}, steps: { train: 'train', evaluate: 'evaluate' } } };
+  const drawn = projectWindowPlan(project, removed, plan('1', 'not_run'), 'base').steps.map(({ id }) => id);
+  expect(drawn).toEqual(['train', 'evaluate']);
+});
