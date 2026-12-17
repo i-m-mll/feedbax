@@ -102,6 +102,12 @@ def read_authoring_catalog(request: Request, response: Response) -> StudioAuthor
     ))
 
 
+def _step_definitions(plans, step_id: str):
+    """How a Train step's fields read the plan: of the step in every variant, with the definitions of the runs asked
+    for and their steps."""
+    return lambda keys: plans.read(keys, steps=plans.steps({step_id}) | {(key.variant, key.step) for key in keys}).plan
+
+
 @router.post("/{project_id}/authoring/train/{step_id}")
 @read
 def read_train_authoring(
@@ -133,9 +139,8 @@ def read_train_authoring(
         try:
             projection = project_train_fields(
                 snapshot.project, step_id, bundle, body.change, selection,
-                read_plan=(
-                    lambda keys: plans.read(keys).plan
-                ) if planned or (step is not None and step.kind == "evaluate") else None,
+                read_plan=_step_definitions(plans, step_id)
+                if planned or (step is not None and step.kind == "evaluate") else None,
                 class_sweep=body.class_sweep, reset=body.reset,
             )
         except ValueError as error:
@@ -203,8 +208,7 @@ def project_train_numeric_fields(
         try:
             projection = project_numeric_fields(
                 snapshot.project, step_id, bundle, bundle.expression_functions, body, selection,
-                (lambda keys: plans.read(keys).plan)
-                if planned else None,
+                _step_definitions(plans, step_id) if planned else None,
             )
         except ValueError as error:
             raise ProjectFolderInvalid(diagnostic_detail(error)) from error

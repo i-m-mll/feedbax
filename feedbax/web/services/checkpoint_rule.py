@@ -224,11 +224,14 @@ def prepare_checkpoint_rule_edit(
 ) -> StudioCheckpointRuleEdit:
     snapshot = folders.read(project_id, revision=body.revision)
     project = snapshot.project
-    settled = folders.read_plan(project_id, revision=body.revision)
-    converting = isinstance(body.edit, StudioCheckpointRuleToSweep)
-    plan = settled.plan if converting else preview_plan(folders, settled, project, capture_sources=True)
+    plans = folders.revision_plan(project_id, body.revision)
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     step = project.steps.get(key.step)
+    if step is None:
+        raise ProjectFolderInvalid("Choose an Evaluate step.")
+    settled = plans.read(steps={(key.variant, key.step)})
+    converting = isinstance(body.edit, StudioCheckpointRuleToSweep)
+    plan = settled.plan if converting else preview_plan(folders, settled, project, capture_sources=True)
     planned = plan.steps.get((key.variant, key.step))
     if step is None or step.kind != "evaluate" or planned is None:
         raise ProjectFolderInvalid("Choose an Evaluate step.")
@@ -251,7 +254,7 @@ def prepare_checkpoint_rule_edit(
         file.patches.append(RemoveProjectValue(op="remove", path="/inputs/subject/checkpoint"))
         selected = set(rows)
         store = choose_prepared_edit(
-            folders.revision_plan(project_id, body.revision), project, frozenset(selected),
+            plans, project, frozenset(selected),
             body.model_dump(mode="json", exclude={"store_choice"}), body.store_choice,
             ("whole_step", "Whole Step", key.step, StoredEdit([file])),
         )

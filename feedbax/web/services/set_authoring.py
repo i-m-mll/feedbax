@@ -40,7 +40,9 @@ from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyPosition
 from feedbax.contracts.studio_trials import StudioSetEntryParts, StudioSetField, StudioSetFieldEntry
 from feedbax.execution.trial_record import SetChoices
 from feedbax.project_members import generated_name, new_document_name
-from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
+from feedbax.web.services.authored_scope import (
+    choose_authored_store, choose_prepared_edit, selected_edit_runs, selection_steps,
+)
 from feedbax.web.services.axis_values import axis_values, gather_axes
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
@@ -240,12 +242,13 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
 def _set_store(folders, project_id: str, project: Project, step: str, body: StudioSetEditRequest, stored: StoredEdit):
     command = body.command
     regions = folders.regions
-    plan = folders.read_plan(project_id, revision=body.revision).plan
+    plans = folders.revision_plan(project_id, body.revision)
     scope = body.selection or (command if isinstance(command, DuplicateRun) else None)
+    attached = reached_steps(project, {step})
+    plan = plans.read(steps=selection_steps(plans, step, scope) | plans.steps(attached)).plan
     selected = selected_edit_runs(plan, step, scope)
     intent = body.model_dump(mode="json", exclude={"store_choice"})
     if isinstance(command, SaveSet | InlineSet | SetToField | SetToSweep):
-        attached = reached_steps(project, {step})
         reached = frozenset(row.key for row in plan.rows if row.key.step in attached)
         if not selected and body.store_choice is None:
             return stored
@@ -285,7 +288,7 @@ def _set_store(folders, project_id: str, project: Project, step: str, body: Stud
             alternatives.append(("selected_readers", "Selected Readers", ",".join(sorted(names)), narrow))
     kind, label = ("set_entry", "Set Entry") if names else ("whole_step", "Whole Step")
     return choose_prepared_edit(
-        folders.revision_plan(project_id, body.revision), project, selected,
+        plans, project, selected,
         intent, body.store_choice,
         (kind, label, ",".join(sorted(names)) or step, stored), alternatives,
         reader_steps=frozenset().union(*(set_readers(project, name) for name in names)),
@@ -395,8 +398,8 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
     """Copy each selected run: a value is added to an axis, and no existing run changes its id."""
     if command.run is None:
         raise ProjectFolderInvalid("Duplicate Run names a run of the step.")
-    plan = folders.read_plan(project_id, revision=revision).plan
     key = RunKey(command.run.variant, command.run.step, command.run.row)
+    plan = folders.read_plan(project_id, revision=revision, steps={(key.variant, key.step)}).plan
     stored, value, _ = copied_runs(
         project, plan, key, tuple(command.rows), command.axes or None, regions=folders.regions,
     )
