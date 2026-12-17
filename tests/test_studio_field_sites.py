@@ -104,12 +104,6 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
     project_view = trial_authoring._project
     read_sweep_source = trial_authoring._sweep_source
 
-    candidate_plan = project_folder.ProjectFolder.candidate_plan
-
-    def counted_compile(*args, **kwargs):
-        compiles.append(1)
-        return candidate_plan(*args, **kwargs)
-
     def counted_project(documents, bundle, **kwargs):
         if not kwargs.get("show_objective", True):
             choices.append(documents.task_source.id)
@@ -128,7 +122,6 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
         return open_compiler(*args, **kwargs)
 
     monkeypatch.setattr(project_folder, "open_compiler", counted_session)
-    monkeypatch.setattr(project_folder.ProjectFolder, "candidate_plan", counted_compile)
     monkeypatch.setattr(trial_authoring, "_project", counted_project)
     monkeypatch.setattr(trial_authoring, "_sweep_source", counted_sweep_source)
     with TestClient(app) as client:

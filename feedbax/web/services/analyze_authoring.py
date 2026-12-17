@@ -74,7 +74,6 @@ from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.analysis_groups import stored_regroup
 from feedbax.web.services.analysis_scopes import composed_view, interior, scoped, split_element
-from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port, stored_selections
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
@@ -851,7 +850,9 @@ def analyze_authoring(
             users_plan = service.folders.read_variant_plan(project_id, revision=body.revision, variant=key.variant).plan
             stored, plan = analyze_edit(
                 project, users_plan, key, saved_document, change, frozenset(body.chosen_steps), registry, states, regions,
-                compile_candidate=lambda candidate: preview_plan(service.folders, settled, candidate),
+                compile_candidate=lambda edited: (
+                    candidate := service.folders.candidate(settled, edited)
+                ).plan(candidate.steps | {(key.variant, key.step)}),
             )
             if stored.files or stored.created:
                 project = preview_stored(project, stored)

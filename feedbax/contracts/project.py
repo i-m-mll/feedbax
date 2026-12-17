@@ -616,13 +616,15 @@ def step_kept_outputs(steps: Mapping[str, Step], name: str) -> tuple[bool | None
     return _chain_keep(steps, chain), marked
 
 
-def restated_keep(steps: Mapping[str, Step]) -> dict[str, Step]:
-    """Each step of ``steps`` that restates its ``keep`` or a ``keep_outputs`` entry, as it would be with neither
-    restated: a value equal to the one it would take from its base chain, or the kind's default, is not held."""
+def restated_keep(steps: Mapping[str, Step], names: Iterable[str] | None = None) -> dict[str, Step]:
+    """Each step of ``steps``, or of its ``names``, that restates its ``keep`` or a ``keep_outputs`` entry, as it would
+    be with neither restated: a value equal to the one it would take from its base chain, or the kind's default, is
+    not held."""
     from feedbax.contracts.outputs import EVALUATE_STATES
 
     changed = {}
-    for name, step in steps.items():
+    for name in steps if names is None else names:
+        step = steps[name]
         if step.keep is None and not step.keep_outputs:
             continue
         base = step.base

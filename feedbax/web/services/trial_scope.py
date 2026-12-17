@@ -41,13 +41,12 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.studio_project import AuthoredFileAddress, CreateNamedDocument, StudioProjectFilePatch
 from feedbax.project_members import generated_name, numbered_document_label
-from feedbax.project_folder import _free_member_name, document_file
+from feedbax.project_folder import Candidate, _free_member_name, document_file
 from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.web.services.analysis_scopes import placed_edits
 from feedbax.web.services.axis_values import axis_values, values_rule
-from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.project_folder import preview_authored_files
 from feedbax.project_location import ProjectFolderInvalid
 
@@ -309,26 +308,29 @@ def reached_steps(project: Project, chosen: Collection[str]) -> frozenset[str]:
     return frozenset(chosen) | base_descendants(project, chosen)
 
 
-def refuse_unreached(plan, candidate, reach: Collection[RunKey]) -> None:
+def refuse_unreached(candidate: Candidate, reach: Collection[RunKey]) -> None:
     """Refuse a candidate that changes the request of a run outside ``reach``, the runs of the reached steps.
 
     A run fed by a reached run's product may change its request with it, provided its own definition does not change.
     """
-    previous = {run.key: run for run in plan.runs}
-    current = {run.key: run for run in candidate.runs}
+    plan = candidate.saved.plan
+    steps = candidate.request_steps()
+    after = candidate.plan(steps)
+    previous = {run.key: run for at in steps if (part := plan.parts.get(at)) is not None for run in part.runs}
+    current = {run.key: run for at in steps if (part := after.parts.get(at)) is not None for run in part.runs}
     changed = {
         key for key in previous.keys() | current.keys()
         if getattr(previous.get(key), "request_id", None) != getattr(current.get(key), "request_id", None)
     }
     affected = changed & set(reach)
-    for graph in (plan, candidate):
-        for run in graph.runs:
+    for runs in (previous, current):
+        for run in runs.values():
             if run.key in changed and any(binding.producer in affected for binding in run.inputs.values()):
-                other = previous.get(run.key) if graph is candidate else current.get(run.key)
+                other = previous.get(run.key) if runs is current else current.get(run.key)
                 if other is not None:
                     before = decode_request(plan.requests[previous[run.key].request_id], plan.documents.__getitem__)
-                    after = decode_request(candidate.requests[current[run.key].request_id], candidate.documents.__getitem__)
-                    if before.spec != after.spec:
+                    now = decode_request(after.requests[current[run.key].request_id], after.documents.__getitem__)
+                    if before.spec != now.spec:
                         continue
                 affected.add(run.key)
     if changed - affected:
@@ -339,7 +341,10 @@ def reached_runs(
     plan, variants: Collection[str], selected: Collection[RunKey], steps: Collection[str],
 ) -> frozenset[RunKey]:
     """The runs an edit for ``selected`` may change: those and every run of the reached ``steps`` in ``variants``."""
-    return frozenset(selected) | {row.key for row in plan.rows if row.key.variant in variants and row.key.step in steps}
+    return frozenset(selected) | {
+        row.key for variant in variants for step in steps if (part := plan.parts.get((variant, step))) is not None
+        for row in part.rows
+    }
 
 
 type DocumentUsers = Callable[[str], Collection[str]]
@@ -1142,10 +1147,10 @@ def train_selection(
             regions=plans.folders.regions,
         )
         if not defer_scope and (stored.files or stored.created):
-            # Until reach is a query of the plan, any run's request can be the one the edit changes.
+            # Which steps read what the edit changes is read from the plan of every step.
             settled = plans.read(steps=plans.steps())
-            candidate = preview_plan(plans.folders, settled, preview_stored(project, stored))
-            refuse_unreached(settled.plan, candidate, selected or reached_runs(
+            candidate = plans.folders.candidate(settled, preview_stored(project, stored))
+            refuse_unreached(candidate, selected or reached_runs(
                 settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
             ))
         return stored

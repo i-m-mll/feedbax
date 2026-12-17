@@ -22,7 +22,7 @@ from feedbax.contracts.studio_checkpoint_rule import (
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, preview_plan
+from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit
 from feedbax.web.services.axis_values import axis_values
 from feedbax.web.services.project_folder import ProjectFolderService, preview_authored_files
 from feedbax.project_location import ProjectFolderInvalid
@@ -231,7 +231,10 @@ def prepare_checkpoint_rule_edit(
         raise ProjectFolderInvalid("Choose an Evaluate step.")
     settled = plans.read(steps={(key.variant, key.step)})
     converting = isinstance(body.edit, StudioCheckpointRuleToSweep)
-    plan = settled.plan if converting else preview_plan(folders, settled, project, capture_sources=True)
+    # Where each row's rule is written is read from a compile, with sources, of the step and the steps based on it.
+    plan = settled.plan if converting else folders.sourced_plan(settled, {
+        (variant, name) for variant in settled.plan.variants for name in reached_steps(project, {key.step})
+    })
     planned = plan.steps.get((key.variant, key.step))
     if step is None or step.kind != "evaluate" or planned is None:
         raise ProjectFolderInvalid("Choose an Evaluate step.")
@@ -267,9 +270,10 @@ def prepare_checkpoint_rule_edit(
         assert decision.value is not None
         file, selected = decision.value, decision.runs
     try:
-        candidate = preview_plan(folders, settled, preview_authored_files(project, [file]))
+        edited = folders.candidate(settled, preview_authored_files(project, [file]))
     except ValueError as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
+    candidate = edited.plan(edited.steps | {(key.variant, key.step)})
     problems = []
     declaration = project_declaration_name(settled.configuration.project)
     for problem in candidate.diagnostics:

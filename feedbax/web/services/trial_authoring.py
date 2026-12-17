@@ -47,7 +47,7 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sweep import SetAxis, TrialSetField
 from feedbax.contracts.set_document import SetEntry, read_set
 from feedbax.planner.project_plan import (
-    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, ProjectPlan, RunKey, resolve_authored_evaluation_task,
+    EVALUATION_MODEL, EVALUATION_TASK, PlannedRow, PlannedRun, RunKey, resolve_authored_evaluation_task,
 )
 from feedbax.project_members import generated_name
 from feedbax.project_model_selection import selected_model, stored_trial_task_slot, trial_document_slots
@@ -92,7 +92,6 @@ from feedbax.contracts.expression_text import parse, print_field
 from feedbax.studio.value_structure import value_structure
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective, epoch_outcome_references
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.web.services.authored_scope import edited_authored_rows, preview_plan
 from feedbax.web.services.evaluate_sources import (
     authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
@@ -1520,7 +1519,7 @@ def _set_condition_edit(expression, path, body, folders, project, settled, key, 
         candidate = (kind, label, repr(scope), trial_uses_file(project, settled.plan, key, scope, uses, regions=folders.regions))
     selected = selected_runs(settled.plan, key, scope)
     return _validate_files(
-        body, project, settled, key, selected, folders, bundle, [candidate], edited_rows=edited_authored_rows if whole else None,
+        body, project, settled, key, selected, folders, bundle, [candidate],
     )
 
 
@@ -1871,26 +1870,29 @@ def _rename_scope_problem(
 
 def _validate_files(
     body, project, settled, key, selected, folders, bundle, candidates,
-    *, controlling=None, other_runs=None, edited_rows=None, renames: tuple[RenameTaskMember, ...] = (),
+    *, controlling=None, other_runs=None, renames: tuple[RenameTaskMember, ...] = (),
 ):
     """Calculate each store's reach on the authored definitions before preparing its files."""
     regions = folders.regions
-    possible = {
-        row.key for row in settled.plan.rows if STEP_KINDS[row.kind].trial_documents
-    }
-    if not selected <= possible:
+    # Which steps read what a store changes is read from the plan of every step.
+    saved = folders.read_plan(
+        settled.project_id, revision=body.revision, source_runs=None,
+        steps=folders.step_addresses(settled.project_id, revision=body.revision),
+    )
+    before = saved.plan.with_definitions(selected)
+    if any((row := before.row(run)) is None or not STEP_KINDS[row.kind].trial_documents for run in selected):
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
-
-    before = settled.plan
-    if not possible <= before.selected_definitions.keys():
-        before = folders.read_plan(settled.project_id, revision=body.revision, source_runs=possible).plan
 
     def preview(kind, label, source, stored):
         if not stored.files and not stored.created:
             return EditStore(kind, label, source, frozenset(), (stored, project, before))
         authored = preview_stored(project, stored)
-        after = preview_plan(folders, settled, authored, source_runs=possible)
-        runs = _changed_runs(before, after, stored.reached) if edited_rows is None else edited_rows(before, after)
+        candidate = folders.candidate(saved, authored)
+        reached = candidate.reach()
+        after = candidate.plan(candidate.steps | {(key.variant, key.step)}, source_runs={key, *reached})
+        runs = frozenset(
+            run for run in reached if STEP_KINDS[(before.row(run) or after.row(run)).kind].trial_documents
+        )
         value = stored, authored, after
         if kind == "all_readers":
             return all_readers_store(source, runs, value)
@@ -1920,8 +1922,8 @@ def _validate_files(
     if body.scope is None or isinstance(body.scope, StudioTrialStepScope):
         steps = {(run.variant, run.step) for run in selected}
         selected = selected | {
-            run for store in (preferred, *alternatives) for run in store.runs - possible
-            if (run.variant, run.step) in steps
+            run for store in (preferred, *alternatives) for run in store.runs
+            if before.row(run) is None and (run.variant, run.step) in steps
         }
     decision = choose_store(
         body.revision, body.model_dump(mode="json", exclude={"store_choice"}), selected,
@@ -1940,55 +1942,6 @@ def _validate_files(
             if (problem := _rename_scope_problem(documents.task, projection.fields, renames)) is not None:
                 return StoredEdit([]), (problem,), None
     return stored, (), (authored, candidate)
-
-
-def _trial_member_orders(definition):
-    """The member orders that are part of resolved Task and Objective content."""
-    def orders(value, schema, path=()):
-        if not isinstance(value, dict):
-            return
-        if stored_keyed_collection(schema, path):
-            yield path, tuple(value)
-        for key, child in value.items():
-            yield from orders(child, schema, (*path, key))
-
-    slots, _ = trial_document_slots(definition.payload)
-    return tuple(
-        (role, tuple(orders(payload, document_kind_named(role).schema_id)))
-        for role in ("task", "objective")
-        if (payload := definition.input_documents[role].payload if role in definition.input_documents else slots.get(role))
-        is not None
-    )
-
-
-def _changed_runs(before, after, reached) -> frozenset[RunKey]:
-    """Run identities whose own resolved definition or sweep coordinates change."""
-    authored = edited_authored_rows(before, after)
-
-    def placement(plan: ProjectPlan, row: PlannedRow):
-        if (
-            row.kind == "evaluate" and isinstance(row, PlannedRun) and row.key in authored
-            and plan.run_set_fields(row.key)
-        ):
-            # The rollout parameters contain this row's placements. Its subject also changes when the producer is edited.
-            spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
-            assert isinstance(spec, EvaluationRequestSpec)
-            return spec.params
-        return None
-
-    def values(plan):
-        return {
-            row.key: (
-                (definition.payload, definition.input_documents, definition.task_additions, _trial_member_orders(definition))
-                if (definition := plan.selected_definitions.get(row.key)) is not None else None,
-                row.document_ids, row.coordinates, row.train, placement(plan, row),
-            )
-            for row in plan.rows if STEP_KINDS[row.kind].trial_documents
-            and (row.key in authored or row.key.step in reached)
-        }
-
-    old, new = values(before), values(after)
-    return frozenset(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
 
 
 def _held_problems(path, problems) -> list[Problem]:
@@ -2511,4 +2464,6 @@ def trial_authoring(
         files=stored.files, created=list(stored.created),
         store_choices=store_choices,
     )
+
+
 
