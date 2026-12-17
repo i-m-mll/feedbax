@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from feedbax.contracts.service import ServiceRuntimeInfo
 from feedbax.desktop.__main__ import _register_remote_runs
 from feedbax.desktop.backends import Window, ticket_body
-from feedbax.desktop.control import Endpoint, call_control, call_ticket, forward
+from feedbax.desktop.control import Endpoint, call_operation, call_ticket, forward
 from feedbax.desktop.service_operations import mount_service
 from feedbax.desktop.transport import ControlRouter, DesktopTransport, ScriptedWindows
 from tests.support.uvicorn_thread import serving
@@ -35,7 +35,7 @@ class _OneBackend:
         return None
 
     def represented(self, generation: str, body: dict) -> dict:
-        return call_control(self._control, "represented-project", body=body, timeout=None)
+        return call_operation(self._control, "representedDeclaration", body, timeout=None)
 
     def remote_runs(self, method: str, target: str, body: bytes) -> tuple[int, bytes]:
         return forward(self._control, method, target, body)

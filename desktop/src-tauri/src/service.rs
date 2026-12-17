@@ -1,5 +1,5 @@
 pub use crate::contracts::ServicePaths as Paths;
-use crate::contracts::{operation, ServiceHealth, ServiceHealthStatus};
+use crate::contracts::{operation, ServiceHealth, ServiceHealthStatus, SERVICE_PROTOCOL};
 use crate::opening::{Fault, State, Ticket};
 use block2::RcBlock;
 use objc2_foundation::{NSBundle, NSError, NSString};
@@ -26,7 +26,6 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SERVICE_PROTOCOL: u64 = 3;
 const CONTROL: &str = "http://localhost/_desktop";
 /// How long a ticket or stop stream may say nothing: a limit on the Service's silence, not on its work, which it shows
 /// by repeating its current state every 15 s. `feedbax.desktop.control.STREAM_SILENCE_SECONDS` is the same.

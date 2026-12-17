@@ -64,6 +64,7 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
+from feedbax.desktop.release import SERVICE_PROTOCOL
 from feedbax.desktop.service_operations import SERVICE
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
@@ -462,7 +463,7 @@ def generate_rust() -> str:
     definitions = TypeAdapter(tuple[tuple(roots)]).json_schema(mode="validation")["$defs"]
     templates = {code: record.template for code, record in declared_refusals().items()}
     paths = {id: operation.path for id, operation in SERVICE.items()}
-    return emit_rust(definitions, paths, templates, skipped=lambda name: name == "JsonValue")
+    return emit_rust(definitions, paths, templates, lambda name: name == "JsonValue", SERVICE_PROTOCOL)
 
 
 def generated() -> dict[Path, str]:

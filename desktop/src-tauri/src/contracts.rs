@@ -13,6 +13,9 @@ pub mod operation {
     pub const ACKNOWLEDGE_ACTIVITY_OPEN: &str = "/_desktop/op/acknowledgeActivityOpen";
 }
 
+/// The protocol of the Service and of the release manifest.
+pub const SERVICE_PROTOCOL: u64 = 3;
+
 /// A Studio run that succeeded or failed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ActivityNotice {

@@ -148,10 +148,10 @@ def _constant(id: str) -> str:
 
 def emit_rust(
     definitions: Mapping[str, Any], paths: Mapping[str, str], templates: Mapping[str, str],
-    skipped: Callable[[str], bool],
+    skipped: Callable[[str], bool], protocol: int,
 ) -> str:
     """One Rust module: a serde type for each definition that ``skipped`` keeps, the path of each operation in
-    ``paths`` by id, and for an enum of refusal codes the text of each from ``templates``."""
+    ``paths`` by id, the Service's ``protocol``, and for an enum of refusal codes the text of each from ``templates``."""
     emitter = _Emitter(definitions, templates)
     items = [emitter.definition(name, schema) for name, schema in definitions.items() if not skipped(name)]
     items.extend(emitter.inline.values())
@@ -161,5 +161,7 @@ def emit_rust(
         "use serde::{Deserialize, Serialize};\n\n"
         "/// The path of each operation of the Service, on its control socket.\n"
         f"pub mod operation {{\n{constants}}}\n\n"
+        "/// The protocol of the Service and of the release manifest.\n"
+        f"pub const SERVICE_PROTOCOL: u64 = {protocol};\n\n"
         + "\n".join(items)
     )
