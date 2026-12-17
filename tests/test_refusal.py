@@ -99,3 +99,41 @@ def test_a_train_states_its_own_sentence_and_not_a_librarys() -> None:
     with pytest.raises(ValueError) as own:
         _analysis_role("objective")
     assert _error(own.value, "building")["code"] == "preparation_failed"
+
+
+def test_every_module_that_declares_a_code_is_listed() -> None:
+    """Caught: a refusal declared in a module the registry does not import, whose code a fresh process would then
+    treat as undeclared."""
+    import ast
+    from pathlib import Path
+
+    import feedbax
+    from feedbax.contracts.refusal import DECLARING_MODULES
+
+    root = Path(feedbax.__file__).parent
+    declaring = {
+        ".".join(path.relative_to(root.parent).with_suffix("").parts)
+        for path in root.rglob("*.py")
+        if any(
+            isinstance(node, ast.ClassDef) and any(keyword.arg == "code" for keyword in node.keywords)
+            for node in ast.walk(ast.parse(path.read_text()))
+        )
+    } - {"feedbax.contracts.refusal"}
+    assert declaring == set(DECLARING_MODULES), sorted(declaring ^ set(DECLARING_MODULES))
+
+
+@pytest.mark.real_process("a fresh interpreter that imports only the registry must answer with every declared code")
+def test_a_fresh_process_declares_every_code() -> None:
+    """Caught: ``declared_refusals`` answering from the modules a process happened to import."""
+    import json
+    import subprocess
+    import sys
+
+    from feedbax.contracts.refusal import declared_refusals
+
+    program = (
+        "import json; from feedbax.contracts.refusal import declared_refusals; "
+        "print(json.dumps(sorted(declared_refusals())))"
+    )
+    fresh = subprocess.run([sys.executable, "-c", program], check=True, capture_output=True, text=True)
+    assert json.loads(fresh.stdout) == sorted(declared_refusals())
