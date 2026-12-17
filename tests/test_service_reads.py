@@ -26,8 +26,8 @@ UNCONVERTED: dict[str, frozenset[str]] = {
     "feedbax.web.services.result_keeping": frozenset({"compose_document"}),
     # Writes a step's Sets in trials from the authored step, which the plan holds only with each variant's patches.
     "feedbax.web.services.set_authoring": frozenset({"step_set_fields"}),
-    # Every member of a family is drawn until the Set view asks for the members shown.
-    "feedbax.web.services.set_view": frozenset({"expand_family", "step_set_fields"}),
+    # Whether a step uses the Set in trials, with no run selected, is read from the authored step.
+    "feedbax.web.services.set_view": frozenset({"step_set_fields"}),
     "feedbax.web.services.train_start": frozenset({"compose_step"}),
     "feedbax.web.services.trial_authoring": frozenset({
         "compose_document", "compose_step", "expand_family", "step_set_fields",

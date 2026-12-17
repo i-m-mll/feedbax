@@ -57,7 +57,7 @@ from feedbax.contracts.studio_project import (
 )
 from feedbax.contracts.studio_sets import (
     StudioSetEdit, StudioSetEditRequest, StudioSetMembers, StudioSetMembersRequest, StudioSetsOffered,
-    StudioSetsOfferedRequest, StudioSetView, StudioSetViewRequest,
+    StudioSetsOfferedRequest, StudioSetTrialFit, StudioSetTrialFitRequest, StudioSetView, StudioSetViewRequest,
 )
 from feedbax.contracts.studio_trials import (
     StudioDocumentChoice, StudioDocumentChoiceRequest, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
@@ -261,10 +261,18 @@ def prepare_set_edit(backend: Backend, project: ProjectName, request: StudioSetE
 
 @operations()
 def read_set_view(backend: Backend, project: ProjectName, request: StudioSetViewRequest) -> StudioSetView:
-    """One Set drawn on a step's Model: its entries, their members, variables and changes."""
+    """The entries asked for of one Set drawn on a step's Model: their families, variables and changes."""
     from feedbax.web.services.set_view import set_view
 
     return set_view(backend.project_folders, project, request, backend.bootstrap_state.bundle.components)
+
+
+@operations()
+def read_set_trial_fit(backend: Backend, project: ProjectName, request: StudioSetTrialFitRequest) -> StudioSetTrialFit:
+    """How many of a Set's entries can be used in a step's trials."""
+    from feedbax.web.services.set_view import set_trial_fit
+
+    return set_trial_fit(backend.project_folders, project, request, backend.bootstrap_state.bundle.components)
 
 
 @operations()

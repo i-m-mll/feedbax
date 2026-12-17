@@ -6337,3 +6337,121 @@ def test_an_authoring_read_compiles_the_steps_it_returns_cold_and_none_warm_at_e
         assert not warm, (steps, warm)
         compiled[steps] = cold
     assert len(set(map(len, compiled.values()))) == 1, compiled
+
+
+_MASS = "/interior/components/plant/fields/mass"
+_SET_WORK = (
+    "feedbax.web.services.set_view:_entry", "feedbax.contracts.member_family:_expand_selection",
+    "feedbax.contracts.stored_model:StoredModelDocument.lower", "feedbax.web.services.set_view:_changes",
+    "feedbax.web.services.set_view:entries_between_runs",
+)
+
+
+def _set_folder(root: Path, steps: int, entries: int, members: int = 0) -> Path:
+    """The swept project of ``steps`` steps with the Set `many`, which no step reads: ``entries`` entries that each
+    change the Model the Train steps read, and a family of ``members`` members when it is given."""
+    from tests.support.populated_project import swept_project
+
+    raw = swept_project(steps, 3).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    listed = {f"e{index}": {
+        "label": f"Entry {index}", "differences": {_MASS: {"value": 1 + index / 1000}},
+        "task_variables": {"gain": {"label": "Gain", "type": {"base": "real"}, "value": str(index)}},
+    } for index in range(entries)}
+    if members:
+        listed["family"] = {
+            "label": "Family", "over": {"k": f"0..{members - 1}"}, "differences": {_MASS: {"value": 2.0}},
+            "task_variables": {"gain": {"label": "Gain", "type": {"base": "real"}, "value": "k"}},
+        }
+    raw["documents"]["many"] = {"schema": "feedbax.set_document.v2", "label": "Many", "payload": {"entries": listed}}
+    save_project(root / NAME, Project.model_validate(raw))
+    return root
+
+
+@contextmanager
+def _set_studio(root: Path, monkeypatch) -> Iterator[TestClient]:
+    """A new backend over ``root``, with nothing kept from an earlier one and nothing compiled in the background."""
+    from feedbax._recent import forget_every_recent
+    from feedbax.planner.compile_session import CompileSession
+
+    forget_every_recent()
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        yield client
+
+
+def _set_post(client: TestClient, operation: str, body: dict) -> tuple[dict, dict[str, int]]:
+    """``operation``'s answer for the current revision, and the Set work it did."""
+    revision = client.get(URL).json()["revision"]
+    with counting(*_SET_WORK) as counts:
+        reply = client.post(f"{URL}/op/{operation}", json={"revision": revision} | body)
+    assert reply.status_code == 200, reply.text
+    named = (name.split(":")[1] for name in _SET_WORK)
+    return reply.json(), {name.rsplit(".", 1)[-1]: counts[name].calls for name in named}
+
+
+def _set_edit(client: TestClient, command: dict) -> tuple[list[dict], dict[str, int]]:
+    """Prepare ``command`` on the Set `many` and save it as Studio does; its files and the Set work it did."""
+    edit, work = _set_post(client, "prepareSetEdit", {"command": {"step": "train-0", "set": "many"} | command})
+    assert not edit.get("store_choices"), edit
+    revision = client.get(URL).json()["revision"]
+    written = client.patch(URL, json={"revision": revision, "created": edit.get("created", []), "files": edit["files"]})
+    assert written.status_code == 200, written.text
+    return edit["files"], work
+
+
+@pytest.mark.parametrize(("shown", "entries", "steps", "saves"), [
+    (8, 100, 10, 1), (32, 100, 10, 1), (8, 1000, 10, 1), (8, 100, 40, 1), (8, 100, 10, 20),
+])
+def test_a_set_view_builds_the_entries_it_shows_and_a_repeat_lowers_nothing(shown, entries, steps, saves, tmp_path, monkeypatch):
+    """Caught: opening a Set builds, or lowers a Model for, every entry, binds a family's members, or works out which
+    entries fit in trials; or a second view of the same entries lowers again. Varies the entries shown, the Set's size,
+    the rest of the project and the Set's history separately: the work follows the entries shown alone."""
+    with _set_studio(_set_folder(tmp_path, steps, entries), monkeypatch) as client:
+        for number in range(saves):
+            _set_edit(client, {"kind": "rename_set_entry", "entry": "e1", "label": f"Earlier {number}"})
+        asked = {"step": "train-0", "set": "many", "entries": {"first": 40, "count": shown}}
+        view, cold = _set_post(client, "readSetView", asked)
+        again, warm = _set_post(client, "readSetView", asked)
+    assert view == again and view["count"] == entries
+    assert [entry["ordinal"] for entry in view["models"][0]["entries"]] == list(range(40, 40 + shown))
+    assert cold["_entry"] == warm["_entry"] == shown, cold
+    assert cold["_expand_selection"] == cold["entries_between_runs"] == 0, cold
+    assert cold["lower"] <= 1 + shown and cold["_changes"] <= shown, cold
+    assert warm["lower"] == warm["_changes"] == 0, warm
+
+
+def test_an_entry_edit_writes_a_patch_of_that_entry_whatever_the_sets_size(tmp_path, monkeypatch):
+    """Caught: an edit of one entry rewrites the whole Set, so its patch grows with the entries it does not touch, or
+    builds the view of entries."""
+    written = {}
+    for entries in (100, 400):
+        with _set_studio(_set_folder(tmp_path / str(entries), 10, entries), monkeypatch) as client:
+            files, work = _set_edit(client, {"kind": "rename_set_entry", "entry": "e7", "label": "Renamed"})
+            assert work["_entry"] == 0, work
+            assert client.get(URL).json()["project"]["documents"]["many"]["payload"]["entries"]["e7"]["label"] == "Renamed"
+        written[entries] = len(json.dumps(files))
+    assert written[100] == written[400], written
+
+
+def test_the_count_of_entries_that_fit_in_trials_follows_the_entries_and_is_kept(tmp_path, monkeypatch):
+    """Caught: the count of entries a step's trials can use grows with the rest of the project or with a family's
+    members, is worked out again for a second read or after a save that leaves the Set and the Models as they were."""
+    asked = {"step": "train-0", "set": "many"}
+    work = {}
+    for steps, entries, members in ((110, 16, 64), (330, 16, 64), (110, 16, 640), (110, 48, 64)):
+        root = _set_folder(tmp_path / f"{steps}-{entries}-{members}", steps, entries, members)
+        with _set_studio(root, monkeypatch) as client:
+            fit, cold = _set_post(client, "readSetTrialFit", asked)
+            assert fit == {"entries": entries + 1, "fitting": 0}, fit
+            _, warm = _set_post(client, "readSetTrialFit", asked)
+            saved = client.patch(URL, json=_relabelled(client.get(URL).json()["revision"], ["rates"], "Saved")
+                                 .model_dump(mode="json", exclude_unset=True))
+            assert saved.status_code == 200, saved.text
+            _, after = _set_post(client, "readSetTrialFit", asked)
+        assert cold["_expand_selection"] == 0 and cold["_entry"] == 0, cold
+        assert warm["_changes"] == warm["lower"] == after["_changes"] == after["lower"] == 0, (warm, after)
+        work[steps, entries, members] = cold["_changes"]
+    assert work[110, 16, 64] == work[330, 16, 64] == work[110, 16, 640] == 17, work
+    assert work[110, 48, 64] == 49, work

@@ -18,7 +18,7 @@ from feedbax.contracts.studio_authoring import StudioRunSelection
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 from feedbax.contracts.studio_scope import StudioSetEntryRef, StudioStoreChoice
 from feedbax.contracts.stored_members import StoredAddressedMembers, StoredMemberKey, StoredMembers
-from feedbax.contracts.studio_trials import StudioMemberRange, StudioSetField
+from feedbax.contracts.studio_trials import StudioMemberRange
 from feedbax.contracts.task_document import StoredVariable
 
 type SetUse = Literal["across_runs", "in_trials"]
@@ -325,13 +325,42 @@ class StudioSetsOffered(StrictModel):
     sets: list[ProjectName]
 
 
+class StudioEntryRange(StrictModel):
+    """The entries of a Set from position ``first`` on, ``count`` of them, or every one that remains."""
+
+    first: int = Field(default=0, ge=0)
+    count: int | None = Field(default=None, ge=0)
+
+
+class StudioEntryKeys(StrictModel):
+    """The entries of a Set with these keys; a key the Set no longer has is left out."""
+
+    keys: list[ProjectName]
+
+
 class StudioSetViewRequest(StrictModel):
-    """Read the Set ``set`` on ``step``; with ``run``, the first of the selected runs, as those runs use it in trials."""
+    """Read the ``entries`` of the Set ``set`` on ``step``; with ``run``, the first of the selected runs, as those runs
+    use it in trials."""
 
     revision: Sha256
     step: ProjectName
     set: ProjectName
     run: StudioSavedTrainKey | None = None
+    entries: StudioEntryRange | StudioEntryKeys = Field(default_factory=StudioEntryRange)
+
+
+class StudioSetTrialFitRequest(StrictModel):
+    """Count the entries of the Set ``set`` that can be used in the trials of ``step``."""
+
+    revision: Sha256
+    step: ProjectName
+    set: ProjectName
+
+
+class StudioSetTrialFit(StrictModel):
+    entries: int
+    fitting: int
+    """The entries with no change that applies only between runs, on any Model the step reads."""
 
 
 type SetChangeMark = Literal["added", "changed", "removed"]
@@ -422,18 +451,20 @@ class StudioSetIndex(StrictModel):
 
 
 class StudioSetViewEntry(StrictModel):
-    """An entry as stored, with its family fields, and its changes and Problems on the step's Model.
+    """An entry as stored, at position ``ordinal`` of its Set, with its family fields, and its changes and Problems on
+    the step's Model.
 
     A family has ``over``, its indices in order, and ``member_count``; ``member_names`` is its members' name template.
+    Its members are read by range.
     """
 
+    ordinal: int
     key: ProjectName
     label: str
     over: list[StudioSetIndex] = Field(default_factory=list)
     combination: Literal["cross", "zip"] = "cross"
     member_names: str | None = None
     member_count: int | None = None
-    members: list[StudioSetMember] = Field(default_factory=list)
     variables: list[StudioSetVariable] = Field(default_factory=list)
     changes: list[StudioSetChange] = Field(default_factory=list)
     problems: list[str] = Field(default_factory=list)
@@ -449,12 +480,12 @@ class StudioSetViewModel(StrictModel):
 
 
 class StudioSetView(StrictModel):
-    """One Set drawn once on each Model a step's runs read, or once with no Model when they read none.
-    ``variable_labels`` are the entries' variable labels in the order they first occur; ``placements`` are the step's
-    uses of the Set in trials."""
+    """The entries asked for of one Set, drawn once on each Model a step's runs read, or once with no Model when they
+    read none. ``count`` is the entries the Set has; ``variable_labels`` are all its entries' variable labels in the
+    order they first occur."""
 
     set: ProjectName
     label: str
+    count: int
     variable_labels: list[str]
     models: list[StudioSetViewModel]
-    placements: list[StudioSetField] = Field(default_factory=list)
