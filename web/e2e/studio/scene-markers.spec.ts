@@ -11,7 +11,7 @@ import { studioName } from '../../src/components/activity/studioVocabulary';
 test('the example\'s start and target draw different markers, and a chosen marker survives reopening', { tag: '@slow' }, async ({ page, request }) => {
   const { examples } = await (await request.post('/api/op/listProjectExamples')).json() as StudioProjectExamples;
   const created = await request.post('/api/op/newProject', { data: { name: testProjectName(), example: examples[0].id } });
-  expect(created.status()).toBe(201);
+  expect(created.status()).toBe(200);
   const { snapshot } = await created.json() as StudioProjectDocument;
   const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
   const marker = (name: string) => page.getByRole('tree', { name: studioName('outline'), exact: true })

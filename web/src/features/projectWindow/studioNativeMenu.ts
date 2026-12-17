@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { CaptureRefusedSchema, type CaptureRefused, type CaptureRegion } from '@/generated/studioContracts';
 import {
   commandInContext, commandRecords, studioCommandContext, studioMenus, type StudioCommand, type StudioCommandId,
   unboundStudioCommand,
@@ -52,12 +53,40 @@ interface NativeMenuHost {
   windowAction?(action: StudioWindowAction): Promise<void>;
   /** Saves `bytes` where the user chooses in the system save panel; answers false when the user cancels. */
   saveFile?(name: string, bytes: Uint8Array): Promise<boolean>;
+  /** A PNG of a region of the viewport as drawn; rejects with a `CaptureRefused` when the region gives none. */
+  capture?(rect: CaptureRegion): Promise<ArrayBuffer>;
 }
 
 declare global {
   interface Window {
     readonly __FEEDBAX_STUDIO_MENU__?: NativeMenuHost;
   }
+}
+
+/** A picture of a region, or why the region gave none. */
+export type CapturedPicture =
+  | { readonly ok: true; readonly picture: Blob }
+  | { readonly ok: false; readonly refused: CaptureRefused };
+
+/**
+ * The notes layer's `capture` port: a PNG of a region of the viewport as drawn, plots and canvases included, without
+ * the elements marked `data-window-shell-capture="exclude"`. A `DOMRect` is a region.
+ */
+export type Capture = (rect: CaptureRegion) => Promise<CapturedPicture>;
+
+/** The desktop shell's picture of a region; in a browser there is no shell and so no port. */
+export function shellCapture(): Capture | undefined {
+  const capture = window.__FEEDBAX_STUDIO_MENU__?.capture;
+  if (!capture) return undefined;
+  return async ({ x, y, width, height }) => {
+    try {
+      return { ok: true, picture: new Blob([await capture({ x, y, width, height })], { type: 'image/png' }) };
+    } catch (thrown) {
+      const refused = CaptureRefusedSchema.safeParse(thrown);
+      if (!refused.success) throw thrown;
+      return { ok: false, refused: refused.data };
+    }
+  };
 }
 
 let publishing = Promise.resolve();

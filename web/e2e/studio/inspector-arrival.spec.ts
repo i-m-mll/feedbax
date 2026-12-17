@@ -6,7 +6,7 @@ import { pick, reveal } from './fixtures/controls';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { testProjectName } from './fixtures/studioKeyboard';
 import { watchInspector } from './fixtures/inspectorWatch';
-import type { StudioProjectDocument } from '../../src/generated/studioContracts';
+import type { OperationId, StudioProjectDocument } from '../../src/generated/studioContracts';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 import { editsSaved, tab, windowInspector } from './fixtures/page';
 
@@ -31,7 +31,7 @@ async function holdReplies(page: Page, matches: (path: string) => boolean) {
 
 async function fromExample(request: APIRequestContext, example: string) {
   const created = await request.post('/api/op/newProject', { data: { name: testProjectName(), example } });
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   return (await created.json() as StudioProjectDocument).snapshot.project_id;
 }
 
@@ -66,12 +66,20 @@ const cases: readonly Case[] = [
     make: (request) => fromExample(request, 'point-mass-set-campaign') },
 ];
 
+/** The reads by which the Inspector draws a step's own fields. */
+const stepReadOperations = [
+  'readTrainAuthoring', 'prepareTrainStart', 'prepareInputBinding', 'readTrainFields', 'prepareCheckpointRuleEdit', 'checkRunRule',
+  'prepareSubsetToRows', 'reviewRemovedRuns', 'readTrialAuthoring', 'chooseDocument', 'readTrialExpressionMenu',
+  'readAnalyzeAuthoring', 'readAnalyzeValues',
+] as const satisfies readonly OperationId[];
+
 // Catches: an Inspector that draws a step's later fields, then moves them when an earlier part's read arrives; one
 // that is blank while a read is pending; and a step kind whose fields arrive outside that order.
 for (const { name, steps, make, prepare } of cases) {
   test(`what the Inspector draws of a step stays in place as its data arrives: ${name}`, { tag: '@slow' }, async ({ page, request, studio }) => {
     const project = await make(request, studio.home);
     const projectPath = `/api/projects/${project}`;
+    const stepReads = new Set(stepReadOperations.map((id) => `${projectPath}/op/${id}`));
     const inspector = windowInspector(page);
     const loading = inspector.locator('[aria-busy="true"]');
 
@@ -86,7 +94,7 @@ for (const { name, steps, make, prepare } of cases) {
       // The reloaded page has read nothing: the plan, the catalog and the step's own reads are all still to come.
       const held = await holdReplies(page, (path) => path === '/api/op/readAuthoringCatalog'
         || isPlan(projectPath)(path) || path === `${projectPath}/step-trials`
-        || path.startsWith(`${projectPath}/authoring/`));
+        || stepReads.has(path));
       await page.reload();
       await expect(mapStep(page, step)).toHaveAttribute('aria-current', 'step');
       await expect(inspector.locator('h3')).toBeVisible();

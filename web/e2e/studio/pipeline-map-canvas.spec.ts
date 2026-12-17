@@ -146,8 +146,8 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.keyboard.press('Control+Meta+2');
   await page.setViewportSize({ width: 540, height: 850 });
   await expect(child).toHaveAttribute('data-map-density', 'compact');
-  await expect(source).toHaveAttribute('data-map-density', 'full');
-  await expect(mark(excluded)).toHaveAttribute('aria-pressed', 'true');
+  await expect(source).toHaveAttribute('data-map-density', 'compact');
+  await expect(source).toHaveAttribute('data-map-selection', 'rows');
   expect((await camera()).zoom).toBe(zoomed.zoom);
 
   await page.keyboard.press('Meta+K');

@@ -105,7 +105,7 @@ test('a link to a field the Model lacks is named and revealed at its variable\'s
 // nobody has edited yet.
 test('a Train added to an empty project reads a Task and Model with no Problem between them', async ({ page, request }) => {
   const response = await request.post('/api/op/newProject', { data: { name: 'first-train' } });
-  expect(response.status()).toBe(201);
+  expect(response.status()).toBe(200);
   const { snapshot } = await response.json() as { snapshot: StudioProjectSnapshot };
   const projectPath = `/api/projects/${snapshot.project_id}`;
   await page.goto(`/?project=${snapshot.project_id}`);

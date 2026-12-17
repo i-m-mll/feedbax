@@ -5420,10 +5420,12 @@ def _saved_change(
     monkeypatch, *, admit: bool = False,
 ) -> tuple[dict[str, Any], set[tuple[str, str]], dict[tuple[str, str], int]]:
     """Save ``project``, compile it whole, then save and compile whole ``revisions`` edits of the label of its last
-    Report, then save ``change``: what the first compile of the changed revision asking for ``asked`` reads, and, with
-    ``admit``, the admission of the first run of each asked step; the steps whose parts were read, and each asked
-    step's (and each step it reads) entries computed."""
+    Report, then save ``change``: what the first compile of the changed revision asking for ``asked`` reads, with
+    ``admit`` the admission of the first run of each asked step, and the background compile of the revision's other
+    steps until it ends; the steps whose parts were read, and each asked step's (and each step it reads) entries
+    computed."""
     from feedbax.jobs import JobService
+    from feedbax.planner.compile_session import wait_for_quiet
     from feedbax.web.services.project_plan import admit_run_selection
 
     class Admitted(Exception):
@@ -5464,6 +5466,7 @@ def _saved_change(
                         read, targets, folders, client.app.state.job_service, token="change", long_run=LONG_RUN_THRESHOLD, named=targets,
                         confirmed=trains,
                     )
+            wait_for_quiet(lambda: False)
         whole = folders.read_plan(project_id, revision=revision).plan
     parts = {id(part): at for plan in (before, whole) for at, part in plan.parts.items()}
     read_steps = {parts[part] for part in counts["parts"] if part in parts}
