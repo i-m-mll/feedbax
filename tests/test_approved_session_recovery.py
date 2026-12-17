@@ -417,6 +417,8 @@ def runpod_surfaces(installed_runpod, monkeypatch):
     from feedbax.__main__ import main as feedbax_main
     from feedbax.desktop.remote_client import RemoteRunsClient
     from feedbax.desktop.remote_control import register_remote_runs_control
+    from feedbax.web.boundary import RefusalBoundary
+    from feedbax.web.families import family_refused
     from tests.support.desktop_service import desktop_service
 
     folders, _, release, _, _ = installed_runpod
@@ -427,7 +429,8 @@ def runpod_surfaces(installed_runpod, monkeypatch):
         _install_runpod_machine(paths)
         owner = installed_remote.load_remote_runs(paths, release, credentials=keychain)
         service = FastAPI()
-        register_remote_runs_control(service, owner, lambda: None)
+        service.add_middleware(RefusalBoundary, refuse=family_refused)
+        register_remote_runs_control(service, owner)
 
         def cli(*args: str, key: str = "") -> tuple[int, str]:
             monkeypatch.setattr("sys.stdin", io.StringIO(key))

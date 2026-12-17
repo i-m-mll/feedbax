@@ -11,7 +11,7 @@ import pytest
 
 from feedbax.contracts.refusal import Refused
 from feedbax.desktop.backends import KEPT_LOGS
-from feedbax.desktop.control import call, call_ticket
+from feedbax.desktop.control import call_operation, call_ticket
 from feedbax.backends import end_group
 from feedbax.desktop.release import addressed_home
 from feedbax.desktop.service import service_at
@@ -82,7 +82,7 @@ def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_anoth
             service_process = psutil.Process(service.health["pid"])
             wait_until(lambda: ended_backend.pid not in {child.pid for child in service_process.children()})
 
-            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == service.health["pid"]
+            assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"] == service.health["pid"]
             assert kept_backend.is_running()
             assert ticket(kept_folder)["origin"] == kept["origin"]
             restore()

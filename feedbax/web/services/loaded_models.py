@@ -3,6 +3,7 @@
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentTreeRef
 from feedbax.contracts.effective_success import last_checkpoint, success_content_ref
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ModelFitReport
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.project import LoadedModelDocument
@@ -60,7 +61,7 @@ def import_loaded_model(
             raise ProjectFolderInvalid(composed.detail)
         if composed.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
             raise ProjectFolderInvalid("Choose a Model document to fit the archive.")
-        model = StoredModelDocument.model_validate(composed.payload).lower(components).with_keyed_root_ports()
+        model = read_payload(StoredModelDocument, composed.payload).lower(components).with_keyed_root_ports()
         model = complete_model_fields(model, components)
     with stage_project_archive(raw, model, components) as (staging, staged):
         if isinstance(staged, ModelFitReport):
@@ -84,8 +85,8 @@ def export_loaded_model(
     plans: ProjectPlanService, project: str, body: StudioLoadedModelExportRequest,
 ) -> bytes:
     key = RunKey(body.key.variant, body.key.step, body.key.row)
-    view = plans.read(project, revision=body.revision, source_runs=(key,))
-    run = next((row for row in view.settled.plan.runs if row.key == key), None)
+    view = plans.read(project, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)})
+    run = next((row for row in view.settled.plan.runs_of({(key.variant, key.step)}) if row.key == key), None)
     if run is not None and run.kind == "synthesize":
         if body.completed_updates is not None:
             raise ProjectFolderInvalid("A Synthesize model has no completed-update coordinate.")

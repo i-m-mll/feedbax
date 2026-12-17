@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { followOtherWindows, readSettings, subscribeSettings, writeSetting } from './appSettings';
 
 export const appearanceChoices = {
@@ -12,6 +13,10 @@ export const appearanceChoices = {
     initial: 'ring',
     commands: { flow: 'cardFlow', 'flow-ui': 'cardFlowUi', turbo: 'cardTurbo', quiet: 'cardQuiet', ring: 'cardRing' },
   },
+  /** How the map draws the wires between groups: one for each pair of groups, or each by itself. */
+  wires: { initial: 'group', commands: { group: 'groupWires', each: 'drawEachWire' } },
+  /** Which router draws the canvases' wires; offered only in a development build, which alone carries libavoid. */
+  router: { initial: 'studio', commands: { studio: 'useStudioRouter', libavoid: 'useLibavoidRouter' } },
 } as const;
 
 type Choices = typeof appearanceChoices;
@@ -21,7 +26,10 @@ export type AppearanceCommandId = {
   [Choice in AppearanceChoice]: Choices[Choice]['commands'][keyof Choices[Choice]['commands']]
 }[AppearanceChoice];
 
-const choiceNames = Object.keys(appearanceChoices) as AppearanceChoice[];
+/** The choices this build offers. */
+export const appearanceChoiceNames = (Object.keys(appearanceChoices) as AppearanceChoice[])
+  .filter((choice) => choice !== 'router' || __STUDIO_DEVELOPMENT__);
+const choiceNames = appearanceChoiceNames;
 const darkScheme = '(prefers-color-scheme: dark)';
 
 function valid<Choice extends AppearanceChoice>(choice: Choice, value: unknown): value is AppearanceValue<Choice> {
@@ -60,6 +68,13 @@ export function setAppearance<Choice extends AppearanceChoice>(view: Window, cho
 
 export function subscribeAppearance(view: Window, listener: () => void) {
   return subscribeSettings(view, listener);
+}
+
+const subscribeWindow = (notify: () => void) => subscribeAppearance(window, notify);
+
+/** This window's value of an appearance choice, followed as it changes. */
+export function useAppearance<Choice extends AppearanceChoice>(choice: Choice) {
+  return useSyncExternalStore(subscribeWindow, () => resolveAppearance(choice, window));
 }
 
 export function appearanceSettings() {

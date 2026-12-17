@@ -138,7 +138,7 @@ def test_an_operand_port_is_released_with_its_wire_and_the_later_ones_close_up(t
 def test_the_library_does_not_offer_input_and_an_author_cannot_place_one(tmp_path):
     project = _project(tmp_path, {})
     with project.client:
-        response = project.client.get("/api/components")
+        response = project.client.post("/api/op/listComponents", json={})
         assert response.status_code == 200, response.text
         listed = {entry["name"]: entry for entry in response.json()["data"]["components"]}
         assert listed["feedbax.Input"]["library"] is False

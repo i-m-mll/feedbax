@@ -463,7 +463,9 @@ export type MemberLabels = (where?: string) => Promise<void>;
  * also some port's label. A port is named by its registered label, so a port's name that shows its id is a leak.
  */
 async function registryPortIds(origin: string) {
-  const response = await fetch(`${origin}/api/components`);
+  const response = await fetch(`${origin}/api/op/listComponents`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
   if (!response.ok) throw new Error(`The component read failed: ${response.status} ${await response.text()}`);
   const { data } = await response.json() as ComponentListResponse;
   const types = data.components.flatMap(({ port_types, dynamic_port_policy }) => [

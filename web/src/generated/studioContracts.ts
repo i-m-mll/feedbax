@@ -649,6 +649,10 @@ export type ComponentPortEnd = {
   "port": string;
 };
 
+export type ComponentRequest = {
+  "name": string;
+};
+
 export type ComponentSpec = {
   "type": string;
   "params"?: Record<string, number | string | boolean | Array<JsonValue> | Record<string, JsonValue> | null>;
@@ -1415,7 +1419,6 @@ export type GroupComponents = {
 
 export type GroupPresentation = {
   "name": string;
-  "collapsed"?: true | null;
   "hidden"?: true | null;
   "groups"?: Array<GroupPresentation>;
 };
@@ -2387,6 +2390,10 @@ export type NoFailedOpening = {
 export type NoFeedbax = {
   "code": "no_feedbax";
   "at"?: Place;
+};
+
+export type NoRequest = {
+
 };
 
 export type NoScriptedWindows = {
@@ -4686,7 +4693,7 @@ export type StudioAnalyzeAuthoring = {
   "states": StudioDatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, StudioDatasetPort>>;
   "sources": Record<string, Record<string, Array<SourceVerdict>>>;
-  "input_names"?: Record<string, string>;
+  "input_names"?: Record<string, Array<StudioInputSource>>;
   "choices"?: Record<string, Record<string, StudioSettingChoices>>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
@@ -5371,6 +5378,12 @@ export type StudioInputBindingRequest = {
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
+};
+
+export type StudioInputSource = {
+  "group"?: Array<string>;
+  "name": string;
+  "output"?: Array<string>;
 };
 
 export type StudioJobEvent = {
@@ -8264,6 +8277,7 @@ export type WindowArrangement = {
   "clock"?: TrialClock | null;
   "sceneAxes"?: false | null;
   "timeUnit"?: "steps" | null;
+  "groups"?: Record<string, boolean>;
 };
 
 export type WindowEpoch = {
@@ -10146,8 +10160,87 @@ export const gpuComputeSlots = 1;
 export const defaultLongRunThreshold = 30;
 export const defaultPlanAfterUpdate = 7;
 
+export interface OperationEntry {
+  /** Asked of one project, named in the path. */
+  readonly project: boolean;
+  readonly writes: boolean;
+  readonly request: ContractName;
+  readonly response: ContractName;
+  /** The refusal codes the caller branches on, which it is returned as values. */
+  readonly answers: readonly Refusal['code'][];
+}
+
+/** Every operation of a project's backend, by id. */
+export const operations = {
+  "listComponents": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "ComponentListResponse",
+    "answers": []
+  },
+  "readComponent": {
+    "project": false,
+    "writes": false,
+    "request": "ComponentRequest",
+    "response": "ComponentDetailResponse",
+    "answers": []
+  },
+  "readHelp": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioHelp",
+    "answers": []
+  },
+  "saveHelp": {
+    "project": false,
+    "writes": true,
+    "request": "StudioHelpEdit",
+    "response": "StudioHelp",
+    "answers": []
+  },
+  "prepareSetEdit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetEditRequest",
+    "response": "StudioSetEdit",
+    "answers": []
+  },
+  "readSetView": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetViewRequest",
+    "response": "StudioSetView",
+    "answers": []
+  },
+  "readSetMembers": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetMembersRequest",
+    "response": "StudioSetMembers",
+    "answers": []
+  },
+  "readSetsOffered": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetsOfferedRequest",
+    "response": "StudioSetsOffered",
+    "answers": []
+  }
+} as const satisfies { readonly [id: string]: OperationEntry };
+
+export type OperationId = keyof typeof operations;
+
 /** The paths of the POST requests that only read, as each route declares itself. */
 export const readPaths: readonly string[] = [
+  "/api/op/listComponents",
+  "/api/op/readComponent",
+  "/api/op/readHelp",
+  "/api/projects/{project}/op/prepareSetEdit",
+  "/api/projects/{project}/op/readSetView",
+  "/api/projects/{project}/op/readSetMembers",
+  "/api/projects/{project}/op/readSetsOffered",
   "/api/projects/{project_id}/run-details",
   "/api/projects/{project_id}/result-keeping/edit",
   "/api/projects/{project_id}/result-keeping/planned-outputs",
@@ -10161,10 +10254,6 @@ export const readPaths: readonly string[] = [
   "/api/projects/{project_id}/authoring/checkpoint-rule",
   "/api/projects/{project_id}/authoring/run-rule",
   "/api/projects/{project_id}/authoring/subset-to-rows",
-  "/api/projects/{project_id}/authoring/sets",
-  "/api/projects/{project_id}/authoring/set-view",
-  "/api/projects/{project_id}/authoring/set-members",
-  "/api/projects/{project_id}/authoring/sets-offered",
   "/api/projects/{project_id}/authoring/removed-runs",
   "/api/projects/{project_id}/authoring/trials",
   "/api/projects/{project_id}/authoring/documents/choose",
@@ -11389,6 +11478,12 @@ export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
   }).strict()
 );
 
+export const ComponentRequestSchema: z.ZodType<ComponentRequest> = z.lazy(() =>
+  z.object({
+    "name": z.string(),
+  }).strict()
+);
+
 export const ComponentSpecSchema: z.ZodType<ComponentSpec> = z.lazy(() =>
   z.object({
     "type": z.string(),
@@ -12406,7 +12501,6 @@ export const GroupComponentsSchema: z.ZodType<GroupComponents> = z.lazy(() =>
 export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
-    "collapsed": z.union([z.literal(true), z.null()]).optional(),
     "hidden": z.union([z.literal(true), z.null()]).optional(),
     "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
@@ -13706,6 +13800,12 @@ export const NoFeedbaxSchema: z.ZodType<NoFeedbax> = z.lazy(() =>
   z.object({
     "code": z.literal("no_feedbax"),
     "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const NoRequestSchema: z.ZodType<NoRequest> = z.lazy(() =>
+  z.object({
+  
   }).strict()
 );
 
@@ -16845,7 +16945,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "states": z.union([StudioDatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioDatasetPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
-    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
+    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(StudioInputSourceSchema)).optional(),
     "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(SelectorSettingSchema, StudioSettingChoicesSchema)).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
@@ -17738,6 +17838,14 @@ export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
     "role": z.string(),
+  }).strict()
+);
+
+export const StudioInputSourceSchema: z.ZodType<StudioInputSource> = z.lazy(() =>
+  z.object({
+    "group": z.array(z.string().min(1)).optional(),
+    "name": z.string().min(1),
+    "output": z.array(z.string().min(1)).optional(),
   }).strict()
 );
 
@@ -21457,6 +21565,7 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
     "clock": z.union([TrialClockSchema, z.null()]).optional(),
     "sceneAxes": z.union([z.literal(false), z.null()]).optional(),
     "timeUnit": z.union([z.literal("steps"), z.null()]).optional(),
+    "groups": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
@@ -21673,6 +21782,7 @@ export interface ContractTypeMap {
   ComponentMissing: ComponentMissing;
   ComponentPortAddress: ComponentPortAddress;
   ComponentPortEnd: ComponentPortEnd;
+  ComponentRequest: ComponentRequest;
   ComponentSpec: ComponentSpec;
   ComponentToPlace: ComponentToPlace;
   CompositeComponent: CompositeComponent;
@@ -21959,6 +22069,7 @@ export interface ContractTypeMap {
   NoAttemptToResume: NoAttemptToResume;
   NoFailedOpening: NoFailedOpening;
   NoFeedbax: NoFeedbax;
+  NoRequest: NoRequest;
   NoScriptedWindows: NoScriptedWindows;
   NoSpace: NoSpace;
   NoSuchOutput: NoSuchOutput;
@@ -22454,6 +22565,7 @@ export interface ContractTypeMap {
   StudioInputBindingEdit: StudioInputBindingEdit;
   StudioInputBindingRequest: StudioInputBindingRequest;
   StudioInputPlace: StudioInputPlace;
+  StudioInputSource: StudioInputSource;
   StudioJobEvent: StudioJobEvent;
   StudioJobFrame: StudioJobFrame;
   StudioJobLog: StudioJobLog;
@@ -22991,6 +23103,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentMissing: ComponentMissingSchema,
   ComponentPortAddress: ComponentPortAddressSchema,
   ComponentPortEnd: ComponentPortEndSchema,
+  ComponentRequest: ComponentRequestSchema,
   ComponentSpec: ComponentSpecSchema,
   ComponentToPlace: ComponentToPlaceSchema,
   CompositeComponent: CompositeComponentSchema,
@@ -23277,6 +23390,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NoAttemptToResume: NoAttemptToResumeSchema,
   NoFailedOpening: NoFailedOpeningSchema,
   NoFeedbax: NoFeedbaxSchema,
+  NoRequest: NoRequestSchema,
   NoScriptedWindows: NoScriptedWindowsSchema,
   NoSpace: NoSpaceSchema,
   NoSuchOutput: NoSuchOutputSchema,
@@ -23772,6 +23886,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInputBindingEdit: StudioInputBindingEditSchema,
   StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioInputPlace: StudioInputPlaceSchema,
+  StudioInputSource: StudioInputSourceSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobFrame: StudioJobFrameSchema,
   StudioJobLog: StudioJobLogSchema,

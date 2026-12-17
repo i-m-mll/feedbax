@@ -18,11 +18,12 @@ from pydantic import TypeAdapter
 from feedbax import process_state
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, ServiceFailed
+from feedbax.contracts.service import TicketRefused
 from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
-REMOTE_RUNS_ROUTE = CONTROL_ROUTE + "/remote-runs"
-"""The app's remote runs, which the home backend of an installed Studio owns and the Service forwards to it."""
+OPERATION_ROUTE = CONTROL_ROUTE + "/op"
+"""Where a control socket serves its process's operations (`feedbax.web.operations.CONTROL_ROOT`)."""
 STREAM_REPEAT_SECONDS = 15
 """How often the Service repeats a stream's current state, with its seconds, while it works on a ticket or a stop."""
 STREAM_SILENCE_SECONDS = 60
@@ -31,11 +32,6 @@ work, which the Service's repeated state shows is going on. The Rust client's `S
 _PORT = "port.json"
 
 
-TICKET_CODES = frozenset({
-    "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
-    "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
-})
-"""The faults a ticket stream's ``refused`` line states, which the Rust shell reads by these strings."""
 _REFUSALS = TypeAdapter(list[AnyRefusal])
 _REFUSAL = TypeAdapter(AnyRefusal)
 
@@ -43,7 +39,7 @@ _REFUSAL = TypeAdapter(AnyRefusal)
 def ticket_state(refused: Refused) -> dict:
     """The ``refused`` line of a ticket stream: the refusal's code as the fault, and its other members."""
     (refusal,) = refused.refusals
-    return {"state": "refused", "fault": refusal.code} | refusal.model_dump(mode="json", exclude={"code"})
+    return TicketRefused(fault=refusal.code, **refusal.model_dump(mode="json", exclude={"code"})).model_dump(mode="json")
 
 
 def ticket_refused(state: dict) -> Refused:
@@ -85,22 +81,35 @@ class _LocalConnection(http.client.HTTPConnection):
             self._connected(self.sock)
 
 
-def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
-    return call_control(paths.service_socket, action, body=body, timeout=timeout)
+def call_operation(
+    path: Path, id: str, request: dict | None = None, *, timeout: float | None = 5,
+    on_wait: Callable[[], None] | None = None,
+) -> dict:
+    """The answer to operation ``id`` of the process whose control socket is at ``path``."""
+    return _answer(path, "POST", f"{OPERATION_ROUTE}/{id}", request or {}, timeout=timeout, on_wait=on_wait)
 
 
 def call_control(
     path: Path, action: str, *, body: dict | None = None, timeout: float | None = 5,
     on_wait: Callable[[], None] | None = None,
 ) -> dict:
-    """The service's answer to ``action``. ``on_wait`` runs once when the service has accepted the request and not
-    answered it within `feedbax.process_state.WAIT_NOTICE_SECONDS`."""
+    """The answer to ``action``, a route of the control socket at ``path`` that is not an operation."""
+    return _answer(
+        path, "POST" if body is not None else "GET", f"{CONTROL_ROUTE}/{action}", body, timeout=timeout,
+        on_wait=on_wait,
+    )
+
+
+def _answer(
+    path: Path, method: str, target: str, body: dict | None, *, timeout: float | None,
+    on_wait: Callable[[], None] | None,
+) -> dict:
+    """The answer to ``target``. ``on_wait`` runs once when the process has accepted the request and not answered it
+    within `feedbax.process_state.WAIT_NOTICE_SECONDS`."""
     connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
-            "POST" if body is not None else "GET",
-            f"{CONTROL_ROUTE}/{action}",
-            body=json.dumps(body) if body is not None else None,
+            method, target, body=json.dumps(body) if body is not None else None,
             headers={"Content-Type": "application/json"},
         )
         if on_wait is not None and not select.select([connection.sock], [], [], process_state.WAIT_NOTICE_SECONDS)[0]:

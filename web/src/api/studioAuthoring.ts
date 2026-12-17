@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ApiRequestError, asApiRequestError, failedResponse, requestJson, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, call, failedResponse, operationPath, requestJson, sentBody } from '@/api/request';
 import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
@@ -15,8 +15,6 @@ import {
   type StudioRemovedRunsRequest,
   type StudioRunRuleRequest,
   type StudioSetEditRequest,
-  type StudioSetsOfferedRequest,
-  type StudioSetViewRequest,
   type StudioSubsetToRowsRequest,
   type StudioTrialAuthoring,
   type StudioTrialAuthoringRequest,
@@ -95,45 +93,13 @@ export async function prepareSubsetToRows(projectId: string, body: StudioSubsetT
   }
 }
 
-/** The files that store a set edit (Duplicate Run, Save Set, Inline Set, a set applied, a value removed). */
-export async function prepareSetEdit(projectId: string, body: StudioSetEditRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/sets`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioSetEditRequest', body, path), cache: 'no-store', signal,
-    });
-    const edit = parseContract('StudioSetEdit', response);
-    if (edit.revision !== body.revision) throw new Error('The set edit revision changed');
-    return edit;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+/** The files that store a Set edit, at the revision it was asked at. */
+export async function prepareSetEdit(project: string, body: StudioSetEditRequest, signal: AbortSignal) {
+  const edit = await call('prepareSetEdit', body, { project, signal });
+  if (edit.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('prepareSetEdit', project), 'The set edit revision changed');
   }
-}
-
-/** One Set drawn on a step's Model: its entries, their members, variables and changes. */
-export async function readSetView(projectId: string, body: StudioSetViewRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/set-view`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioSetViewRequest', body, path), cache: 'no-store', signal,
-    });
-    return parseContract('StudioSetView', response);
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
-/** The Set documents whose every entry applies to the step's Model. */
-export async function readSetsOffered(projectId: string, body: StudioSetsOfferedRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/sets-offered`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioSetsOfferedRequest', body, path), cache: 'no-store', signal,
-    });
-    return parseContract('StudioSetsOffered', response).sets;
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  return edit;
 }
 
 /** The planned runs the files would remove or replace, keyed as the window map keys its rows. */

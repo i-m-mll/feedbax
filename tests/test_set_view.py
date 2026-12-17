@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from feedbax import project_folder
-from feedbax.web.services import authored_scope, set_authoring, set_view
+from feedbax.web.services import set_authoring, set_view
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files
 from tests.support.set_view import BASE, PROJECT, _push
 
@@ -13,7 +13,7 @@ pytest_plugins = ["tests.support.set_view"]
 
 
 def _view(folders, client, step, name):
-    reply = client.post(f"{BASE}/authoring/set-view", json={
+    reply = client.post(f"{BASE}/op/readSetView", json={
         "revision": folders.read(PROJECT).revision, "step": step, "set": name,
     })
     assert reply.status_code == 200, reply.text
@@ -24,12 +24,12 @@ def _edit(folders, client, command, *, store=None):
     """Prepare a Set edit and write it as Studio does, answering the storage question with ``store``."""
     revision = folders.read(PROJECT).revision
     body = {"revision": revision, "command": command}
-    reply = client.post(f"{BASE}/authoring/sets", json=body)
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json=body)
     assert reply.status_code == 200, reply.text
     edit = reply.json()
     if store is not None:
         choice = next(option for option in edit["store_choices"] if option["kind"] == store)
-        reply = client.post(f"{BASE}/authoring/sets", json=body | {"store_choice": choice["id"]})
+        reply = client.post(f"{BASE}/op/prepareSetEdit", json=body | {"store_choice": choice["id"]})
         assert reply.status_code == 200, reply.text
         edit = reply.json()
     assert not edit.get("store_choices"), edit
@@ -81,7 +81,7 @@ def test_a_changed_field_applies_between_runs_and_is_a_problem_where_the_set_is_
 def test_use_in_trials_is_refused_for_a_set_that_changes_the_model_between_runs(studio):
     folders, client = studio
     revision = folders.read(PROJECT).revision
-    reply = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": {
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": revision, "command": {
         "kind": "apply_set", "step": "plain", "set": "variants", "use": "in_trials",
     }})
     assert reply.status_code == 422 and "Heavy" in reply.text and "Kicked" not in reply.text
@@ -95,7 +95,7 @@ def test_a_variable_edit_under_a_set_four_steps_use_can_be_kept_to_the_selected_
     command = {"kind": "set_entry_variable", "step": "train", "set": "bank", "entry": "pulse",
                "label": "Kick", "value": "0.6 * sign * axis"}
     revision = folders.read(PROJECT).revision
-    reply = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": command})
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": revision, "command": command})
     choices = {choice["kind"]: choice for choice in reply.json()["store_choices"]}
     assert choices.keys() == {"set_entry", "selected_readers"}
     assert set(choices["set_entry"]["steps"]) == {"train", "train-2", "kick-check", "check-2"}
@@ -123,7 +123,7 @@ def test_an_entry_never_holds_two_variables_with_one_label(studio):
     folders, client = studio
     _edit(folders, client, {"kind": "set_entry_variable", "step": "varied", "set": "variants", "entry": "kicked",
                             "label": "Kick", "value": "1"})
-    reply = client.post(f"{BASE}/authoring/sets", json={"revision": folders.read(PROJECT).revision, "command": {
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": folders.read(PROJECT).revision, "command": {
         "kind": "rename_set_variable", "step": "varied", "set": "variants", "label": "Push", "name": "Kick",
     }})
     assert reply.status_code == 422
@@ -133,7 +133,7 @@ def test_an_entry_never_holds_two_variables_with_one_label(studio):
 
 def test_removing_a_variable_a_change_reads_is_refused(studio):
     folders, client = studio
-    reply = client.post(f"{BASE}/authoring/sets", json={"revision": folders.read(PROJECT).revision, "command": {
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": folders.read(PROJECT).revision, "command": {
         "kind": "remove_set_entry_variable", "step": "varied", "set": "variants", "entry": "kicked", "label": "Push",
     }})
     assert reply.status_code == 422
@@ -172,7 +172,7 @@ def test_one_sets_view_reads_no_other_set_and_compiles_no_step(studio, monkeypat
     monkeypatch.setattr(set_view, "read_set", counted_read)
     monkeypatch.setattr(set_authoring, "read_set", counted_read)
     monkeypatch.setattr(project_folder, "open_compiler", counted_compile)
-    monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
+    monkeypatch.setattr(project_folder.ProjectFolder, "candidate_plan", counted_compile)
     _view(folders, client, "train", "variants")
     _view(folders, client, "varied", "variants")
     assert set(read) == {"variants"} and not compiled

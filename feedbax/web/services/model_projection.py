@@ -16,6 +16,7 @@ from feedbax.contracts.model_address import (
 from feedbax.contracts.model_document import (
     CompositeComponent, DelayAttachment, ModelDocument, ModelTime, PhysicalInterior, PhysicalPortType, SignalType,
 )
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.contracts.time_units import length_steps
@@ -133,7 +134,7 @@ def _declared_ports(authority: ModelRegistryPorts, owner, scope=()):
 
 
 def _dumped(payload) -> dict:
-    return StoredModelDocument.model_validate(payload).model_dump(mode="json")
+    return read_payload(StoredModelDocument, payload).model_dump(mode="json")
 
 
 def model_differences(folders, project_id, body, snapshot, shown, layout):
@@ -148,8 +149,8 @@ def model_differences(folders, project_id, body, snapshot, shown, layout):
     if body.entry is not None:
         named = SelectedValue("", body.entry.entry, body.entry.set)
     elif body.rows and body.run is not None:
-        plan = folders.read_plan(project_id, revision=body.revision).plan
         key = RunKey(body.run.variant, body.run.step, body.rows[0])
+        plan = folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
         named = selected_value(project, key.step, runs_scope(project, plan, key, tuple(body.rows), body.axes or {}))
     if named is not None:
         from_value = structural_differences(
@@ -237,8 +238,8 @@ def _model_signal_selection(folders, project_id, body, bundle, snapshot, authore
     model = model or authored
     if body.entry is not None:
         named = SelectedValue("", body.entry.entry, body.entry.set)
-        model = StoredModelDocument.model_validate(
-            value_model(snapshot.project, body.run.step, named, body.document, regions=folders.regions),
+        model = read_payload(
+            StoredModelDocument, value_model(snapshot.project, body.run.step, named, body.document, regions=folders.regions),
         ).lower(bundle.components)
     bound = matched_task_inputs(model, task, overrides)
     supplied = {port.name: signal.type for port, signal in bound}
@@ -252,7 +253,7 @@ def model_attachment_defaults(folders, project_id, body: ModelAttachmentDefaults
     snapshot = folders.read(project_id, revision=body.revision)
     payload, _ = model_edit_source(snapshot, body.document, folders.regions)
     try:
-        authored = StoredModelDocument.model_validate(payload).lower(bundle.components)
+        authored = read_payload(StoredModelDocument, payload).lower(bundle.components)
         model, _, _, _, table = _model_signal_selection(folders, project_id, body, bundle, snapshot, authored)
         operands = intervention_operand_defaults(model, table, body.owner, body.operation)
     except ValueError as error:
@@ -263,7 +264,7 @@ def model_attachment_defaults(folders, project_id, body: ModelAttachmentDefaults
 def model_projection(folders, project_id, body, bundle):
     snapshot = folders.read(project_id, revision=body.revision)
     payload, layout = model_edit_source(snapshot, body.document, folders.regions)
-    stored = StoredModelDocument.model_validate(payload)
+    stored = read_payload(StoredModelDocument, payload)
     authored = stored.lower(bundle.components)
     differences = model_differences(folders, project_id, body, snapshot, stored.model_dump(mode="json"), layout)
     model, task, objective, bound, table = _model_signal_selection(folders, project_id, body, bundle, snapshot, authored)

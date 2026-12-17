@@ -1,7 +1,7 @@
 import { studioAccessibleName, studioFormat, studioName } from '@/components/activity/studioVocabulary';
 import {
-  changedGroup, dissolvedGroup, everyGroup, groupAt, groupDestinations, groupText, movedGroup, movedInto, renamedGroup,
-  samePath, sharedPath, type GroupPath, type MapGroup, type Regrouping,
+  changedGroup, closedOtherGroups, dissolvedGroup, everyGroup, groupAt, groupDestinations, groupText, movedGroup, movedInto,
+  renamedGroup, samePath, sharedPath, withGroupsOpen, type GroupPath, type MapGroup, type OpenedGroups, type Regrouping,
 } from '@/components/pipeline/mapGroups';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -19,6 +19,10 @@ export interface GroupEditing {
   regroup(name: string, change: Pick<Regrouping, 'steps'> & Partial<Pick<Regrouping, 'groups'>>): void;
   /** Writes the presentation's tree of groups. */
   present(groups: readonly GroupPresentation[]): void;
+  /** The groups the window opened or closed against the default. */
+  readonly opened: OpenedGroups;
+  /** Keeps which groups are open, in the window's arrangement; the project is not changed. */
+  open(opened: OpenedGroups): void;
   /** Starts renaming a group where its heading is drawn. */
   startRename(group: GroupPath): void;
 }
@@ -36,9 +40,15 @@ function newGroupName(groups: readonly MapGroup[], parent: GroupPath) {
 const subjectOf = (path: GroupPath) => groupText(path);
 const instanceOf = (path: GroupPath) => JSON.stringify(path);
 
+/** Close Other Groups on the group at `path`, or on the steps it is the deepest group holding (the top level for none). */
+const closeOtherGroups = (editing: GroupEditing, path: GroupPath) =>
+  bindStudioCommand('closeOtherGroups', () => editing.open(closedOtherGroups(editing.groups, editing.opened, path)), {
+    ...path.length && { subject: subjectOf(path) }, instance: instanceOf(path),
+  });
+
 /**
  * New Group (a child of the deepest group holding every selected step), Group into each existing group that does not
- * already hold them all, and Ungroup (each one level out), on the selected steps.
+ * already hold them all, Ungroup (each one level out), and Close Other Groups, on the selected steps.
  */
 export function stepGroupCommands(editing: GroupEditing, selected: readonly PlanStepView[]): StudioCommand[] {
   if (!selected.length) return [];
@@ -59,12 +69,13 @@ export function stepGroupCommands(editing: GroupEditing, selected: readonly Plan
     ...grouped.length ? [bindStudioCommand('ungroup', () => editing.regroup(studioAccessibleName('ungroup'), {
       steps: new Map(grouped.map(({ id, group }) => [id, group!.slice(0, -1)])),
     }), { instance: JSON.stringify(ids), enabled: editing.editable })] : [],
+    ...editing.groups.length ? [closeOtherGroups(editing, parent)] : [],
   ];
 }
 
 /**
- * The commands on a group's heading: Rename, Collapse or Expand, Hide or Show, its order among its siblings, Move Group
- * to each destination, Ungroup.
+ * The commands on a group's heading: Rename, Collapse or Expand, Close Other Groups, Hide or Show, its order among its
+ * siblings, Move Group to each destination, Ungroup.
  */
 export function groupCommands(editing: GroupEditing, group: MapGroup): StudioCommand[] {
   const { steps, groups } = editing;
@@ -75,9 +86,10 @@ export function groupCommands(editing: GroupEditing, group: MapGroup): StudioCom
   const later = movedGroup(groups, steps, path, 1);
   return [
     bindStudioCommand('renameGroup', () => editing.startRename(path), { subject, instance, enabled: editing.editable }),
-    bindStudioCommand('collapseGroup', () => editing.present(changedGroup(groups, steps, path, { collapsed: !group.collapsed })), {
+    bindStudioCommand('collapseGroup', () => editing.open(withGroupsOpen(groups, editing.opened, [[path, group.collapsed]])), {
       name: group.collapsed ? 'expandGroup' : 'collapseGroup', subject, instance, enabled: !group.hidden,
     }),
+    closeOtherGroups(editing, path),
     bindStudioCommand('hideGroup', () => editing.present(changedGroup(groups, steps, path, { hidden: !group.hidden })), {
       name: group.hidden ? 'showGroup' : 'hideGroup', subject, instance,
     }),

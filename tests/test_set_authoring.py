@@ -73,13 +73,13 @@ def _set_edit(folders, client, command, *, store=None):
     """Prepare a set edit and store it as Studio does: its documents, then its files."""
     revision = folders.read(PROJECT).revision
     body = {"revision": revision, "command": command}
-    reply = client.post(f"{BASE}/authoring/sets", json=body)
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json=body)
     assert reply.status_code == 200, reply.text
     edit = reply.json()
     if store is not None:
         assert edit["files"] == [] and folders.read(PROJECT).revision == revision
         choice = next(option for option in edit["store_choices"] if option["kind"] == store)
-        reply = client.post(f"{BASE}/authoring/sets", json=body | {"store_choice": choice["id"]})
+        reply = client.post(f"{BASE}/op/prepareSetEdit", json=body | {"store_choice": choice["id"]})
         assert reply.status_code == 200, reply.text
         edit = reply.json()
     else:
@@ -197,7 +197,7 @@ def test_a_set_made_by_duplicate_run_is_edited_saved_applied_narrowed_and_inline
     assert folders.read(PROJECT).project.steps["baseline"].sweep.axes["run"].optional
 
     revision = folders.read(PROJECT).revision
-    offered = client.post(f"{BASE}/authoring/sets-offered", json={"revision": revision, "step": "other"})
+    offered = client.post(f"{BASE}/op/readSetsOffered", json={"revision": revision, "step": "other"})
     assert offered.json() == {"sets": ["set"]}
     _set_edit(folders, client, {"kind": "apply_set", "step": "other", "set": "set"})
     other = _runs(folders, "other")
@@ -794,7 +794,7 @@ def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_st
         assert chances() == pytest.approx({"heavy": 0.6, "nominal": 0.2})
         sample("weighted")
         assert chances() == pytest.approx({None: 0.2, "heavy": 0.6, "nominal": 0.2})
-        refused = client.post(f"{BASE}/authoring/sets", json={"revision": folders.read(PROJECT).revision, "command": {
+        refused = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": folders.read(PROJECT).revision, "command": {
             "kind": "set_field_sampling", "step": "train", "axis": "load", "sampling": "listed"}})
         assert refused.status_code != 200
         cleared = client.patch(BASE, json={"revision": folders.read(PROJECT).revision, "files": [{
@@ -888,7 +888,7 @@ def test_removing_a_shared_set_entry_can_keep_the_other_reader(tmp_path):
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         before = {step: _runs(folders, step) for step in ("train", "other")}
         command = {"kind": "remove_value", "step": "train", "axis": "draft", "value": "one"}
-        response = client.post(f"{BASE}/authoring/sets", json={
+        response = client.post(f"{BASE}/op/prepareSetEdit", json={
             "revision": folders.read(PROJECT).revision, "command": command,
         })
         assert response.status_code == 200, response.text
@@ -942,7 +942,7 @@ def test_copies_that_differ_in_training_settings_save_as_a_set_that_trains_the_s
     assert sorted(_runs(folders, "train").values()) == sorted(copies.values())
 
     revision = folders.read(PROJECT).revision
-    refused = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": {
+    refused = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": revision, "command": {
         "kind": "apply_set", "step": "other", "set": "set", "use": "in_trials",
     }})
     assert refused.status_code == 422
@@ -972,7 +972,7 @@ def test_the_set_view_names_a_changed_training_setting_by_its_label(studio):
         }}],
     }]})
     assert written.status_code == 200, written.text
-    view = client.post(f"{BASE}/authoring/set-view", json={
+    view = client.post(f"{BASE}/op/readSetView", json={
         "revision": folders.read(PROJECT).revision, "step": "five", "set": "set",
     })
     assert view.status_code == 200, view.text
@@ -1026,11 +1026,11 @@ def _loaded_project(*subjects: str) -> dict:
 def _sets_reading(folders, client, step):
     """The Sets offered to ``step``, the Set view of ``masses`` on it, and Use Set of ``masses`` across its runs."""
     revision = folders.read(PROJECT).revision
-    offered = client.post(f"{BASE}/authoring/sets-offered", json={"revision": revision, "step": step})
+    offered = client.post(f"{BASE}/op/readSetsOffered", json={"revision": revision, "step": step})
     assert offered.status_code == 200, offered.text
-    view = client.post(f"{BASE}/authoring/set-view", json={"revision": revision, "step": step, "set": "masses"})
+    view = client.post(f"{BASE}/op/readSetView", json={"revision": revision, "step": step, "set": "masses"})
     assert view.status_code == 200, view.text
-    reply = client.post(f"{BASE}/authoring/sets", json={
+    reply = client.post(f"{BASE}/op/prepareSetEdit", json={
         "revision": revision, "command": {"kind": "apply_set", "step": step, "set": "masses"},
     })
     assert reply.status_code == 200, reply.text
@@ -1108,7 +1108,7 @@ def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(t
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def _scoped(command):
             revision = folders.read(PROJECT).revision
-            reply = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": command, "selection": selection})
+            reply = client.post(f"{BASE}/op/prepareSetEdit", json={"revision": revision, "command": command, "selection": selection})
             assert reply.status_code == 200, reply.text
             written = client.patch(BASE, json={"revision": revision, "files": reply.json()["files"]})
             assert written.status_code == 200, written.text

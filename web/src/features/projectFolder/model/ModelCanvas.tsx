@@ -12,8 +12,9 @@ import { appTip } from '@window-shell/browser/tooltip';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
-import { directRoute, roundedPath, route, type Heading } from '@/components/canvas/cardGeometry';
-import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
+import { roundedPath, type Heading } from '@/components/canvas/cardGeometry';
+import { WireRoutes, useAsideRoute, useWireRoute } from '@/components/canvas/wireRoutes';
+import type { PlacementCard } from '@/components/canvas/graphPlacement';
 import { StudioCanvas, type CanvasViewport, type CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
 import type { ModelAddress, ModelPosition } from '@/generated/studioContracts';
 import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
@@ -290,8 +291,6 @@ function labelPlace(path: SVGPathElement, mid: ModelPosition,
   return { point: free || !best ? mid : best.point, along: best?.along ?? length / 2 };
 }
 
-const initialWiring = { clearance: 12, bend: 40 };
-
 /** The point halfway along `points`. */
 function middle(points: readonly ModelPosition[]): ModelPosition {
   const lengths = points.slice(1).map((b, index) => Math.abs(b.x - points[index].x) + Math.abs(b.y - points[index].y));
@@ -350,16 +349,13 @@ const Wire = memo(function Wire({ id, data, sourceX, sourceY, targetX, targetY,
     return `${node.internals.positionAbsolute.x + handle.x + (right ? handle.width : 0)},${node.internals.positionAbsolute.y + handle.y + handle.height / 2},${right ? 1 : -1}`;
   });
   /** The Initial's line runs orthogonally around the cards from the output it reads to the foot of the Delay's square. */
-  const initialPath = initialFrom && (() => {
+  const foot = { x: mid.x, y: mid.y + 9 }, below = { x: mid.x - 12, y: mid.y + 20 };
+  const initialWire = initialFrom && (() => {
     const [x, y, side] = initialFrom.split(',').map(Number);
-    const foot = { x: mid.x, y: mid.y + 9 }, below = { x: mid.x - 12, y: mid.y + 20 };
-    const boxes = [...cards.getState().nodeLookup.values()].map((node) => ({
-      ...node.internals.positionAbsolute, width: node.measured.width ?? 0, height: node.measured.height ?? 0,
-    }));
-    const ends = { from: { x, y }, to: below, leaves: side as Heading, enters: 1 as const };
-    const points = route(boxes, ends, initialWiring) ?? directRoute(ends, initialWiring);
-    return roundedPath([...points, { x: foot.x, y: below.y }, foot]);
+    return { net: `${initial!.card} ${initial!.handle}`, source: initial!.card, ends: { from: { x, y }, to: below, leaves: side as Heading, enters: 1 as const } };
   })();
+  const initialPoints = useAsideRoute(`${id} initial`, initialWire || undefined);
+  const initialPath = initialPoints && roundedPath([...initialPoints, { x: foot.x, y: below.y }, foot]);
   /** Solid from the source to the delay's square, dashed from it to the target. */
   const dash = delayed && place
     ? `${place.along} 0 ${'5 3 '.repeat(Math.min(1000, Math.ceil((pathRef.current?.getTotalLength() ?? 0) / 8)))}` : undefined;
@@ -421,8 +417,8 @@ type Props = {
   arrange: StudioCommand;
   /** The graph waits to be shown until its cards are measured and arranged. */
   arranging: boolean;
-  /** Each card's measured size, whenever one changes. */
-  onMeasure(sizes: ReadonlyMap<string, { width: number; height: number }>): void;
+  /** Each card's measured size and ports, and the view's width over its height to a quarter, whenever one changes. */
+  onMeasure(cards: ReadonlyMap<string, PlacementCard>, aspectRatio: number): void;
   /** Shows every port's type; without it a port shows its type while hovered or focused. */
   types: StudioCommand;
   typesShown: boolean;
@@ -538,15 +534,19 @@ function Canvas({ nodes, edges, viewportRef, physical, locked, collapsed, canEdi
     });
   }, [drawnNodes, setNodes, getInternalNode]);
   useLayoutEffect(() => { setEdges(drawnEdges); }, [drawnEdges, setEdges]);
-  const sizes = useStore(({ nodeLookup }) => [...nodeLookup.values()].flatMap(({ id, measured }) =>
-    measured.width && measured.height ? [`${id}\t${measured.width}\t${measured.height}`] : []).join('\n'));
+  const sizes = useStore(({ nodeLookup, width, height }) => JSON.stringify([
+    width && height ? Math.round(width / height * 4) / 4 : 1,
+    [...nodeLookup.values()].flatMap(({ id, measured, internals }): PlacementCard[] => !measured.width || !measured.height ? [] : [{
+      id, width: measured.width, height: measured.height,
+      ports: [...internals.handleBounds?.source ?? [], ...internals.handleBounds?.target ?? []].flatMap((handle) => handle.id
+        ? [{ id: handle.id, side: handle.position === Position.Left ? 'left' : 'right', offset: handle.y + handle.height / 2 }] : []),
+    }]),
+  ]));
   const measured = useRef(onMeasure);
   measured.current = onMeasure;
   useLayoutEffect(() => {
-    measured.current(new Map(sizes ? sizes.split('\n').map((row) => {
-      const [id, width, height] = row.split('\t');
-      return [id, { width: Number(width), height: Number(height) }];
-    }) : []));
+    const [aspectRatio, cards] = JSON.parse(sizes) as [number, PlacementCard[]];
+    measured.current(new Map(cards.map((card) => [card.id, card])), aspectRatio);
   }, [sizes]);
   return <CanvasStrip viewport={viewportCommands} tools={<>
     <IconButton label={collapse.label} icon={<ChevronsDownUp />} {...commandAttributes(collapse, 'right')} pressed={collapsed}

@@ -14,7 +14,7 @@ from typing import Any, TypeAliasType, get_args
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +44,7 @@ from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
+from feedbax.contracts.service import ProjectTicketReady, ServicePaths, TicketOpening, TicketReady, TicketRefused
 from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
 from feedbax.contracts.studio_field import StudioFieldView
@@ -63,13 +64,19 @@ from feedbax.contracts.trial_record import TrialRecord
 from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
+from feedbax.desktop.release import SERVICE_PROTOCOL
+from feedbax.desktop.service_operations import SERVICE
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
+from feedbax.web.api import BACKEND
 from feedbax.web.app import create_app
 from feedbax.web.reads import StudioRoute
 from scripts.studio_json_schema import emit_contracts
+from scripts.studio_rust import emit_rust
 
 OUTPUT = REPO_ROOT / "web" / "src" / "generated" / "studioContracts.ts"
+RUST_OUTPUT = REPO_ROOT / "desktop" / "src-tauri" / "src" / "contracts.rs"
+PROTOCOL_OUTPUT = REPO_ROOT / "desktop" / "service_protocol.json"
 NONE_TYPE = type(None)
 
 # Types the generated module's preamble writes by hand.
@@ -86,6 +93,11 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
     SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )
+
+
+# What the desktop shell reads that no operation of the Service answers: the paths the launcher prints, and the lines
+# of a ticket stream.
+SHELL_ROOTS: tuple[type[BaseModel], ...] = (ServicePaths, TicketOpening, TicketReady, ProjectTicketReady, TicketRefused)
 
 
 REFINEMENT_HELPERS = """function hasDuplicate(values: readonly unknown[]): boolean {
@@ -235,6 +247,35 @@ def _refusal_texts() -> str:
     )
 
 
+def _operations() -> str:
+    """The backend's table as the page's client reads it: each operation's contracts, scope and answers."""
+    entries = {
+        id: {
+            "project": operation.in_project,
+            "writes": operation.writes,
+            "request": operation.request.__name__,
+            "response": operation.response.__name__,
+            "answers": [answer.model_fields["code"].default for answer in operation.answers],
+        }
+        for id, operation in BACKEND.items()
+    }
+    return (
+        "export interface OperationEntry {\n"
+        "  /** Asked of one project, named in the path. */\n"
+        "  readonly project: boolean;\n"
+        "  readonly writes: boolean;\n"
+        "  readonly request: ContractName;\n"
+        "  readonly response: ContractName;\n"
+        "  /** The refusal codes the caller branches on, which it is returned as values. */\n"
+        "  readonly answers: readonly Refusal['code'][];\n"
+        "}\n\n"
+        "/** Every operation of a project's backend, by id. */\n"
+        f"export const operations = {json.dumps(entries, indent=2)} as const satisfies "
+        "{ readonly [id: string]: OperationEntry };\n\n"
+        "export type OperationId = keyof typeof operations;\n"
+    )
+
+
 def served_app() -> FastAPI:
     """The routes the desktop backend serves, without starting it."""
     app = create_app(projects_dir=Path())
@@ -261,8 +302,10 @@ def _models_in(annotation: Any, aliases: frozenset[TypeAliasType] = frozenset())
 
 
 def contract_roots(app: FastAPI) -> tuple[type[BaseModel], ...]:
-    """Each model a route of ``app`` reads or answers with, then the root set."""
+    """Each model an operation or another route of ``app`` reads or answers with, then the root set."""
     roots: dict[type[BaseModel], None] = {}
+    for operation in BACKEND.values():
+        roots.update(dict.fromkeys((operation.request, operation.response)))
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue
@@ -368,6 +411,7 @@ def generate() -> str:
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const defaultLongRunThreshold = {LONG_RUN_THRESHOLD.total_seconds():g};\n"
         f"export const defaultPlanAfterUpdate = {PLAN_AFTER_UPDATE / timedelta(days=1):g};\n\n"
+        f"{_operations()}\n"
         "/** The paths of the POST requests that only read, as each route declares itself. */\n"
         f"export const readPaths: readonly string[] = {json.dumps(_read_paths(app), indent=2)};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
@@ -414,10 +458,26 @@ def generate() -> str:
     )
 
 
+def generate_rust() -> str:
+    """The shell's records: every request and answer of the Service's operations, and the shell's root set."""
+    roots = dict.fromkeys((*(model for operation in SERVICE.values() for model in (operation.request, operation.response)), *SHELL_ROOTS))
+    definitions = TypeAdapter(tuple[tuple(roots)]).json_schema(mode="validation")["$defs"]
+    templates = {code: record.template for code, record in declared_refusals().items()}
+    paths = {id: operation.path for id, operation in SERVICE.items()}
+    return emit_rust(definitions, paths, templates, lambda name: name == "JsonValue", SERVICE_PROTOCOL)
+
+
+def generated() -> dict[Path, str]:
+    """Each generated file and its text."""
+    protocol = json.dumps({"service_protocol": SERVICE_PROTOCOL}) + "\n"
+    return {OUTPUT: generate(), RUST_OUTPUT: generate_rust(), PROTOCOL_OUTPUT: protocol}
+
+
 def main() -> None:
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(generate(), encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)}")
+    for path, text in generated().items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,10 @@ from feedbax.project_location import ProjectFolderInvalid
 
 def removed_runs(folders: ProjectFolderService, project_id: str, body: StudioRemovedRunsRequest) -> StudioRemovedRuns:
     project = folders.read(project_id, revision=body.revision).project
-    settled = folders.read_plan(project_id, revision=body.revision)
+    # Until reach is a query of the plan, any planned run can be the one an edit takes out.
+    settled = folders.read_plan(
+        project_id, revision=body.revision, steps=folders.step_addresses(project_id, revision=body.revision),
+    )
     try:
         candidate = preview_plan(folders, settled, preview_authored_files(project, body.files))
     except ValueError as error:

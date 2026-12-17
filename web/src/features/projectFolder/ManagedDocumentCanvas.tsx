@@ -1,11 +1,12 @@
-import dagre from '@dagrejs/dagre';
 import {
   BaseEdge, Handle, Position, ReactFlowProvider, getSmoothStepPath, useConnection, useReactFlow,
   type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
-import { createContext, memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { studioAccessibleName, studioRunStatus } from '@/components/activity/studioVocabulary';
-import { clearSpot, roundedPath, separate, type Box, type Point } from '@/components/canvas/cardGeometry';
+import { clearSpot, roundedPath, type Box, type Point } from '@/components/canvas/cardGeometry';
+import type { PlacementGraph } from '@/components/canvas/graphPlacement';
+import { placeGraph } from '@/components/canvas/layoutWorker';
 import { WireRoutes, useWireRoute } from '@/components/canvas/wireRoutes';
 import { StudioCanvas, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
@@ -17,6 +18,7 @@ import { extendsSelection } from '@/features/pipeline/selection';
 import type { LibraryItem } from '@/features/projectWindow/LibraryList';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { PresentationPosition, StudioProjectWindowMapElement } from '@/generated/studioContracts';
+import type { NameLine } from './inputName';
 
 /** A role an element reads, or a product it gives; a declared input's card is its one output and has no row. */
 export type CanvasPort = { id: string; name: string; direction: 'input' | 'output' };
@@ -26,6 +28,8 @@ export type CanvasNode = {
   selectionId: string;
   /** The shown name. */
   name: string;
+  /** The name set out in lines, which the card shows in its place. */
+  lines?: readonly NameLine[];
   glyph: ReactNode;
   /** Its rows: the roles it reads, then the products it gives. */
   ports?: readonly CanvasPort[];
@@ -55,12 +59,15 @@ const ElementCard = memo(function ElementCard({ id, data }: NodeProps<Node<Eleme
   const head = useRef<HTMLElement>(null);
   const verdictOf = useContext(Verdicts);
   const card = <Card selected={data.selected} className="text-sm" style={{ width: cardWidth(data), height: cardHeight(data) }}>
-    <CardHead ref={head} className="relative flex min-w-0 items-center gap-1.5 px-2" style={{ height: headHeight }}>
+    <CardHead ref={head} className="relative flex min-w-0 items-center gap-1.5 px-2" style={{ height: headHeightOf(data) }}>
       <span aria-hidden="true" className="studio-card__glyph text-shell-muted [&>svg]:size-3.5">{data.glyph}</span>
       {data.naming ? <InlineEdit value={data.name} editing className="nodrag min-w-0 flex-1 font-medium"
         aria-label={studioAccessibleName('rename', data.name)}
         onEditingChange={(editing) => { if (!editing) data.naming?.end(); }}
         onCommit={(name) => { data.naming?.commit(name); }} />
+        : data.lines?.length ? <span className="flex min-w-0 flex-1 flex-col whitespace-nowrap" style={{ lineHeight: `${lineHeight}px` }}>
+          {data.lines.map((line, index) => <span key={index} className={line.context ? 'text-xs text-shell-muted' : 'font-medium'}>{line.text}</span>)}
+        </span>
         : <span className="min-w-0 flex-1 whitespace-nowrap font-medium">{data.name}</span>}
       {data.problem ? <StatusMark status="cannot_run" label={data.problem} />
         : data.status === null ? <UnreadStatus /> : data.status && <StatusMark status={data.status} label={studioRunStatus(data.status)} />}
@@ -85,13 +92,63 @@ const ElementCard = memo(function ElementCard({ id, data }: NodeProps<Node<Eleme
 
 const nodeTypes = { element: ElementCard };
 const headHeight = 34;
+const lineHeight = 15;
 const rowHeight = 22;
-const cardHeight = ({ ports }: Pick<CanvasNode, 'ports'>) => headHeight + (ports?.length ?? 0) * rowHeight;
-/** Wide enough for the glyph, the name and a problem mark, and for each row's name, so no name is ever cut. */
-const cardWidth = ({ name, ports }: Pick<CanvasNode, 'name' | 'ports'>) =>
-  Math.max(150, 56 + name.length * 8, ...(ports ?? []).map((port) => 32 + port.name.length * 7));
+type Sized = Pick<CanvasNode, 'name' | 'lines' | 'ports'>;
+/** The head holds one line of name, and grows by a line for each further line of a name set out in lines. */
+const headHeightOf = ({ lines }: Pick<CanvasNode, 'lines'>) => headHeight + Math.max(0, (lines?.length ?? 0) - 1) * lineHeight;
+const cardHeight = (item: Sized) => headHeightOf(item) + (item.ports?.length ?? 0) * rowHeight;
+/** Wide enough for the glyph, each line of the name and a problem mark, and for each row's name, so no name is ever cut. */
+const cardWidth = ({ name, lines, ports }: Sized) => Math.max(150,
+  ...lines?.length ? lines.map((line) => 56 + line.text.length * (line.context ? 7 : 8)) : [56 + name.length * 8],
+  ...(ports ?? []).map((port) => 32 + port.name.length * 7));
 /** The space kept between cards, wide enough for a wire to pass between them clear of both. */
 const cardGap = 40;
+const gaps = { column: 48, card: 24 };
+/** A card's port for the wires that leave the card itself, as a declared input's do. */
+const cardPort = 'card';
+const rowPort = (direction: CanvasPort['direction'], id: string) => `${direction} ${id}`;
+
+/** What the canvas's placement reads: each card's size and ports, and the wires between them. */
+function placementGraph(items: readonly CanvasNode[], connections: readonly Edge[]): PlacementGraph {
+  return {
+    cards: items.map((item) => {
+      const head = headHeightOf(item);
+      return {
+        id: item.id, width: cardWidth(item), height: cardHeight(item),
+        ports: [
+          ...item.source ? [{ id: cardPort, side: 'right' as const, offset: head / 2 }] : [],
+          ...(item.ports ?? []).map((port, index) => ({
+            id: rowPort(port.direction, port.id), side: port.direction === 'input' ? 'left' as const : 'right' as const,
+            offset: head + index * rowHeight + rowHeight / 2,
+          })),
+        ],
+      };
+    }),
+    wires: connections.map(({ source, sourceHandle, target, targetHandle }) => ({
+      source: { card: source, port: sourceHandle ? rowPort('output', sourceHandle) : cardPort },
+      target: { card: target, port: rowPort('input', targetHandle ?? '') },
+    })),
+    gaps,
+  };
+}
+
+/**
+ * Where each card is drawn: a card the user placed where they placed it, the others where the placement put them. The
+ * cards are laid out once for each change of their sizes, ports or wires, and their places read again when a placed
+ * card moves; until a placement arrives, what was drawn stays where it was, and a card with no place yet is not drawn.
+ */
+function usePlacement(items: readonly CanvasNode[], connections: readonly Edge[], positions: CanvasProps['positions']) {
+  const graph = placementGraph(items, connections);
+  const request = JSON.stringify({ ...graph, cards: graph.cards.map((card) => positions?.[card.id] ? { ...card, fixed: positions[card.id] } : card) });
+  const [placed, setPlaced] = useState<ReadonlyMap<string, Point>>(new Map());
+  useEffect(() => {
+    let current = true;
+    void placeGraph(JSON.parse(request) as PlacementGraph).then((at) => { if (current) setPlaced(at); });
+    return () => { current = false; };
+  }, [request]);
+  return useCallback((id: string): Point | undefined => positions?.[id] ?? placed.get(id), [positions, placed]);
+}
 const wiring = { clearance: 10, bend: 40 };
 const wireGap = 5;
 
@@ -152,32 +209,24 @@ function Canvas({ items, connections, positions, selectedIds, onSelect, openAt, 
   const carried = useCarryTarget(surface, drop?.kind, { drop: (item, at) => drop?.place(item.id, landing(item.name, at)) });
   /** The cards being dragged, drawn where the pointer has them until they are dropped. */
   const [moving, setMoving] = useState<ReadonlyMap<string, PresentationPosition>>(new Map());
-  const { nodes, edges, cards } = useMemo(() => {
-    const layout = new dagre.graphlib.Graph().setGraph({ rankdir: 'LR', ranksep: 40, nodesep: 24 }).setDefaultEdgeLabel(() => ({}));
-    items.forEach((item) => layout.setNode(item.id, { width: cardWidth(item), height: cardHeight(item) }));
-    const edges = connections.filter(({ source, target }) => layout.hasNode(source) && layout.hasNode(target));
-    edges.forEach(({ source, target }) => layout.setEdge(source, target, {}));
-    dagre.layout(layout);
-    const wanted = items.map((item): Box => {
-      const { x, y } = layout.node(item.id);
-      const width = cardWidth(item), height = cardHeight(item);
-      return { ...positions?.[item.id] ?? { x: x - width / 2, y: y - height / 2 }, width, height };
+  const placeOf = usePlacement(items, connections, positions);
+  const { nodes, edges, cards, whole } = useMemo(() => {
+    const drawn = items.flatMap((item) => {
+      const at = placeOf(item.id);
+      return at ? [{ item, at }] : [];
     });
-    // A card the user placed keeps its place; a laid-out card moves off it.
-    const order = items.map((_, index) => index).sort((a, b) => Number(!positions?.[items[a].id]) - Number(!positions?.[items[b].id]));
-    const at = new Map(separate(order.map((index) => wanted[index]), cardGap).map((point, rank) => [order[rank], point]));
-    const cards = wanted.map((box, index) => ({ ...box, ...at.get(index)! }));
-    const nodes = items.map((item, index): Node<ElementData> => {
-      return {
-        id: item.id, type: 'element', ariaLabel: studioAccessibleName('select', item.name),
-        // React Flow hides a node it has no size for; a hidden card would drop the focus of a name being edited in it.
-        initialWidth: cardWidth(item), initialHeight: cardHeight(item),
-        data: { ...item, selected: false, connectable: false },
-        position: at.get(index)!,
-      };
-    });
-    return { nodes, edges, cards };
-  }, [items, connections, positions]);
+    const shown = new Set(drawn.map(({ item }) => item.id));
+    const edges = connections.filter(({ source, target }) => shown.has(source) && shown.has(target));
+    const cards = drawn.map(({ item, at }): Box => ({ ...at, width: cardWidth(item), height: cardHeight(item) }));
+    const nodes = drawn.map(({ item, at }): Node<ElementData> => ({
+      id: item.id, type: 'element', ariaLabel: studioAccessibleName('select', item.name),
+      // React Flow hides a node it has no size for; a hidden card would drop the focus of a name being edited in it.
+      initialWidth: cardWidth(item), initialHeight: cardHeight(item),
+      data: { ...item, selected: false, connectable: false },
+      position: at,
+    }));
+    return { nodes, edges, cards, whole: drawn.length === items.length };
+  }, [items, connections, placeOf]);
   const from = useConnection(dragged);
   const verdictOf = useCallback((node: string, handle: string): Verdict | undefined => {
     if (!from || !connect) return undefined;
@@ -221,7 +270,7 @@ function Canvas({ items, connections, positions, selectedIds, onSelect, openAt, 
         openAt(screenToFlowPosition({ x: event.clientX, y: event.clientY }));
       }
     }}>
-    <StudioCanvas nodes={drawnNodes} nodeTypes={nodeTypes} edges={shownEdges} edgeTypes={edgeTypes} refit="always"
+    <StudioCanvas nodes={drawnNodes} nodeTypes={nodeTypes} edges={shownEdges} edgeTypes={edgeTypes} refit="always" fitReady={whole}
       lockAutoFit={placing || !!carried || moving.size > 0} viewportRef={viewportRef}
       zoomOnDoubleClick={!openAt} multiSelectionKeyCode={multiSelectionKeys}
       nodesDraggable={!pick && !!move} nodesConnectable={!pick && !!connect}

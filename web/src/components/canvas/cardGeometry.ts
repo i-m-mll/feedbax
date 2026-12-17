@@ -42,18 +42,42 @@ export type Heading = 1 | -1;
 export type WireEnds = { from: Point; to: Point; leaves: Heading; enters: Heading };
 export type Wiring = { clearance: number; bend: number };
 
+/** A step between two runs heading the same way is a kink, and is removed, when it is shorter than this. */
+export const kinkUnder = 20;
+/** The steepest slope, as rise over run, at which a wire between ports that are not level is drawn as one straight line. */
+export const levelSlope = 0.05;
+
 type Wall = { left: number; right: number; top: number; bottom: number };
+
+/** Whether the segment from `a` to `b` passes through the inside of `wall`. */
+function cuts(wall: Wall, a: Point, b: Point) {
+  let low = 0, high = 1;
+  for (const [from, by, least, most] of [[a.x, b.x - a.x, wall.left, wall.right], [a.y, b.y - a.y, wall.top, wall.bottom]]) {
+    if (by === 0) {
+      if (from <= least || from >= most) return false;
+      continue;
+    }
+    const [near, far] = [(least - from) / by, (most - from) / by].sort((p, q) => p - q);
+    low = Math.max(low, near);
+    high = Math.min(high, far);
+  }
+  return low < high;
+}
 
 /**
  * The orthogonal wire between `ends` that keeps `clearance` from every card and costs least, counting each bend as `bend`
- * of length; undefined when the cards leave no such wire. A card whose clearance holds an end is not avoided.
+ * of length; undefined when the cards leave no such wire. A card whose clearance holds an end is not avoided. Ports facing
+ * each other that are almost level, within `levelSlope`, are joined by one straight line when no card is in its way.
  */
 export function route(cards: readonly Box[], { from, to, leaves, enters }: WireEnds, { clearance, bend }: Wiring): Point[] | undefined {
   const start = { x: from.x + leaves * clearance, y: from.y }, end = { x: to.x - enters * clearance, y: to.y };
   const holds = (wall: Wall, { x, y }: Point) => x > wall.left && x < wall.right && y > wall.top && y < wall.bottom;
-  const walls = cards.map((card): Wall => ({
-    left: card.x - clearance, right: card.x + card.width + clearance, top: card.y - clearance, bottom: card.y + card.height + clearance,
-  })).filter((wall) => !holds(wall, start) && !holds(wall, end));
+  const wallAround = (card: Box, by: number): Wall => ({
+    left: card.x - by, right: card.x + card.width + by, top: card.y - by, bottom: card.y + card.height + by,
+  });
+  const walls = cards.map((card) => wallAround(card, clearance)).filter((wall) => !holds(wall, start) && !holds(wall, end));
+  if (leaves === enters && (to.x - from.x) * leaves >= 2 * clearance && Math.abs(to.y - from.y) < kinkUnder && Math.abs(to.y - from.y) <= levelSlope * Math.abs(to.x - from.x)
+    && !walls.some((wall) => cuts(wall, start, end))) return [from, to];
   const lines = (values: number[]) => [...new Set(values)].sort((a, b) => a - b);
   const xs = lines([start.x, end.x, ...walls.flatMap((wall) => [wall.left, wall.right])]);
   const ys = lines([start.y, end.y, ...walls.flatMap((wall) => [wall.top, wall.bottom])]);
@@ -104,7 +128,12 @@ export function route(cards: readonly Box[], { from, to, leaves, enters }: WireE
     if (prior[at] >> 1 === at >> 1) corners.push({ x: xs[Math.floor((at >> 1) / rows)], y: ys[(at >> 1) % rows] });
   }
   corners.push(start, from);
-  return corners.reverse().filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y)
+  return simplified(corners.reverse());
+}
+
+/** `points` without repeated points, and without a point that two collinear segments pass through. */
+function simplified(points: Point[]) {
+  return points.filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y)
     .filter((point, index, all) => index === 0 || index === all.length - 1
       || (point.x !== all[index - 1].x || point.x !== all[index + 1].x) && (point.y !== all[index - 1].y || point.y !== all[index + 1].y));
 }
@@ -128,7 +157,19 @@ type Run = {
  * their order across the corridor, and runs on one coordinate are ordered so the spreading adds no crossing where the
  * turns at their ends allow it. Runs of one net move together, and a wire's first and last runs, at its ports, stay.
  */
-export function spread(wires: ReadonlyMap<string, RoutedWire>, cards: readonly Box[], gap: number): Map<string, Point[]> {
+export function spread(routed: ReadonlyMap<string, RoutedWire>, cards: readonly Box[], gap: number): Map<string, Point[]> {
+  let leveled: Map<string, RoutedWire> | undefined;
+  for (const [id, { net, points }] of routed) {
+    if (!points.some((_, jog) => kinkAt(points, jog))) continue;
+    const crossed = (wire: readonly Point[]) => {
+      let count = 0;
+      for (const [other, rival] of leveled ?? routed) if (other !== id && rival.net !== net) count += crossings(wire, rival.points);
+      return count;
+    };
+    const level = levelled(points, cards, gap, crossed);
+    if (level !== points) (leveled ??= new Map(routed)).set(id, { net, points: level });
+  }
+  const wires = leveled ?? routed;
   const result = new Map([...wires].map(([id, wire]) => [id, wire.points.map((point) => ({ ...point }))]));
   for (const across of [true, false]) {
     const [along, off] = across ? ['x', 'y'] as const : ['y', 'x'] as const;
@@ -166,7 +207,8 @@ export function spread(wires: ReadonlyMap<string, RoutedWire>, cards: readonly B
       for (const run of crowd) byNet.set(run.net, [...byNet.get(run.net) ?? [], run]);
       if (byNet.size < 2) return;
       const nets = [...byNet.values()].map((members) => ({ members, at: members.reduce((sum, run) => sum + run.at, 0) / members.length }));
-      nets.sort((a, b) => a.at - b.at || order(a.members[0], b.members[0]));
+      nets.sort((a, b) => a.at - b.at);
+      untangle(nets);
       const walls = [Math.max(...crowd.map((run) => run.floor)), Math.min(...crowd.map((run) => run.ceiling))];
       const [floor, ceiling] = walls[0] <= walls[1] ? walls : Array<number>(2).fill((walls[0] + walls[1]) / 2);
       const step = Math.min(gap, (ceiling - floor) / (nets.length + 1));
@@ -182,6 +224,64 @@ export function spread(wires: ReadonlyMap<string, RoutedWire>, cards: readonly B
     }
   }
   return result;
+}
+
+/** How often the two polylines cross, where one runs through the other and not where they touch or run together. */
+function crossings(a: readonly Point[], b: readonly Point[]) {
+  let count = 0;
+  for (let i = 1; i < a.length; i += 1) for (let j = 1; j < b.length; j += 1) {
+    const r = { x: a[i].x - a[i - 1].x, y: a[i].y - a[i - 1].y }, t = { x: b[j].x - b[j - 1].x, y: b[j].y - b[j - 1].y };
+    const by = r.x * t.y - r.y * t.x;
+    if (Math.abs(by) < 1e-9) continue;
+    const p = ((b[j - 1].x - a[i - 1].x) * t.y - (b[j - 1].y - a[i - 1].y) * t.x) / by;
+    const q = ((b[j - 1].x - a[i - 1].x) * r.y - (b[j - 1].y - a[i - 1].y) * r.x) / by;
+    if (p > 1e-6 && p < 1 - 1e-6 && q > 1e-6 && q < 1 - 1e-6) count += 1;
+  }
+  return count;
+}
+
+/** The axis along which the step at `points[jog]` lies if it is under `kinkUnder` between two runs heading the same way. */
+function kinkAt(points: readonly Point[], jog: number) {
+  if (jog < 1 || jog + 2 >= points.length) return undefined;
+  const a = points[jog - 1], b = points[jog], c = points[jog + 1], d = points[jog + 2];
+  const vertical = b.x === c.x;
+  return Math.abs(vertical ? b.y - c.y : b.x - c.x) < kinkUnder && (vertical ? (b.x - a.x) * (d.x - c.x) : (b.y - a.y) * (d.y - c.y)) > 0
+    ? vertical ? 'y' : 'x' : undefined;
+}
+
+/**
+ * `route` with each step of under `kinkUnder` between two runs heading the same way removed, by moving whichever of the
+ * two runs is not at a port onto the other's line, where that keeps `gap` from every card and `crossed` counts no more
+ * crossings with other wires among the runs it moves.
+ */
+function levelled(route: readonly Point[], cards: readonly Box[], gap: number, crossed: (wire: readonly Point[]) => number) {
+  let points = route;
+  let walls: Wall[] | undefined;
+  const clear = (wire: readonly Point[]) => {
+    walls ??= cards.map((card) => ({ left: card.x - gap, right: card.x + card.width + gap, top: card.y - gap, bottom: card.y + card.height + gap }));
+    return wire.slice(1, -2).every((point, index) => !walls!.some((wall) => cuts(wall, point, wire[index + 2])));
+  };
+  for (let found = true; found;) {
+    found = false;
+    for (let jog = 1; jog < points.length && !found; jog += 1) {
+      const off = kinkAt(points, jog);
+      if (!off) continue;
+      const b = points[jog], c = points[jog + 1];
+      for (const [moved, line, beyond] of [[jog + 1, b, jog + 3], [jog - 1, c, jog - 2]] as const) {
+        if (moved < 1 || moved + 2 > points.length - 1) continue;
+        const next = points.map((point, index) => index === moved || index === moved + 1 ? { ...point, [off]: line[off] } : point);
+        const end = moved === jog + 1 ? moved + 1 : moved, was = points[end][off] - points[beyond][off];
+        if ((next[end][off] - next[beyond][off]) * was < 0) continue;
+        const [from, to] = moved === jog + 1 ? [jog, jog + 3] : [jog - 2, jog + 1];
+        if (clear(next) && crossed(next.slice(from, to + 1)) <= crossed(points.slice(from, to + 1))) {
+          points = simplified(next);
+          found = true;
+          break;
+        }
+      }
+    }
+  }
+  return points;
 }
 
 /** The non-decreasing sequence nearest `values` in least squares (pool adjacent violators). */
@@ -201,14 +301,37 @@ function nearestOrdered(values: readonly number[]): number[] {
 }
 
 /**
- * Negative when run `a` belongs on the lower side of the channel from `b`. At an end where both turn the same way, the
- * run reaching further out goes on the far side from the turn, so it encloses the other; where they turn apart, each
- * goes on the side it turns to.
+ * Negative when run `a` belongs on the lower side of the channel from `b`, positive for the upper side, and zero when
+ * either order crosses as often. Wires cross only where the turns at the ends of runs that overlap lie inside each
+ * other's span. At an end where both turn the same way, the run reaching further out goes on the far side from the turn,
+ * so it encloses the other; where they turn apart, each goes on the side it turns to.
  */
 function order(a: Run, b: Run) {
+  if (a.low >= b.high || b.low >= a.high) return 0;
   const low = a.lowTurn !== b.lowTurn ? a.lowTurn - b.lowTurn : a.low === b.low ? 0 : a.low < b.low ? -a.lowTurn : a.lowTurn;
   const high = a.highTurn !== b.highTurn ? a.highTurn - b.highTurn : a.high === b.high ? 0 : a.high > b.high ? -a.highTurn : a.highTurn;
-  return Math.sign(low) + Math.sign(high) || (a.net < b.net ? -1 : 1);
+  return Math.sign(low) + Math.sign(high);
+}
+
+/**
+ * Swaps neighbours that the turns of their runs order the other way, until none is left. Each swap removes one crossing and
+ * adds none, since only that pair changes sides, so this ends; nets whose runs cannot be told apart keep their places.
+ */
+function untangle(nets: { members: Run[] }[]) {
+  const before = (a: { members: Run[] }, b: { members: Run[] }) => {
+    let total = 0;
+    for (const run of a.members) for (const other of b.members) total += order(run, other);
+    return total;
+  };
+  for (let swapped = true; swapped;) {
+    swapped = false;
+    for (let index = 1; index < nets.length; index += 1) {
+      if (before(nets[index - 1], nets[index]) > 0) {
+        [nets[index - 1], nets[index]] = [nets[index], nets[index - 1]];
+        swapped = true;
+      }
+    }
+  }
 }
 
 class MinQueue {

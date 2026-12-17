@@ -116,7 +116,7 @@ describe('Studio project folder HTTP contracts', () => {
     await expect(openProjectFolder('reaches', signal)).rejects.toMatchObject({ kind: 'response' });
     await expect(writeProjectPresentation('reaches', {
       revision: presentationRevision,
-      presentation: { groups: [{ name: 'Calibration', collapsed: true }] },
+      presentation: { groups: [{ name: 'Calibration', hidden: true }] },
     })).rejects.toMatchObject({ kind: 'http', status: 409, refusals });
     expect(fetch).toHaveBeenLastCalledWith('/api/projects/reaches/presentation', expect.objectContaining({
       method: 'PUT',

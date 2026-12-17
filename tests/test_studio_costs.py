@@ -6111,3 +6111,229 @@ def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tm
     }.items():
         counts, made = reads(name, **sizes)
         assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)
+
+
+
+_MODEL_SERVICE_READS = {
+    "model-fields": ("model/fields", "train-1", lambda run: {
+        "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
+    }),
+    "evaluated-model-fields": ("model/fields", "evaluate-1", lambda run: {
+        "run": run, "document": "point-mass", "owner": {"composites": [], "element": {"kind": "graph"}},
+        "evaluate_scope": {"kind": "step"},
+    }),
+    "model-projection": ("model/projection", "train-1", lambda run: {
+        "run": run, "document": "point-mass", "rows": [run["row"]],
+    }),
+    "analyze": ("authoring/analyze", "velocity-analysis-1", lambda run: {"key": run}),
+    "model-export": ("loaded-models/export", "train-1", lambda run: {"key": run, "job_id": "absent", "completed_updates": 1}),
+}
+"""Each read of the Model and Analyze services: its route, the step it shows, and its body for a run of that step."""
+
+_SHOWN_CLOSURE = {
+    "train-1": {"train-1"},
+    "evaluate-1": {"train-1", "evaluate-1"},
+    "velocity-analysis-1": {"train-1", "evaluate-1", "velocity-analysis-1"},
+}
+"""The steps each shown step reads, in the swept project, and itself."""
+
+_WARM_MODEL_BUILDS = {"evaluated-model-fields": 4, "model-projection": 2}
+"""Stored Models a repeated read still builds: the projection's reply states its Model in stored form, once made and
+once checked as the reply; an Evaluate's Model is read again by `evaluate_sources`, which design C's C2a holds."""
+
+
+def _model_service_work(root: Path, steps: int, read: str, monkeypatch) -> tuple[Counter[str], Counter[str]]:
+    """The steps composed by the first ``read`` in a new backend over the swept project of ``steps`` steps, with nothing
+    compiled in the background, and the steps composed and the stored Models built and lowered by a repeat."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.populated_project import swept_project
+
+    path, step, body = _MODEL_SERVICE_READS[read]
+    project = swept_project(steps, 3)
+    # The row's key, from a copy of the project whose compile shares nothing with the backend's.
+    save_project(root / "keys" / NAME, project)
+    keys = ProjectFolder(root / "keys", application_registries())
+    row = next(iter(keys.read_plan(NAME, revision=None, steps={("default", step)}).plan.parts["default", step].rows))
+    keys.close()
+    save_project(root / "shown" / NAME, project)
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    built = "feedbax.contracts.stored_model:StoredModelDocument._physical_interface"
+    lowered = "feedbax.contracts.stored_model:StoredModelDocument.lower"
+    work = []
+    with TestClient(create_app(projects_dir=root / "shown", automatic_run="off")) as client:
+        revision = client.get(URL).json()["revision"]
+        asked = {"revision": revision} | body({"variant": "default", "step": step, "row": row.key.row})
+        for _ in range(2):
+            composed: Counter[str] = Counter()
+            with _compiled(composed), counting(built, lowered) as models:
+                response = client.post(f"{URL}/{path}", json=asked)
+            assert response.status_code == (422 if read == "model-export" else 200), response.text
+            work.append(composed + Counter({
+                "built": models["StoredModelDocument._physical_interface"].calls,
+                "lowered": models["StoredModelDocument.lower"].calls,
+            }))
+    cold, warm = work
+    return Counter({name: count for name, count in cold.items() if name not in {"built", "lowered"}}), warm
+
+
+@pytest.mark.parametrize("read", _MODEL_SERVICE_READS)
+def test_a_model_or_analyze_read_compiles_only_the_steps_it_shows_and_a_repeat_compiles_and_lowers_nothing(
+    read, tmp_path, monkeypatch,
+):
+    """Caught: a read of a run's Model fields, Model projection, Analyze authoring or Model export waits for the
+    project's other steps to compile, or a repeat composes a step, validates a stored Model again or lowers one. Varies
+    the rest of the project (110 and 330 steps)."""
+    shown = _SHOWN_CLOSURE[_MODEL_SERVICE_READS[read][1]]
+    for steps in (110, 330):
+        cold, warm = _model_service_work(tmp_path / str(steps), steps, read, monkeypatch)
+        assert cold.keys() <= shown, (steps, cold)
+        assert warm == Counter({"built": _WARM_MODEL_BUILDS.get(read, 0)}) - Counter(), (steps, warm)
+
+
+
+def _trial_service_reads(root: Path, steps: int, monkeypatch) -> list[tuple[str, Counter, Counter]]:
+    """Each read of the trial services on the swept project of ``steps`` steps, with the steps the revision's compile
+    session compiled for it on its first call and on a second: a Train's and an Evaluate's trial authoring, a document
+    choice, an Evaluate's Model and the Model a selection of Train runs edits. Each reads its own group's steps."""
+    from feedbax.planner.compile_session import CompileSession
+    from feedbax.web.services.trial_scope import row_model
+    from tests.support.populated_project import swept_project
+
+    save_project(root / NAME, swept_project(steps, 3))
+    probe = ProjectFolder(root, application_registries())
+    evaluates = {
+        group: probe.read_plan(NAME, revision=probe.read(NAME).revision, steps={("default", f"evaluate-{group}")})
+        .plan.parts["default", f"evaluate-{group}"].rows[0].key.row
+        for group in (1, 2)
+    }
+    probe.close()
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"][1])
+
+    def run(step: str, row: str) -> dict:
+        return {"variant": "default", "step": step, "row": row}
+
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        revision = client.get(URL).json()["revision"]
+        folders = client.app.state.project_folders
+
+        def post(path: str, body: dict) -> Callable[[], object]:
+            def call() -> object:
+                reply = client.post(f"{URL}/{path}", json={"revision": revision} | body)
+                assert reply.status_code == 200, reply.text
+                return reply.json()
+            return call
+
+        reads = {
+            "train trials": post("authoring/trials", {"run": run("train-0", "rate=r1")}),
+            "evaluate trials": post("authoring/trials", {"run": run("evaluate-1", evaluates[1])}),
+            "evaluate model": post("model/evaluate-model", {
+                "run": run("evaluate-2", evaluates[2]), "scope": {"kind": "rows", "rows": [evaluates[2]]},
+            }),
+            "document choice": post("authoring/documents/choose", {
+                "run": run("train-3", "rate=v1"), "role": "task", "document": "simple-reaches-task",
+            }),
+            "row model": lambda: row_model(folders, NAME, folders.read(NAME, revision=revision).project, SimpleNamespace(
+                revision=revision, step="train-4", rows=["rate=r1"], axes=None, document="point-mass",
+            )),
+        }
+        counted = []
+        for name, read in reads.items():
+            with counting(by_step) as cold:
+                read()
+            with counting(by_step) as warm:
+                read()
+            counted.append((name, cold["CompileSession._step"].inputs, warm["CompileSession._step"].inputs))
+    return counted
+
+
+@pytest.mark.parametrize("steps", (110, 330))
+def test_a_trial_service_read_compiles_the_steps_it_returns_once_and_nothing_when_warm(steps, tmp_path, monkeypatch):
+    """Caught: a trial authoring read, a document choice, an Evaluate's Model or a selection's Model waits for the
+    project's other steps, or compiles again a step it already read."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    returned = {
+        "train trials": {"train-0"}, "evaluate trials": {"train-1", "evaluate-1"},
+        "evaluate model": {"train-2", "evaluate-2"}, "document choice": {"train-3"}, "row model": {"train-4"},
+    }
+    for name, cold, warm in _trial_service_reads(tmp_path, steps, monkeypatch):
+        assert cold.keys() <= returned[name] and set(cold.values()) <= {1}, (name, cold)
+        assert not warm, (name, warm)
+
+
+_SERVICE_SIZES = (110, 330)
+"""The project sizes, in steps, at which an authoring read is counted: a read that waits for the rest of the project
+compiles three times as many steps at the larger."""
+
+
+@pytest.fixture(scope="module")
+def _swept_folders(tmp_path_factory) -> dict[int, Path]:
+    """The swept project at each of `_SERVICE_SIZES`, saved once; every read is answered from a new home."""
+    from tests.support.populated_project import swept_project
+
+    folders = {}
+    for steps in _SERVICE_SIZES:
+        root = tmp_path_factory.mktemp(f"swept-{steps}")
+        save_project(root / NAME, swept_project(steps, 3))
+        folders[steps] = root
+    return folders
+
+
+def _first_row(root: Path, step: str) -> dict:
+    """A run of ``step``, read by a folder of its own, which shares no compile with the Studio counted."""
+    folders = ProjectFolder(root, application_registries())
+    plan = folders.read_plan(NAME, revision=folders.read(NAME).revision, steps={("default", step)}).plan
+    folders.close()
+    return {"variant": "default", "step": step, "row": plan.parts[("default", step)].rows[0].key.row}
+
+
+def _service_reads(root: Path) -> dict[str, tuple[str, dict, int, frozenset[str]]]:
+    """Each authoring read of the services that name their steps: its route, its body, the status it answers and the
+    steps it returns and reads. A saved result's read reads its run's plan before it asks the Host, which is absent."""
+    train, evaluate = _first_row(root, "train-0"), _first_row(root, "evaluate-0")
+    job = "0" * 32
+    return {
+        "run-rule": ("authoring/run-rule", {"variant": "default", "step": "train-0", "rule": "first 1"}, 200,
+                     frozenset({"train-0"})),
+        "duplicate-run": ("op/prepareSetEdit", {"command": {"kind": "duplicate_run", "run": train, "rows": []}}, 200,
+                          frozenset({"train-0"})),
+        "evaluate-replay": ("evaluate-replay", {"key": evaluate, "job_id": job, "show": {"kind": "trials"}}, 503,
+                            frozenset({"train-0", "evaluate-0"})),
+        "evaluate-objective": ("evaluate-objective", {"key": evaluate, "job_id": job}, 503,
+                               frozenset({"train-0", "evaluate-0"})),
+    }
+
+
+@pytest.mark.parametrize("read", ("run-rule", "duplicate-run", "evaluate-replay", "evaluate-objective"))
+def test_an_authoring_read_compiles_the_steps_it_returns_cold_and_none_warm_at_either_size(
+    read, _swept_folders, tmp_path, monkeypatch,
+):
+    """Caught: an authoring service reads the plan with no steps, so a cold read waits for every step of the project
+    and its count grows with the rest of the project."""
+    from feedbax.planner.compile_session import CompileSession
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"])
+    compiled = {}
+    for steps, root in _swept_folders.items():
+        route, body, status, returned = _service_reads(root)[read]
+        monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / f"home-{steps}"))
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            revision = client.get(URL).json()["revision"]
+            counts = []
+            for _ in ("cold", "warm"):
+                with counting(by_step) as work:
+                    answer = client.post(f"{URL}/{route}", json=body | {"revision": revision})
+                assert answer.status_code == status, answer.text
+                counts.append(dict(work["CompileSession._step"].inputs))
+        cold, warm = counts
+        assert {step for _, step in cold} <= returned and set(cold.values()) <= {1}, (steps, cold)
+        assert not warm, (steps, warm)
+        compiled[steps] = cold
+    assert len(set(map(len, compiled.values()))) == 1, compiled

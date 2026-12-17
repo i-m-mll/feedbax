@@ -38,7 +38,7 @@ import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
 import { StepName } from '@/components/pipeline/StepName';
-import { everyGroup, mapGroups, stepName, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
+import { everyGroup, mapGroups, stepName, type GroupPath, type MapGroup, type OpenedGroups } from '@/components/pipeline/mapGroups';
 import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
 import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
@@ -150,6 +150,8 @@ import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
+
+const noOpenedGroups: OpenedGroups = {};
 
 type EditorSession = ReturnType<typeof bindProjectEditor>;
 /** The Model's own initial state, at which the Scene's geometry tells whether the Model has anything to draw. */
@@ -2218,7 +2220,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (windowState.mode === 'map') setWindowState((current) => showProjectWindowView(current, 'runs', focusSlot));
     requestSlotFocus((count) => count + 1);
   };
-  const groups = useMemo(() => mapGroups(plan.steps, saved.presentation?.groups), [plan.steps, saved.presentation?.groups]);
+  const openedGroups = windowState.groups ?? noOpenedGroups;
+  const groups = useMemo(() => mapGroups(plan.steps, saved.presentation?.groups, openedGroups), [plan.steps, saved.presentation?.groups, openedGroups]);
   const [renamingGroup, setRenamingGroup] = useState<GroupPath | null>(null);
   const groupEditing: GroupEditing = {
     steps: plan.steps, groups, editable: documentEditable,
@@ -2244,6 +2247,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       session.savePresentation(list.length ? { ...rest, groups: [...list] } : rest).catch((cause: unknown) => failed(cause));
     },
     startRename: setRenamingGroup,
+    opened: openedGroups,
+    open: (opened) => setWindowState(({ groups: _, ...current }) => Object.keys(opened).length ? { ...current, groups: opened } : current),
   };
   /** The groups whose steps are exactly the selected steps, as choosing a group's heading or card selects them. */
   const selectedGroups = useMemo(() => {

@@ -50,10 +50,12 @@ def _one_entry_per_group(groups: list[GroupPresentation]) -> list[GroupPresentat
 
 
 class GroupPresentation(StrictModel):
-    """How the map shows one group of steps, named by its label among its siblings, and its child groups."""
+    """Where the map shows one group of steps, named by its label among its siblings, and its child groups.
+
+    Whether a group is open is not stored here: each window keeps that in Studio's own folder.
+    """
 
     name: NonemptyText
-    collapsed: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     hidden: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     groups: Annotated[list[GroupPresentation], AfterValidator(_one_entry_per_group)] = Field(
         default_factory=list, exclude_if=lambda value: not value,

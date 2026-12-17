@@ -29,18 +29,13 @@ from feedbax.validity.admission import LONG_RUN_THRESHOLD, QUICK_RECEIPT_DURATIO
 from feedbax.project_environment import PackageAvailability, running_environment
 from feedbax.project_location import ProjectFolderLocation
 
-from feedbax.web.api import (
-    components,
-    execution,
-    help,
-    jobs,
-    projects,
-)
+from feedbax.web.api import BACKEND, execution, jobs, projects
 from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.process_state import ProjectUses
 from feedbax.web import start_phases
 from feedbax.web.boundary import RefusalBoundary, request_failed_contract
 from feedbax.web.families import family_refused
+from feedbax.web.operation_routes import mount
 from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -188,7 +183,7 @@ def create_app(
     # Read at each submission. An app that serves a home's settings file reads it there (`register_preferences`).
     app.state.long_run_threshold = lambda: LONG_RUN_THRESHOLD
 
-    app.include_router(components.router, prefix="/api/components", tags=["components"])
+    mount(app, BACKEND)
     @app.get("/api/health")
     async def health():
         return {"status": "ready"}
@@ -200,7 +195,6 @@ def create_app(
     app.include_router(jobs.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
-    app.include_router(help.router)
 
     return app
 

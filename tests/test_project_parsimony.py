@@ -37,6 +37,7 @@ from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.store_collection import COLLECTION_LIST_SCHEMA, CollectionList
 from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
 from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
+from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.train_settings import normalize_train_method
@@ -344,6 +345,14 @@ def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
     if schema == STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
         term = json.loads(files["documents/fixture.json"])["payload"]["terms"]["effort"]
         assert type(term["measure"]) is int and term["measure"] == 2
+
+
+def test_a_presentation_stores_no_group_open_state():
+    """Caught: whether a group is open is written to the project, so that opening one saves and makes a revision."""
+    stored = deepcopy(parsimony.PRESENTATION)
+    stored["groups"][0]["collapsed"] = True
+    with pytest.raises(ValueError, match="collapsed"):
+        PresentationDocument.model_validate(stored)
 
 
 @pytest.mark.usefixtures("reaching_python_task")

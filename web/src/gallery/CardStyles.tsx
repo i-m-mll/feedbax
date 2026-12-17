@@ -1,4 +1,3 @@
-import dagre from '@dagrejs/dagre';
 import {
   Background, Handle, Position, ReactFlow, useNodesState, type Edge, type Node, type NodeProps, type NodeTypes,
 } from '@xyflow/react';
@@ -35,16 +34,17 @@ const links: [string, string][] = [
 const nodeWidth = 200;
 const nodeHeight = 80;
 
+/** Each step's column and row: the gallery's graph is fixed, so its places are too. */
+const places: Record<string, [number, number]> = {
+  train: [0, 1], nominal: [1, 0], perturbed: [1, 1], losses: [1, 2], trajectories: [2, 0.5],
+};
+
 function layout(selected: string): Node[] {
-  const graph = new dagre.graphlib.Graph().setGraph({ rankdir: 'LR', nodesep: 24, ranksep: 64 }).setDefaultEdgeLabel(() => ({}));
-  Object.keys(steps).forEach((id) => graph.setNode(id, { width: nodeWidth, height: nodeHeight }));
-  links.forEach(([source, target]) => graph.setEdge(source, target));
-  dagre.layout(graph);
   return Object.entries(steps).map(([id, data]) => {
-    const { x, y } = graph.node(id);
+    const [column, row] = places[id];
     return {
       id, type: 'card', selected: id === selected, data,
-      position: { x: x - nodeWidth / 2, y: y - nodeHeight / 2 },
+      position: { x: column * (nodeWidth + 64), y: row * (nodeHeight + 24) },
       sourcePosition: Position.Right, targetPosition: Position.Left,
     };
   });

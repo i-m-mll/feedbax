@@ -1,113 +1,113 @@
+use crate::contracts::{
+    operation, ActivityOpenAcknowledged, ActivityOpened, ActivityRead, ActivityRequest, NoResponse,
+    StopAllRuns, StopMode, StoppedRuns, WindowIntent, WindowReport,
+};
+pub(crate) use crate::contracts::{
+    ActivityNotice as Terminal, ActivitySnapshot as Snapshot, ActivityWindow as Window,
+    NoticeStatus as TerminalStatus,
+};
 use crate::service;
-use reqwest::blocking::{Client, RequestBuilder};
-use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::{json, Value};
+use reqwest::blocking::Client;
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
 use std::time::Duration;
 
-const PREFIX: &str = "http://localhost/_desktop/activity";
 pub const OPEN_ACTIVITY: &str = "--activity";
 
-#[derive(Deserialize)]
-struct GuiTarget {
-    pid: Option<i32>,
+pub struct Control {
+    client: Client,
+    release: String,
 }
-
-#[derive(Deserialize)]
-struct WindowIntent {
-    open: Option<u64>,
-}
-
-pub struct Control(Client);
 
 impl Control {
     pub fn new(paths: &service::Paths) -> service::Result<Self> {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("x-feedbax-release", paths.release.parse()?);
-        Ok(Self(
-            Client::builder()
+        Ok(Self {
+            client: Client::builder()
                 .unix_socket(paths.service_socket.as_path())
-                .default_headers(headers)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(3))
                 .build()?,
-        ))
+            release: paths.release.clone(),
+        })
     }
 
-    fn send<T: DeserializeOwned>(request: RequestBuilder) -> service::Result<T> {
-        Ok(request.send()?.error_for_status()?.json()?)
+    fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        request: &impl Serialize,
+    ) -> service::Result<T> {
+        Ok(self
+            .client
+            .post(format!("http://localhost{path}"))
+            .json(request)
+            .send()?
+            .error_for_status()?
+            .json()?)
+    }
+
+    fn asked(&self) -> ActivityRequest {
+        ActivityRequest {
+            release: self.release.clone(),
+        }
     }
 
     /// `after` is a cursor an earlier snapshot returned, sent back as it came.
     pub(crate) fn snapshot(&self, after: Option<&Value>) -> service::Result<Snapshot> {
-        let mut url = reqwest::Url::parse(PREFIX)?;
-        if let Some(cursor) = after {
-            url.query_pairs_mut().append_pair("after", &cursor.to_string());
-        }
-        Self::send(self.0.get(url))
+        self.call(
+            operation::READ_ACTIVITY,
+            &ActivityRead {
+                release: self.release.clone(),
+                after: after.cloned(),
+            },
+        )
     }
 
     pub(crate) fn open(&self) -> service::Result<Option<i32>> {
-        Ok(Self::send::<GuiTarget>(self.0.post(format!("{PREFIX}/open")))?.pid)
+        let opened: ActivityOpened = self.call(operation::OPEN_ACTIVITY, &self.asked())?;
+        Ok(opened.pid.map(|pid| pid as i32))
     }
 
     pub(crate) fn stop(&self, force: bool) -> service::Result<()> {
-        let mode = if force { "force" } else { "checkpoint" };
-        let result: Vec<Value> = Self::send(
-            self.0
-                .post(format!("{PREFIX}/stop"))
-                .json(&json!({"mode": mode})),
+        let stopped: StoppedRuns = self.call(
+            operation::STOP_ALL_RUNS,
+            &StopAllRuns {
+                release: self.release.clone(),
+                mode: if force {
+                    StopMode::Force
+                } else {
+                    StopMode::Checkpoint
+                },
+            },
         )?;
-        if let Some(error) = result
-            .iter()
-            .find_map(|item| item.get("error").filter(|value| !value.is_null()))
-        {
+        if let Some(error) = stopped.runs.into_iter().find_map(|run| run.error) {
             return Err(format!("Studio could not stop all runs: {error}").into());
         }
         Ok(())
     }
 
     pub fn window(&self, project: Option<&str>, ready: bool) -> service::Result<Option<u64>> {
-        let intent: WindowIntent =
-            Self::send(self.0.post(format!("{PREFIX}/window")).json(&json!({
-                "pid": std::process::id(), "project": project, "ready": ready,
-            })))?;
+        let intent: WindowIntent = self.call(
+            operation::REPORT_WINDOW,
+            &WindowReport {
+                release: self.release.clone(),
+                pid: std::process::id().into(),
+                project: project.map(str::to_owned),
+                ready,
+            },
+        )?;
         Ok(intent.open)
     }
 
     pub fn acknowledge(&self, intent: u64) -> service::Result<()> {
-        Self::send::<Value>(self.0.post(format!("{PREFIX}/ack/{intent}")))?;
+        let _: NoResponse = self.call(
+            operation::ACKNOWLEDGE_ACTIVITY_OPEN,
+            &ActivityOpenAcknowledged {
+                release: self.release.clone(),
+                opened: intent,
+            },
+        )?;
         Ok(())
     }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Snapshot {
-    pub(crate) cursor: Option<Value>,
-    pub(crate) after: Option<Value>,
-    pub(crate) count: usize,
-    pub(crate) terminal: Option<Terminal>,
-    pub(crate) window: Option<Window>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Window {
-    pub(crate) pid: i32,
-    pub(crate) project: Option<String>,
-}
-
-#[derive(Clone, Deserialize)]
-pub(crate) struct Terminal {
-    pub(crate) id: String,
-    pub(crate) project: String,
-    pub(crate) name: String,
-    pub(crate) status: TerminalStatus,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TerminalStatus {
-    Succeeded,
-    Failed,
 }
 
 impl TerminalStatus {
