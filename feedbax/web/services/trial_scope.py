@@ -1,6 +1,6 @@
 """Store an edit of a step's definition by the scope of the runs it is made for."""
 
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -15,6 +15,7 @@ from feedbax.contracts.model_edit import (
     AxisValueRuns, ListedRuns, StepRuns, VariantRuns,
 )
 from feedbax.contracts.project import (
+    document_references, step_sets,
     BasedDocument, Differences, Document, DocumentBase, DocumentEdit, DocumentReference, InlineBase, Payload, Project,
     DifferenceNotApplied, KeyedCollectionPath, OrderDocumentMembers, OrderProjectValue,
     RemoveDocumentValue, RemoveProjectValue,
@@ -501,26 +502,11 @@ def _document_name(project: Project, name: str, taken: Collection[str]) -> str:
     return _free_member_name(data, "documents", name)
 
 
-def _references(payload: Any, at: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], DocumentReference]]:
-    if isinstance(payload, dict):
-        if isinstance(payload.get("document"), str):
-            try:
-                yield at, DocumentReference.model_validate(payload)
-                return
-            except ValidationError:
-                pass
-        for key, value in payload.items():
-            yield from _references(value, (*at, key))
-    elif isinstance(payload, list):
-        for index, value in enumerate(payload):
-            yield from _references(value, (*at, str(index)))
-
-
 def _step_references(
     project: Project, step: str, *, regions: StoredRegionResolver,
 ) -> dict[tuple[str, ...], DocumentReference]:
     payload = authored_payload(project, step, regions=regions)
-    return dict(_references(payload)) if payload is not None else {}
+    return dict(document_references(payload)) if payload is not None else {}
 
 
 def _slot_write(payload: Any, slot: str, document: str) -> OverridePatch:
@@ -1248,13 +1234,8 @@ def selected_value(project: Project, step: str, scope: RunScope) -> SelectedValu
 
 
 def set_readers(project: Project, name: str) -> frozenset[str]:
-    """The steps whose sweep has an axis reading the Set document ``name``, and the steps based on them."""
-    direct = {step for step, authored in project.steps.items() if
-              any(field.axis.set == name for field in step_set_fields(project.steps, step).values())
-              or authored.sweep is not None and any(
-                  isinstance(axis, SetAxis) and axis.set == name for axis in authored.sweep.axes.values()
-              )}
-    return frozenset(direct) | base_descendants(project, direct)
+    """The steps that use the Set document ``name``, through their bases (`step_sets`)."""
+    return frozenset(step for step in project.steps if name in step_sets(project.steps, step))
 
 
 @dataclass(frozen=True)
