@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 
 from feedbax import project_folder
+from feedbax.contracts.project import step_set_fields
 from feedbax.web.services import set_authoring, set_view
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files
 from tests.support.set_view import BASE, PROJECT, _push
@@ -38,6 +39,14 @@ def _edit(folders, client, command, *, store=None):
     return edit
 
 
+def _members(folders, client, name, entry):
+    reply = client.post(f"{BASE}/op/readSetMembers", json={
+        "revision": folders.read(PROJECT).revision, "set": name, "entry": entry,
+    })
+    assert reply.status_code == 200, reply.text
+    return reply.json()["members"]
+
+
 def _entries(folders, name):
     return folders.read(PROJECT).project.documents[name].payload["entries"]
 
@@ -53,7 +62,8 @@ def test_a_bank_shows_each_entry_once_with_its_members_bound_and_composite_chang
     assert [entry["key"] for entry in view["models"][0]["entries"]] == ["nominal", "pulse", "inner"]
     assert sum(entry["member_count"] or 1 for entry in view["models"][0]["entries"]) == 9
     assert view["variable_labels"] == ["Kick", "Amplitude"]
-    members = {member["label"]: member for member in rows["pulse"]["members"]}
+    assert "members" not in rows["pulse"]
+    members = {member["label"]: member for member in _members(folders, client, "bank", "pulse")}
     assert len(members) == 4
     values = {member["indices"]["sign"] + member["indices"]["axis"]: member["variables"][0]["value"]
               for member in members.values()}
@@ -251,9 +261,15 @@ def test_chances_of_a_weighted_set_sum_to_one_over_its_members_and_none(studio):
     _edit(folders, client, {"kind": "set_field_weight", "step": "varied", "axis": "v", "entry": None, "weight": 70})
     for entry in ("heavy", "kicked"):
         _edit(folders, client, {"kind": "set_field_weight", "step": "varied", "axis": "v", "entry": entry, "weight": 15})
-    (placement,) = _view(folders, client, "varied", "variants")["placements"]
+    project = folders.read(PROJECT).project
+
+    def placed(step, name):
+        (placement,) = set_authoring.trial_set_fields(project, step_set_fields(project.steps, step), name)
+        return placement.model_dump(mode="json")
+
+    placement = placed("varied", "variants")
     assert [round(row["chance"], 6) for row in placement["entries"]] == [0.7, 0.15, 0.15]
-    (placement,) = _view(folders, client, "train", "bank")["placements"]
+    placement = placed("train", "bank")
     assert sum(row["chance"] * (row.get("member_count") or 1) for row in placement["entries"]) == pytest.approx(1)
 
 
@@ -271,12 +287,13 @@ def test_a_family_built_by_hand_has_a_member_per_combination_named_by_its_index_
                                    "value": "0.01 / 0.0509985154708 * sign * axis"})
     (row,) = _view(folders, client, "plain", name)["models"][0]["entries"]
     assert (row["label"], row["member_count"], [index["name"] for index in row["over"]]) == ("Process force", 4, ["axis", "sign"])
-    labels = [member["label"] for member in row["members"]]
+    members = _members(folders, client, name, key)
+    labels = [member["label"] for member in members]
     assert len(set(labels)) == 4 and all(label.startswith("Process force") for label in labels)
-    assert {(member["indices"]["axis"], member["indices"]["sign"]) for member in row["members"]} == {
+    assert {(member["indices"]["axis"], member["indices"]["sign"]) for member in members} == {
         ("x", "−"), ("x", "+"), ("y", "−"), ("y", "+"),
     }
-    for member in row["members"]:
+    for member in members:
         (amplitude,) = member["variables"]
         assert "sign" not in amplitude["value"] and "axis" not in amplitude["value"]
     assert _entries(folders, name)[key]["label"] == "Process force"

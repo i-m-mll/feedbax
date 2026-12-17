@@ -51,7 +51,7 @@ from feedbax.contracts.stored_model import (
 )
 from feedbax.contracts.project import (
     DOCUMENT, BasedDocument, Document, DocumentEdit, Step, LoadedModelDocument, OrderDocumentMembers, OrderProjectValue, Project, RootDocument, Sha256,
-    apply_document_edit, diff, json_pointer_parts, member_name, value_at,
+    Differences, ProjectValueEdit, RemoveDocumentValue, apply_document_edit, diff, json_pointer_parts, member_name, same_json, value_at,
 )
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_storage import (
@@ -419,9 +419,10 @@ def document_file(
     address = AuthoredFileAddress(kind="document", id=name)
     keyed = partial(stored_keyed_collection, document.schema_id)
     if isinstance(document, RootDocument):
-        if isinstance(document.payload, dict) and not diff(document.payload, content, keyed_collection=keyed):
-            return None
-        return StudioProjectFilePatch(address=address, patches=[SetProjectValue(op="replace", path="/payload", value=content)])
+        if not isinstance(document.payload, dict):
+            return StudioProjectFilePatch(address=address, patches=[SetProjectValue(op="replace", path="/payload", value=content)])
+        patches = _member_patches(document.payload, diff(document.payload, content, keyed_collection=keyed), ("payload",))
+        return StudioProjectFilePatch(address=address, patches=patches) if patches else None
     assert base is not None
     retained_parents = set()
     for path in difference_parent_paths(document.differences):
@@ -455,10 +456,33 @@ def document_file(
         previous = apply_document_differences(document.schema_id, base, document.differences, registries=regions)
         if not diff(previous, content, keyed_collection=keyed):
             return None
-    return StudioProjectFilePatch(address=address, patches=[SetProjectValue(
-        op="replace" if "differences" in document.model_fields_set else "add", path="/differences",
-        value={path: value.model_dump(mode="json") for path, value in differences.items()},
-    )])
+    stored = {path: value.model_dump(mode="json") for path, value in differences.items()}
+    if "differences" not in document.model_fields_set or not stored:
+        patch = SetProjectValue(op="replace" if "differences" in document.model_fields_set else "add", path="/differences", value=stored)
+        return StudioProjectFilePatch(address=address, patches=[patch])
+    held = {path: value.model_dump(mode="json") for path, value in document.differences.items()}
+    patches: list[SetProjectValue | RemoveProjectValue] = [
+        SetProjectValue(op="replace" if path in held else "add", path=pointer(("differences", path)), value=value)
+        for path, value in stored.items() if path not in held or not same_json(held[path], value)
+    ]
+    patches += [RemoveProjectValue(op="remove", path=pointer(("differences", path))) for path in held if path not in stored]
+    return StudioProjectFilePatch(address=address, patches=patches) if patches else None
+
+
+def _member_patches(before: dict[str, JsonValue], differences: Differences, at: tuple[str, ...]) -> list[ProjectValueEdit]:
+    """``differences`` of the value ``before`` stored at ``at`` as the patches of its file that make each one."""
+    patches: list[ProjectValueEdit] = []
+    for path, difference in differences.items():
+        parts = json_pointer_parts(path)
+        place = pointer((*at, *parts))
+        if isinstance(difference, OrderDocumentMembers):
+            patches.append(OrderProjectValue(op="order", path=place, order=difference.order))
+        elif isinstance(difference, RemoveDocumentValue):
+            patches.append(RemoveProjectValue(op="remove", path=place))
+        else:
+            present, _ = value_at(before, parts)
+            patches.append(SetProjectValue(op="replace" if present else "add", path=place, value=difference.value))
+    return patches
 
 
 type ModelStore = Callable[

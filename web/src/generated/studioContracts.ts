@@ -5084,6 +5084,15 @@ export type StudioEarlierJobs = {
   "earlier": number;
 };
 
+export type StudioEntryKeys = {
+  "keys": Array<string>;
+};
+
+export type StudioEntryRange = {
+  "first"?: number;
+  "count"?: number | null;
+};
+
 export type StudioErrorReport = {
   "ref": string;
   "kind": "network" | "http" | "request" | "response" | "render" | "error";
@@ -6703,13 +6712,6 @@ export type StudioSetIndexValue = {
   "value": AuthoredExpressionValue;
 };
 
-export type StudioSetMember = {
-  "key": string;
-  "label": string;
-  "indices": Record<string, string>;
-  "variables": Array<StudioSetMemberValue>;
-};
-
 export type StudioSetMemberValue = {
   "label": string;
   "value": AuthoredExpressionValue;
@@ -6741,6 +6743,17 @@ export type StudioSetPlacedMember = {
   "ordinal": number;
 };
 
+export type StudioSetTrialFit = {
+  "entries": number;
+  "fitting": number;
+};
+
+export type StudioSetTrialFitRequest = {
+  "revision": string;
+  "step": string;
+  "set": string;
+};
+
 export type StudioSetUse = {
   "set": string;
   "axis": string;
@@ -6769,19 +6782,19 @@ export type StudioSetVariableOrigin = {
 export type StudioSetView = {
   "set": string;
   "label": string;
+  "count": number;
   "variable_labels": Array<string>;
   "models": Array<StudioSetViewModel>;
-  "placements"?: Array<StudioSetField>;
 };
 
 export type StudioSetViewEntry = {
+  "ordinal": number;
   "key": string;
   "label": string;
   "over"?: Array<StudioSetIndex>;
   "combination"?: "cross" | "zip";
   "member_names"?: string | null;
   "member_count"?: number | null;
-  "members"?: Array<StudioSetMember>;
   "variables"?: Array<StudioSetVariable>;
   "changes"?: Array<StudioSetChange>;
   "problems"?: Array<string>;
@@ -6798,6 +6811,7 @@ export type StudioSetViewRequest = {
   "step": string;
   "set": string;
   "run"?: StudioSavedTrainKey | null;
+  "entries"?: StudioEntryRange | StudioEntryKeys;
 };
 
 export type StudioSetsOffered = {
@@ -10214,6 +10228,13 @@ export const operations = {
     "response": "StudioSetView",
     "answers": []
   },
+  "readSetTrialFit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetTrialFitRequest",
+    "response": "StudioSetTrialFit",
+    "answers": []
+  },
   "readSetMembers": {
     "project": true,
     "writes": false,
@@ -10239,6 +10260,7 @@ export const readPaths: readonly string[] = [
   "/api/op/readHelp",
   "/api/projects/{project}/op/prepareSetEdit",
   "/api/projects/{project}/op/readSetView",
+  "/api/projects/{project}/op/readSetTrialFit",
   "/api/projects/{project}/op/readSetMembers",
   "/api/projects/{project}/op/readSetsOffered",
   "/api/projects/{project_id}/run-details",
@@ -17465,6 +17487,19 @@ export const StudioEarlierJobsSchema: z.ZodType<StudioEarlierJobs, z.ZodTypeDef,
   }).strict()
 );
 
+export const StudioEntryKeysSchema: z.ZodType<StudioEntryKeys, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "keys": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+  }).strict()
+);
+
+export const StudioEntryRangeSchema: z.ZodType<StudioEntryRange, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "first": z.number().int().safe().min(0).optional(),
+    "count": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+  }).strict()
+);
+
 export const StudioErrorReportSchema: z.ZodType<StudioErrorReport, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "ref": z.string().regex(new RegExp("^[0-9a-f]{8}$")),
@@ -19518,15 +19553,6 @@ export const StudioSetIndexValueSchema: z.ZodType<StudioSetIndexValue, z.ZodType
   }).strict()
 );
 
-export const StudioSetMemberSchema: z.ZodType<StudioSetMember, z.ZodTypeDef, unknown> = z.lazy(() =>
-  z.object({
-    "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "label": z.string(),
-    "indices": z.record(IndexNameSchema, z.string()),
-    "variables": z.array(StudioSetMemberValueSchema),
-  }).strict()
-);
-
 export const StudioSetMemberValueSchema: z.ZodType<StudioSetMemberValue, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "label": z.string(),
@@ -19568,6 +19594,21 @@ export const StudioSetPlacedMemberSchema: z.ZodType<StudioSetPlacedMember, z.Zod
   }).strict()
 );
 
+export const StudioSetTrialFitSchema: z.ZodType<StudioSetTrialFit, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "entries": z.number().int().safe(),
+    "fitting": z.number().int().safe(),
+  }).strict()
+);
+
+export const StudioSetTrialFitRequestSchema: z.ZodType<StudioSetTrialFitRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+);
+
 export const StudioSetUseSchema: z.ZodType<StudioSetUse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -19603,21 +19644,21 @@ export const StudioSetViewSchema: z.ZodType<StudioSetView, z.ZodTypeDef, unknown
   z.object({
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
+    "count": z.number().int().safe(),
     "variable_labels": z.array(z.string()),
     "models": z.array(StudioSetViewModelSchema),
-    "placements": z.array(StudioSetFieldSchema).optional(),
   }).strict()
 );
 
 export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
+    "ordinal": z.number().int().safe(),
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
     "over": z.array(StudioSetIndexSchema).optional(),
     "combination": z.union([z.literal("cross"), z.literal("zip")]).optional(),
     "member_names": z.union([z.string(), z.null()]).optional(),
     "member_count": z.union([z.number().int().safe(), z.null()]).optional(),
-    "members": z.array(StudioSetMemberSchema).optional(),
     "variables": z.array(StudioSetVariableSchema).optional(),
     "changes": z.array(StudioSetChangeSchema).optional(),
     "problems": z.array(z.string()).optional(),
@@ -19638,6 +19679,7 @@ export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest, z.ZodTy
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
+    "entries": z.union([StudioEntryRangeSchema, StudioEntryKeysSchema]).optional(),
   }).strict()
 );
 
@@ -22525,6 +22567,8 @@ export interface ContractTypeMap {
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequest;
   StudioDrawValue: StudioDrawValue;
   StudioEarlierJobs: StudioEarlierJobs;
+  StudioEntryKeys: StudioEntryKeys;
+  StudioEntryRange: StudioEntryRange;
   StudioErrorReport: StudioErrorReport;
   StudioEvaluateStep: StudioEvaluateStep;
   StudioEvaluateValueSource: StudioEvaluateValueSource;
@@ -22742,12 +22786,13 @@ export interface ContractTypeMap {
   StudioSetFieldEntry: StudioSetFieldEntry;
   StudioSetIndex: StudioSetIndex;
   StudioSetIndexValue: StudioSetIndexValue;
-  StudioSetMember: StudioSetMember;
   StudioSetMemberValue: StudioSetMemberValue;
   StudioSetMembers: StudioSetMembers;
   StudioSetMembersRequest: StudioSetMembersRequest;
   StudioSetPlace: StudioSetPlace;
   StudioSetPlacedMember: StudioSetPlacedMember;
+  StudioSetTrialFit: StudioSetTrialFit;
+  StudioSetTrialFitRequest: StudioSetTrialFitRequest;
   StudioSetUse: StudioSetUse;
   StudioSetVariable: StudioSetVariable;
   StudioSetVariableOrigin: StudioSetVariableOrigin;
@@ -23846,6 +23891,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioDocumentChoiceRequest: StudioDocumentChoiceRequestSchema,
   StudioDrawValue: StudioDrawValueSchema,
   StudioEarlierJobs: StudioEarlierJobsSchema,
+  StudioEntryKeys: StudioEntryKeysSchema,
+  StudioEntryRange: StudioEntryRangeSchema,
   StudioErrorReport: StudioErrorReportSchema,
   StudioEvaluateStep: StudioEvaluateStepSchema,
   StudioEvaluateValueSource: StudioEvaluateValueSourceSchema,
@@ -24063,12 +24110,13 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetFieldEntry: StudioSetFieldEntrySchema,
   StudioSetIndex: StudioSetIndexSchema,
   StudioSetIndexValue: StudioSetIndexValueSchema,
-  StudioSetMember: StudioSetMemberSchema,
   StudioSetMemberValue: StudioSetMemberValueSchema,
   StudioSetMembers: StudioSetMembersSchema,
   StudioSetMembersRequest: StudioSetMembersRequestSchema,
   StudioSetPlace: StudioSetPlaceSchema,
   StudioSetPlacedMember: StudioSetPlacedMemberSchema,
+  StudioSetTrialFit: StudioSetTrialFitSchema,
+  StudioSetTrialFitRequest: StudioSetTrialFitRequestSchema,
   StudioSetUse: StudioSetUseSchema,
   StudioSetVariable: StudioSetVariableSchema,
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,

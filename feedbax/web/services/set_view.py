@@ -10,25 +10,28 @@ from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.compiler.model_signals import _display_port_label
 from feedbax.compiler.set_fields import TrialSwitchRefusal, trial_switch_refusals
 from feedbax.component_registry import ComponentRegistry
-from feedbax.contracts.member_family import FamilyProblem, expand_family
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key
+from feedbax.contracts.member_family import FamilyProblem, family_selections
 from feedbax.contracts.model_address import (
     AttachmentElement, ComponentElement, ComponentPortAddress, ComponentPortEnd, FieldElement, GraphElement,
     InputBoundaryEnd, ModelAddress, PhysicalConnectionElement, PortElement, WireElement,
 )
 from feedbax.contracts.model_document import CompositeComponent, InterventionAttachment, ModelDocument
 from feedbax.contracts.project import (
-    DifferenceNotApplied, OrderDocumentMembers, Payload, RemoveDocumentValue, diff, json_pointer_parts, member_name,
+    DifferenceNotApplied, Project, OrderDocumentMembers, Payload, RemoveDocumentValue, diff, json_pointer_parts, member_name,
     step_set_fields,
 )
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.request_specs import DocumentTrainingConfig
-from feedbax.contracts.set_document import SetEntry, read_set, step_models, step_training
+from feedbax.contracts.set_document import SetDocument, SetEntry, composed_set, read_set, step_models, step_training
 from feedbax.contracts.train_settings import authored_train_settings_model, setting_schema_node
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
 from feedbax.contracts.studio_sets import (
-    SetChangeMark, StudioSetChange, StudioSetIndex, StudioSetIndexValue, StudioSetMember, StudioSetMemberValue,
-    StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewModel, StudioSetViewRequest,
+    SetChangeMark, StudioEntryKeys, StudioSetChange, StudioSetIndex, StudioSetIndexValue, StudioSetTrialFit,
+    StudioSetTrialFitRequest, StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewModel,
+    StudioSetViewRequest,
 )
 
 from feedbax.planner.project_plan import RunKey
@@ -43,18 +46,52 @@ _CONTAINERS = {"components", "wires", "connections", "attachments", "sources", "
 
 
 def set_view(folders, project_id: str, body: StudioSetViewRequest, components: ComponentRegistry) -> StudioSetView:
-    """Read the Set ``body.set`` alone, and the step's Model; compile only the step, and only for a selection of its
-    runs, whose uses of the Set in trials are read from its plan."""
-    from feedbax.web.services.set_authoring import trial_set_fields
+    """Read the Set ``body.set`` alone, and the step's Model; build only the entries asked for, and compile only the
+    step, and only for a selection of its runs, whose uses of the Set in trials are read from its plan."""
+    project, document = _shown_set(folders, project_id, body)
+    keys = list(document.entries)
+    if isinstance(body.entries, StudioEntryKeys):
+        positions = {key: ordinal for ordinal, key in enumerate(keys)}
+        shown = [(positions[key], key) for key in dict.fromkeys(body.entries.keys) if key in positions]
+    else:
+        stop = len(keys) if body.entries.count is None else body.entries.first + body.entries.count
+        shown = list(enumerate(keys))[body.entries.first:stop]
+    in_trials = _in_trials(folders, project_id, project, body)
+    training = _Training(step_training(project, body.step), folders.registries.training_methods)
+    labels: dict[str, None] = {}
+    for entry in document.entries.values():
+        labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
+    drawn = _drawn(project, body.step, components)
+    return StudioSetView(
+        set=body.set, label=project.documents[body.set].label, count=len(keys), variable_labels=list(labels),
+        models=[StudioSetViewModel(
+            document=name, label=project.documents[name].label if len(drawn) > 1 else None,
+            entries=[
+                _entry(ordinal, key, document.entries[key], base, training, in_trials) for ordinal, key in shown
+            ],
+        ) for name, base in drawn],
+    )
 
+
+def set_trial_fit(folders, project_id: str, body: StudioSetTrialFitRequest, components: ComponentRegistry) -> StudioSetTrialFit:
+    """How many of the Set's entries make no change that applies only between runs, on every Model the step reads."""
+    project, document = _shown_set(folders, project_id, body)
+    between = entries_between_runs(project, body.step, body.set, components)
+    return StudioSetTrialFit(entries=len(document.entries), fitting=len(document.entries) - len(between))
+
+
+def _shown_set(folders, project_id: str, body: StudioSetViewRequest | StudioSetTrialFitRequest) -> tuple[Project, SetDocument]:
     project = folders.read(project_id, revision=body.revision).project
     if body.step not in project.steps:
         raise ProjectFolderInvalid("The step no longer exists.")
     try:
-        document = read_set(project.documents.get, body.set)
+        return project, read_set(project.documents.get, body.set)
     except ValueError as error:
         raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
-    models = step_models(project, body.step)
+
+
+def _in_trials(folders, project_id: str, project: Project, body: StudioSetViewRequest) -> bool:
+    """Whether the step, or the selected runs where ``body.run`` is given, use the Set in trials."""
     if body.run is None:
         uses = step_set_fields(project.steps, body.step)
     else:
@@ -63,31 +100,39 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
             raise ProjectFolderInvalid("The selected runs changed.")
         plan = folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
         uses = plan.run_set_fields(key)
-    in_trials = any(field.axis.set == body.set for field in uses.values())
-    training = _Training(step_training(project, body.step), folders.registries.training_methods)
-    labels: dict[str, None] = {}
-    for entry in document.entries.values():
-        labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
-    drawn = [(name, _Model(payload, components)) for name, payload in models] or [(None, None)]
-    return StudioSetView(
-        set=body.set, label=project.documents[body.set].label, variable_labels=list(labels),
-        models=[StudioSetViewModel(
-            document=name, label=project.documents[name].label if len(drawn) > 1 else None,
-            entries=[_entry(key, entry, base, training, in_trials) for key, entry in document.entries.items()],
-        ) for name, base in drawn],
-        placements=trial_set_fields(project, uses, body.set),
-    )
+    return any(field.axis.set == body.set for field in uses.values())
+
+
+_MODELS: Recent[tuple, _Model] = Recent(64)
+"""Models a Set is drawn on, lowered, by their content."""
+_CHANGES: Recent[tuple, tuple[StudioSetChange, ...]] = Recent(4096)
+"""An entry's changes of a Model, by the Model's content, the entry's differences and whether the Set is in trials."""
+
+
+def _drawn(project: Project, step: str, components: ComponentRegistry) -> list[tuple[str | None, _Model | None]]:
+    """Each Model the step's runs read, lowered once for each content, or one draw on no Model."""
+    drawn: list[tuple[str | None, _Model | None]] = []
+    for name, payload in step_models(project, step):
+        key = (components, content_key(payload))
+        if (model := _MODELS.get(key)) is None:
+            model = _Model(payload, components, key[1])
+            _MODELS.put(key, model)
+        drawn.append((name, model))
+    return drawn or [(None, None)]
 
 
 class _Model:
-    def __init__(self, payload: Payload, components: ComponentRegistry):
+    def __init__(self, payload: Payload, components: ComponentRegistry, key):
         self.payload = payload
         self.components = components
+        self.key = key
         self.lowered = StoredModelDocument.model_validate(payload).lower(components)
         self.ports = ModelRegistryPorts(components)
 
 
-def _entry(key: str, entry: SetEntry, base: _Model | None, training: _Training, in_trials: bool) -> StudioSetViewEntry:
+def _entry(
+    ordinal: int, key: str, entry: SetEntry, base: _Model | None, training: _Training, in_trials: bool,
+) -> StudioSetViewEntry:
     stored = entry.model_dump(mode="json")
     problems: list[str] = []
     indices = []
@@ -101,21 +146,11 @@ def _entry(key: str, entry: SetEntry, base: _Model | None, training: _Training, 
             indices.append(StudioSetIndex(name=name, values=values))
         else:
             indices.append(StudioSetIndex(name=name, rule=rule))
-    members = []
     count = None
     if entry.over is not None:
         try:
-            for member in expand_family(key, entry, unique_labels=True):
-                members.append(StudioSetMember(
-                    key=member.key, label=member.value.label, indices=dict(member.coordinate_names),
-                    variables=[
-                        StudioSetMemberValue(label=variable.label, value=variable.model_dump(mode="json")["value"])
-                        for variable in member.value.task_variables.values()
-                    ],
-                ))
-            count = len(members)
+            count = sum(1 for _ in family_selections(key, entry, unique_labels=True))
         except FamilyProblem as error:
-            members = []
             place = next((index for index in indices if error.path[:2] == ("over", index.name)), None)
             if place is not None:
                 place.problem = str(error)
@@ -131,16 +166,26 @@ def _entry(key: str, entry: SetEntry, base: _Model | None, training: _Training, 
             initializes=[field for field, linked in entry.task_links.items() if linked == variable_key],
             problem="Another variable of this entry has this name." if twice else None,
         ))
-    changes = _changes(entry, base, in_trials) if base is not None else []
+    changes = list(_kept_changes(entry, base, in_trials)) if base is not None else []
     if any(change.problem == MISSING_PROBLEM for change in changes):
         problems.append("The Model this step reads does not have a part this entry changes.")
     if any(change.problem == IN_TRIALS_PROBLEM for change in changes):
         problems.append("This step uses the Set in trials, and this entry changes the Model between runs.")
     changes += training.changes(entry, in_trials)
     return StudioSetViewEntry(
-        key=key, label=entry.label, over=indices, combination=entry.combination, member_names=entry.member_label,
-        member_count=count, members=members, variables=variables, changes=changes, problems=problems,
+        ordinal=ordinal, key=key, label=entry.label, over=indices, combination=entry.combination,
+        member_names=entry.member_label, member_count=count, variables=variables, changes=changes, problems=problems,
     )
+
+
+def _kept_changes(entry: SetEntry, base: _Model, in_trials: bool) -> tuple[StudioSetChange, ...]:
+    if not entry.differences:
+        return ()
+    key = (base.components, base.key, content_key(entry.differences), in_trials)
+    if (changes := _CHANGES.get(key)) is None:
+        changes = tuple(_changes(entry, base, in_trials))
+        _CHANGES.put(key, changes)
+    return changes
 
 
 def _changes(entry: SetEntry, base: _Model, in_trials: bool) -> list[StudioSetChange]:
@@ -407,11 +452,20 @@ def _fallback(element) -> str:
     return getattr(element, "id", "")
 
 
+_BETWEEN_RUNS: Recent[tuple, tuple[str, ...]] = Recent(256)
+"""The labels of a Set's entries that change something only between runs, by the Set's content and its Models'."""
+
+
 def entries_between_runs(project, step: str, name: str, components: ComponentRegistry) -> list[str]:
-    """The labels of the Set's entries with a change that applies only between runs on one of the step's Models."""
-    document = read_set(project.documents.get, name)
-    bases = [_Model(payload, components) for _, payload in step_models(project, step)]
-    return [
-        entry.label for entry in document.entries.values()
-        if entry.training or any(change.between_runs for base in bases for change in _changes(entry, base, False))
-    ]
+    """The labels of the Set's entries with a change that applies only between runs on one of the step's Models. A
+    family is judged by its rule: where a change applies follows the place it changes, not the value."""
+    set_key, document = composed_set(project.documents.get, name)
+    bases = [base for _, base in _drawn(project, step, components) if base is not None]
+    key = (components, set_key, tuple(base.key for base in bases))
+    if (labels := _BETWEEN_RUNS.get(key)) is None:
+        labels = tuple(
+            entry.label for entry in document.entries.values()
+            if entry.training or any(change.between_runs for base in bases for change in _kept_changes(entry, base, False))
+        )
+        _BETWEEN_RUNS.put(key, labels)
+    return list(labels)

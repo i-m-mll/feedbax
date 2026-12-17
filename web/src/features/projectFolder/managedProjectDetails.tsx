@@ -412,7 +412,8 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const graphScope = input.documentScopes.graph;
   /** Whether the Model's topology commands apply; a gesture made while the workspace is unsettled waits for it. */
   const named = input.entry && !input.entry.runs;
-  const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined);
+  const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined,
+    { keys: input.entry ? [input.entry.ref.entry] : [] });
   const entry = input.entry && {
     ...input.entry, projected: entryOnModel(entryRead.data?.models ?? [], input.entry.ref.entry, storedId),
   };
