@@ -74,7 +74,7 @@ class OperationRefused(Exception):
     """An operation's call needs more memory than runs may use."""
 
     def __init__(self, refused: Refused) -> None:
-        super().__init__(refused.error()["message"])
+        super().__init__(refused.refusal().text())
         self.refused = refused
 
 
