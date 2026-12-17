@@ -431,8 +431,11 @@ function planDrawings(
   const scope = variant ?? planVariants(saved)[0] ?? null;
   if (!saved || scope === null) return [];
   const lookups = planLookups(project, names, saved, scope);
-  return [...sharesOf(saved).steps].flatMap(([id, share]) =>
-    share.map.steps[0]?.variant === scope ? [views.step(share, lookups, earlier(id))] : []);
+  // A step the saved revision has removed, still held from an earlier one, is not drawn.
+  return [...sharesOf(saved).steps].flatMap(([id, share]) => {
+    const [step] = share.map.steps;
+    return step?.variant === scope && lookups.knows(step.step_id) ? [views.step(share, lookups, earlier(id))] : [];
+  });
 }
 
 /**

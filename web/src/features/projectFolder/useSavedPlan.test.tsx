@@ -449,6 +449,18 @@ it('holds each step of a checked reply in pipeline order whichever step is check
   expect(merged(event('first', 2), event('second', 3))).toEqual(['request-first', 'request-second']);
 });
 
+// Catches: a step checked again with the same runs still listed at its older check, so a wait for the newer one never ends.
+it('lists a step at its latest check when that check finds the same runs', () => {
+  const state = new ProjectState(() => hex(1));
+  const reply = withParts(checkedReply({ first: [1, 'succeeded'], second: [1, 'succeeded'] }));
+  state.readReply('checked', reply, new Map());
+  expect(state.plan('checked')!.held.reply.step_checks!.map(({ check }) => check)).toEqual([1, 1]);
+  const runs = withParts(checkedOf(hex(1), 'first', 'succeeded'));
+  state.stepChecked({ project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: 'first' }, check: 2,
+    runs: { ...runs, parts: reply.parts!.filter(({ step_id }) => step_id === 'first') } });
+  expect(state.plan('checked')!.held.reply.step_checks!.map(({ check }) => check)).toEqual([2, 1]);
+});
+
 it('states an unavailable package once, though the share of each step that needs it carries its Problem', () => {
   const unavailable = { code: 'package_unavailable' as const, detail: 'Not installed.', package: 'absent' };
   const needing = (step: string) => ({ code: 'missing_package' as const, detail: '', package: 'absent', at: { variant: 'base', step } });

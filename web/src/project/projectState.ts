@@ -144,6 +144,8 @@ export class ProjectState {
   private readonly decoders = { compiled: new PlanParts<StudioPlanStructure>(), checked: new PlanParts<StudioSavedTrainRuns>() };
   private readonly versions = { compiled: 0, checked: 0 };
   private changes = 0;
+  /** The parts whose plan changed only by a step's position: a value held again at a later check. */
+  private moved = new Set<Part>();
   private readonly made: { compiled?: { version: number; plan: HeldPartPlan<StudioPlanStructure> }; checked?: { version: number; plan: HeldPartPlan<StudioSavedTrainRuns> } } = {};
   private connections = 1;
   /** The backend process the event connection last reached: its values supersede those of any other. */
@@ -365,7 +367,7 @@ export class ProjectState {
 
   /** Tells the subscribers of `changed`, and every subscriber of the plan if anything of `part` changed. */
   private tell(part: Part, changed: ReadonlySet<string>, header = false) {
-    if (!changed.size && !header) return;
+    if (!this.moved.delete(part) && !changed.size && !header) return;
     this.versions[part] += 1;
     this.changes += 1;
     for (const id of changed) for (const listener of [...this.listeners.get(id) ?? []]) listener();
@@ -393,6 +395,7 @@ export class ProjectState {
     const held = this.slots.get(id);
     if (!this.supersedes(position, held)) return;
     if (held && same(held.entry.value as V)) {
+      if (name.of === 'step') this.moved.add(name.part);
       this.slots.set(id, { ...held, position });
       this.settle(changed, id);
     } else {
