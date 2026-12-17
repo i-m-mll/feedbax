@@ -240,3 +240,64 @@ def test_other_projects_events_after_the_snapshot_cost_a_reuse_nothing(tmp_path)
         assert [item["disposition"] for item in admitted[1]["items"]] == ["reused"] * SMALL
         steps.append(admitted[0])
     assert steps[1] <= 1.2 * steps[0], steps
+
+
+def _pinning(items: int, trains: int):
+    """The inputs of `items` jobs, each pinning one of `trains` Trains' terminal Models and the same checkpoints, start,
+    exclusion and receipt."""
+    from feedbax.contracts.effective_success import Product, TerminalTrainSubject
+    from feedbax.contracts.job_inputs import Excluded, Held, JobInputs, Members, Pinned, Start, Terminal, Whole
+    from feedbax.contracts.request_refs import ContentRef
+    from tests.support import job_inputs_table as table
+
+    for item in range(items):
+        pin = TerminalTrainSubject(
+            receipt=table._ref(100 + item % trains), model=Product(name="model", content=ContentRef(sha256=f"{item % trains:064x}", size=1)),
+        )
+        yield JobInputs(None, Pinned(table.TRAIN, Terminal(pin)), {
+            table.OTHER: Excluded(table.OTHER, table.EXCLUDED),
+            table.TRAIN2: Pinned(table.TRAIN2, Held(table.HELD)),
+            table.SYNTH: Pinned(table.TRAIN, Members((table.MEMBER,))),
+            table.OWN: Pinned(table.TRAIN, Start(table.START)),
+            table.RENDER: Pinned(table.TRAIN, Whole(table.TERMINAL.receipt)),
+        })
+
+
+def test_an_admission_reads_each_pin_once_however_many_items_state_it(tmp_path, monkeypatch):
+    """Caught: an admission of 520,131 items, each pinning a trained Model, holding the Host's writer 32.6 s because
+    every item read its Train's terminal receipt and request again. Reads grow with the distinct pins, not the items."""
+    from types import SimpleNamespace
+
+    from feedbax.host.store import Store, _PinReads
+    from feedbax.persistence import checkpoint_publication, evaluation_subject, metric_exclusion, train_start
+    from feedbax.persistence.effective_success import SuccessView
+
+    calls: Counter[str] = Counter()
+
+    def counting(name, result=None):
+        def read(*args):
+            calls[name] += 1
+            return result
+
+        return read
+
+    monkeypatch.setattr(evaluation_subject, "read_terminal_train_subject", counting("terminal"))
+    monkeypatch.setattr(checkpoint_publication, "read_retained_checkpoint", counting("checkpoint"))
+    monkeypatch.setattr(metric_exclusion, "exclusion_objects", counting("excluded"))
+    monkeypatch.setattr(train_start, "verify_train_start", counting("start", (None, None)))
+    monkeypatch.setattr(
+        SuccessView, "read_receipt", lambda self, receipt: calls.update(("receipt",)) or SimpleNamespace(request=SimpleNamespace(id="train:" + "0" * 63 + "1")),
+    )
+    host = Store(tmp_path / "host.sqlite3")
+    payload = {"manifest_root": str(tmp_path / "results")}
+
+    def authenticate(items: int, trains: int) -> Counter[str]:
+        calls.clear()
+        reads = _PinReads()
+        for inputs in _pinning(items, trains):
+            host._authenticate_pins(inputs, payload, reads)
+        return Counter(calls)
+
+    few, many = authenticate(4, 2), authenticate(40, 2)
+    assert few == many == Counter(terminal=2, checkpoint=1, excluded=1, start=1, receipt=1), (few, many)
+    assert authenticate(40, 5)["terminal"] == 5

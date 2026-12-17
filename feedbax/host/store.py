@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple, assert_never
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, assert_never
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -482,6 +482,39 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
 OWN_JOB_EVENTS = frozenset({"progress", "phase", "frame", memory.CLAIM_EVENT, "memory_use", "host_resumed", "redefined"})
 """The kinds of event that change nothing but their own job's row, so that no evidence of a job that reads it changes
 with one. Any other kind can change an edge, a checkpoint, a state a reader waits on or a held output."""
+
+
+def _receipt_request(store, receipt) -> str:
+    from feedbax.persistence.effective_success import SuccessView
+
+    return SuccessView(store).read_receipt(receipt).request.id
+
+
+class _PinReads:
+    """What one admission has read of the pins and exclusions its items state. An item that states a pin another item
+    stated reuses the read, or its refusal, when the two pins are equal."""
+
+    def __init__(self) -> None:
+        self._views: dict[str, Any] = {}
+        self._read: dict[tuple, tuple[object, object, Exception | None]] = {}
+
+    def view(self, root: str):
+        if root not in self._views:
+            self._views[root] = Store._success_view(root)
+        return self._views[root]
+
+    def once(self, key: tuple, subject: object, read: Callable[..., Any], *arguments: Any):
+        """What ``read(*arguments)`` returns for ``subject``, read once for each ``subject`` that ``key`` stands for."""
+        held = self._read.get(key)
+        if held is None or held[0] != subject:
+            try:
+                held = (subject, read(*arguments), None)
+            except (OSError, TypeError, ValueError, KeyError) as error:
+                held = (subject, None, error)
+            self._read[key] = held
+        if held[2] is not None:
+            raise held[2]
+        return held[1]
 
 
 class Store:
@@ -993,9 +1026,10 @@ class Store:
             ))
         return inputs_of(sole_request(job), job["launch"], rows)
 
-    def _authenticate_pins(self, inputs: JobInputs, payload: dict) -> "Success | None":
+    def _authenticate_pins(self, inputs: JobInputs, payload: dict, reads: "_PinReads") -> "Success | None":
         """Authenticate each pin by what it selects, and each exclusion, against the job's Store; returns the
-        predecessor whose terminal checkpoint a pinned Train start is."""
+        predecessor whose terminal checkpoint a pinned Train start is. A pin is read once in an admission, by
+        ``reads``."""
         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
         from feedbax.persistence.evaluation_subject import read_terminal_train_subject
         from feedbax.persistence.metric_exclusion import exclusion_objects
@@ -1004,27 +1038,41 @@ class Store:
         started = None
         if not any(isinstance(item, Pinned | Excluded) for item in inputs.all()):
             return started
-        view = self._success_view(payload["manifest_root"])
+        root = payload["manifest_root"]
+        store = reads.view(root).store
         for item in inputs.all():
             match item:
                 case Pinned(producer, Whole(receipt) | Synthesized(receipt)):
-                    if view.read_receipt(receipt).request.id != producer:
+                    requested = reads.once((root, "receipt", receipt.sha256), receipt, _receipt_request, store, receipt)
+                    if requested != producer:
                         raise ValueError("A pinned receipt names a different request.")
                 case Pinned(producer, Terminal(pin)):
-                    read_terminal_train_subject(view.store, pin, producer)
+                    reads.once(
+                        (root, "terminal", producer, pin.receipt.sha256), pin, read_terminal_train_subject, store, pin, producer,
+                    )
                 case Pinned(_, Held(pin)):
                     for publication in pin.checkpoints:
-                        read_retained_checkpoint(view.store, publication, pin.producer)
+                        reads.once(
+                            (root, "checkpoint", pin.producer.id, publication.transaction.sha256),
+                            (publication, pin.producer), read_retained_checkpoint, store, publication, pin.producer,
+                        )
                 case Pinned(_, Members(members)):
                     for member in members:
                         assert member.checkpoint_model is not None
-                        read_retained_checkpoint(
-                            view.store, member.checkpoint_model.publication, member.checkpoint_model.producer,
+                        model = member.checkpoint_model
+                        reads.once(
+                            (root, "checkpoint", model.producer.id, model.publication.transaction.sha256),
+                            (model.publication, model.producer),
+                            read_retained_checkpoint, store, model.publication, model.producer,
                         )
                 case Pinned(producer, Start(start)):
-                    started, _ = verify_train_start(view.store, start, producer)
+                    started, _ = reads.once(
+                        (root, "start", producer, start.receipt.sha256), start, verify_train_start, store, start, producer,
+                    )
                 case Excluded(producer, product):
-                    exclusion_objects(view.store, product, producer)
+                    reads.once(
+                        (root, "excluded", producer, product.request.id), product, exclusion_objects, store, product, producer,
+                    )
         return started
 
     def _admitted_model(
@@ -1434,6 +1482,7 @@ class Store:
             pending_parents: dict[str, tuple[tuple[str, bool], ...]] = {}
             live_drivers: set[str] = set()
             item = None
+            pin_reads = _PinReads()
             try:
                 self._recheck_reuses(items, record)
                 self._redefine_addresses(record)
@@ -1517,7 +1566,7 @@ class Store:
                         job["data"]["checkpoint_source"] = source
                     try:
                         inputs = self._admitted_inputs(job, aliases)
-                        started = self._authenticate_pins(inputs, payload)
+                        started = self._authenticate_pins(inputs, payload, pin_reads)
                         condition = self._admitted_model(
                             job, inputs, checkpoint=checkpoint, selected=selected, evaluate=evaluate, started=started,
                         )
