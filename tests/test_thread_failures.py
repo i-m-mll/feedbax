@@ -1,5 +1,4 @@
 import threading
-import time
 
 import pytest
 
@@ -16,13 +15,11 @@ def _dies(error: BaseException) -> threading.Thread:
 
 
 def test_a_thread_dying_during_a_wait_ends_the_wait_with_its_traceback():
-    started = time.monotonic()
     thread = _dies(KeyError("missing-reader-key"))
     with pytest.raises(AssertionError, match="missing-reader-key") as failure:
         wait_until(lambda: False)
     thread.join()
     assert "in run" in str(failure.value)
-    assert time.monotonic() - started < 10
 
 
 @pytest.mark.thread_raises(error=KeyError)

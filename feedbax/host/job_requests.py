@@ -4,6 +4,8 @@ from collections.abc import Mapping
 import json
 import sqlite3
 
+from feedbax.persistence.outputs import operation_of
+
 
 def requests_column(job: str = "jobs.id") -> str:
     """SQL: the requests the job whose id is ``job`` (an SQL expression) answers, as a JSON array named ``requests``."""
@@ -27,15 +29,6 @@ def sole_request(row: sqlite3.Row | Mapping) -> str:
     if len(found) != 1:
         raise ValueError(f"Job {row['id']} answers {len(found)} requests where one was expected.")
     return found[0]
-
-
-def operation_of(payload: Mapping, request: str) -> Mapping:
-    """The operation of the light launch ``payload`` (`feedbax.host.light_jobs.LightDelivery`, as stored) that answers
-    ``request``."""
-    for operation in payload["operations"]:
-        if operation["request"]["id"] == request:
-            return operation
-    raise ValueError(f"The light job does not answer {request}.")
 
 
 def produces_of(payload: Mapping, request: str) -> Mapping:

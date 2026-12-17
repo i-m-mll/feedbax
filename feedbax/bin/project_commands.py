@@ -265,11 +265,9 @@ class CommandOutput:
         self.namer: RunNamer | None = None
         """How a refusal's runs are named: as `feedbax status` names them in the plan the command last read."""
 
-    def name_runs(self, plan: ProjectPlan) -> None:
-        """Name each run a refusal names from now on as `feedbax status` names it in ``plan``."""
-        from feedbax.bin.project_plan import run_namer
-
-        self.namer = run_namer(plan)
+    def name_runs(self, namer: RunNamer) -> None:
+        """Name each run a refusal names from now on by ``namer``."""
+        self.namer = namer
 
     def write(self, line: str) -> None:
         if not self.json:
@@ -839,6 +837,7 @@ def run_project_command(
     import shlex
 
     from feedbax import phases
+    from feedbax.bin.project_plan import run_namer
     from feedbax.planner.compile_session import answering
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
@@ -846,7 +845,9 @@ def run_project_command(
         execute = getattr(import_module(f"feedbax.bin.{command.module}"), command.execute)
         with ExitStack() as using:
             return answered(output, lambda: execute(
-                args, output, CommandBackend(state, cwd, environment, using, planned=output.name_runs),
+                args, output, CommandBackend(
+                    state, cwd, environment, using, planned=lambda plan: output.name_runs(run_namer(plan)),
+                ),
             ))
 
 

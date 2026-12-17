@@ -501,11 +501,11 @@ def test_plan_writes_each_problem_that_keeps_a_row_from_running(tmp_path, plan):
     assert code == 0, err
     assert len(out.splitlines()) == 2
     lines = [line for line in err.splitlines() if not line.startswith("feedbax plan: Compiling")]
-    runs = [line.split(" [")[0] for line in lines]
+    runs = [line.split(" ")[0] for line in lines]
     assert runs.count("train@rate=high") == 1 and runs.count("train@rate=low") >= 1, lines
     (terms,) = [line for line in lines if line.startswith("train@rate=high ")]
     assert terms == (
-        "train@rate=high [default] /trial_documents/objective/terms objective/objective:/terms steps/train.json: "
+        "train@rate=high /trial_documents/objective/terms objective/objective:/terms steps/train.json: "
         "Objective has no enabled terms."
     )
     assert all(

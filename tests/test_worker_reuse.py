@@ -1,11 +1,12 @@
 """A warm worker serves deliveries one after another until a retirement rule ends it."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import socket
 import subprocess
 import sys
-import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,9 +84,9 @@ def test_worker_retires_after_a_failure_a_left_thread_or_a_changed_source(local_
 
 def test_a_batch_of_one_profile_keeps_one_worker_per_slot(tmp_path, monkeypatch):
     """Thirty small jobs of one profile on three slots start three workers and close none while a job waits, though
-    each worker reports ready some time after its delivery ends, as a process's does. Caught: the idle trim closed a
-    worker whose delivery had just ended, before it reported ready, so the next job started a cold one
-    ([issue:2f0ce7b])."""
+    each worker reports ready only once the Host has seen its delivery end, as a process's report can. Caught: the
+    idle trim closed a worker whose delivery had just ended, before it reported ready, so the next job started a cold
+    one ([issue:2f0ce7b])."""
     from feedbax.host.daemon import Host
     from tests.support import inline_host
 
@@ -99,6 +100,7 @@ def test_a_batch_of_one_profile_keeps_one_worker_per_slot(tmp_path, monkeypatch)
     class LateReady:
         def __init__(self, control):
             self.control = control
+            self.job: str | None = None
 
         def __getattr__(self, name):
             return getattr(self.control, name)
@@ -109,9 +111,19 @@ def test_a_batch_of_one_profile_keeps_one_worker_per_slot(tmp_path, monkeypatch)
         def __exit__(self, *exc):
             self.control.close()
 
+        @contextmanager
+        def makefile(self, mode):
+            with self.control.makefile(mode) as stream:
+                yield SimpleNamespace(readline=lambda limit: self._delivered(stream.readline(limit)))
+
+        def _delivered(self, line):
+            if line:
+                self.job = json.loads(line)["job_id"]
+            return line
+
         def sendall(self, data):
-            if json.loads(data)["served"]:
-                time.sleep(0.2)
+            if self.job is not None:
+                wait_until(lambda: (row := job_row(host, self.job)) and row["outcome"])
             self.control.sendall(data)
 
     serve = inline_host.serve

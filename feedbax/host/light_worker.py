@@ -28,12 +28,13 @@ from feedbax.contracts.dataset import (
 )
 from feedbax.contracts.jobs import OmittedDatasetField as OmittedFieldRefusal
 from feedbax.contracts.jobs import OperationParametersInvalid as ParametersRefusal
-from feedbax.contracts.jobs import OutputExceedsBudget, PublicationFailed, RequestOutcome, Unanswered
+from feedbax.contracts.jobs import MemoryExceedsBudget, OutputExceedsBudget, PublicationFailed, RequestOutcome, Unanswered
 from feedbax.contracts.refusal import CannotRunRequest, Place, Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection,
 )
+from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.figure_document import (
     PLOTLY_FIGURE_ROLE, PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock,
 )
@@ -384,7 +385,7 @@ def failure(error: Exception) -> dict[str, Any]:
     """The error a job states for one of `_FAILURES`."""
     match error:
         case OperationRefused():
-            return error.refused.error()
+            return error.refusal.model_dump(mode="json")
         case Refused() | Unreadable():
             return refused_error(error)
         case OmittedDatasetField():
@@ -1042,7 +1043,7 @@ def _blocks(
         }
         return {
             request: OutputExceedsBudget(needed=size, budget=granted.budget).model_dump(mode="json") if size > granted.budget
-            else granted.error()
+            else MemoryExceedsBudget(needed=granted.needed, budget=granted.budget).model_dump(mode="json")
             for request, size in alone.items()
         }
     if isinstance(granted, memory.Stopped):
@@ -1212,7 +1213,7 @@ def publish_job(
             attempt = current.requests[request]["attempt"]
             success = publish_light_success(
                 delivery, request, attempt, inputs, products,
-                provider=asdict(outcome.provider) if outcome.provider is not None else None, target=current.target,
+                provider=asdict(outcome.provider) if outcome.provider is not None else None, target=attempt_target(current.attempt.get("target")),
                 execution_evidence=evidence(attempt), scratch=current.scratch, held=held,
             )
             stated[request] = answered(success, products)
