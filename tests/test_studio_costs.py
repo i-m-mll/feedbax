@@ -2394,7 +2394,7 @@ def _host_event(client: TestClient, project: str, request: str, kind: str, *, ad
     from feedbax.jobs import ActivityEntry
     from feedbax.web.services.job_activity import HostEvent
 
-    event = {"cursor": 1, "job_id": "job", "project": project, "request": request, "kind": kind, "data": {}, "time": 0.0}
+    event = {"cursor": 1, "job_id": "job", "project": project, "requests": [request], "kind": kind, "data": {}, "time": 0.0}
     row = None if address is None else StudioActivityJob(
         job_id="job", project_id=project, request_id=request, kind=request.partition(":")[0], run_key=address,
         stage_id="stage", scenario_id="scenario", label="Job", coordinates={}, status=JobStatus.FAILED,
