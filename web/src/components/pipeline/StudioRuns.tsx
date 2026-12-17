@@ -4,7 +4,7 @@ import { StepName } from "./StepName";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
-import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
+import { NameLoading, RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
   studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemDetail, studioProblemName,
@@ -246,6 +246,8 @@ export function StudioStepInspector({
   const downstream = useMemo(() => lineage.downstream(roots), [lineage, roots]);
   const single = selected.length === 1;
   const choosesRuns = state.selection !== null && state.selection.kind !== "steps";
+  /** Whether the status of the runs shown is still to be read; their line keeps its place meanwhile. */
+  const countsUnread = awaiting && (!planned || selected.length === 0 || selected.some((run) => run.state === undefined));
   /** Whether the results of a run the user chose, which give its reasons, are still to be read. */
   const unread = awaiting && choosesRuns && (!planned || selected.some((run) => run.state === undefined));
   const reasonsArea = useRef<HTMLDivElement>(null);
@@ -283,18 +285,17 @@ export function StudioStepInspector({
   const title = chosen && single && step.runs.length > 1 ? `${stepName(step)} · ${selected[0].label}` : stepName(step);
   const related = upstream.size > 0 || downstream.size > 0;
   return <div className="studio-step-inspector grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 text-sm [overflow-wrap:anywhere]">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <CommandContextMenu commands={stepMenu && (() => stepMenu(step))} trigger={
-        <span className={`flex min-w-0 items-center gap-1.5 rounded-sm ${focusRing}`} tabIndex={stepMenu ? 0 : undefined}>
-          <StepKindMark kind={step.kind} /><h3 className="min-w-0 break-words font-semibold">{title}</h3>
-        </span>} />
-      {selected.length > 0 ? <ul className="contents">
+    <CommandContextMenu commands={stepMenu && (() => stepMenu(step))} trigger={
+      <span className={`flex min-w-0 items-center gap-1.5 justify-self-start rounded-sm ${focusRing}`} tabIndex={stepMenu ? 0 : undefined}>
+        <StepKindMark kind={step.kind} /><h3 className="min-w-0 break-words font-semibold">{title}</h3>
+      </span>} />
+    {countsUnread ? <div className="flex min-h-row items-center"><NameLoading /></div>
+      : <ul className="flex min-h-row min-w-0 flex-wrap items-center gap-x-3">
         {[...counts].map(([status, count]) => <li key={status ?? ""} className="inline-flex items-center gap-1">
           {!single && <span className="tabular-nums">{count}</span>}
           <StudioRunStatus status={status} />
         </li>)}
-      </ul> : null}
-    </div>
+      </ul>}
     <div ref={reasonsArea} aria-busy={unread || undefined}
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 empty:hidden">
       {unread ? height === undefined ? <StudioRegion state={{ kind: "loading" }} />

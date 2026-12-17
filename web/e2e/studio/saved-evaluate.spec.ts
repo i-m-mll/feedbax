@@ -242,8 +242,13 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   expect(initial).toMatchObject({ can_run: false, status: 'waiting', reason: 'Waiting for Train.' });
   expect(initialPlan.problems.filter(({ at }) => at?.step === 'baseline')).toEqual([]);
   await expect(page.getByRole('button', { name: studioName('stop'), exact: true })).toBeDisabled();
-  // A card accepts a new step whatever its runs' status.
-  await expect(command(mapCard(page, 'baseline'), 'newStep')).toBeEnabled();
+  // A step accepts a new step whatever its runs' status.
+  await page.keyboard.press('Meta+K');
+  const commands = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
+  await commands.getByRole('combobox').fill(studioName('newStep'));
+  await expect(commands.getByRole('option').and(commands.locator('[data-command-id="newStep"]'))).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(commands).toBeHidden();
 
   await chooseStep(page, 'train');
   const [train] = await submit(page, path, 'train');

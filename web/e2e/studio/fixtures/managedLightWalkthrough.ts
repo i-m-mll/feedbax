@@ -35,7 +35,6 @@ const pane = (page: Page) => page.getByRole('tabpanel', { name: studioName('runs
 const table = (page: Page) => pane(page).getByRole('table', { name: studioName('runs'), exact: true });
 const drawer = (page: Page) => page.getByRole('complementary', { name: studioName('detailsDrawer'), exact: true });
 const stepInspector = (page: Page) => page.getByRole('complementary', { name: studioName('windowInspector'), exact: true });
-const train = (page: Page) => mapCard(page, 'train');
 const variant = (page: Page) => page.getByRole('combobox', { name: studioName('variant'), exact: true });
 
 async function openRuns(page: Page, step: string) {
@@ -144,14 +143,13 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
     await openRuns(page, 'train');
     await activate(page, sourceRow(0));
     await activate(page, sourceRow(1), 'Shift+Enter');
-    await expect(train(page).locator('[data-result-run][aria-pressed="true"]')).toHaveCount(2);
+    await expect(table(page).getByRole('row', { selected: true })).toHaveCount(2);
   }
 
-  async function addSuccessor(kind: 'Train' | 'Evaluate', id: string, producer = 'train') {
+  async function addSuccessor(kind: 'Train' | 'Evaluate', id: string) {
     const saved = page.waitForResponse((response) => response.request().method() === 'POST' &&
       new URL(response.url()).pathname === context.projectPath + '/op/createProjectFiles' && createdFiles(response.request()).some((file) => file.id === id));
-    const card = mapCard(page, producer);
-    await activate(page, card.locator('button[data-command-id="newStep"]'));
+    await palette(page, 'newStep');
     await chooseStepKind(page, kind, true);
     const response = await saved;
     expect(response.status(), await response.text()).toBe(200);
@@ -298,7 +296,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const producerTable = await openFocusedRuns(child);
   await activate(page, producerTable.getByRole('rowheader', { name: runName(shownRunLabel(producer)) }).getByRole('button'));
   const nested = 'train-3';
-  await addSuccessor('Train', nested, child);
+  await addSuccessor('Train', nested);
   const nestedTable = await openFocusedRuns(nested);
   const targets = stepRows(await plan(context), nested);
   expect(targets).toHaveLength(1);

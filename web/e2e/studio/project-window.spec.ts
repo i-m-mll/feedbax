@@ -34,7 +34,7 @@ for (const malformed of rejectedDeclarations) {
     await writeFile(join(brokenFolder, declaration), malformed.content, { flag: 'wx' });
 
     async function open(id: string) {
-      const opened = page.waitForResponse((response) => response.request().method() === 'GET'
+      const opened = page.waitForResponse((response) => response.request().method() === 'POST'
         && new URL(response.url()).pathname === `/api/projects/${encodeURIComponent(id)}/op/readProjectOpened`);
       await page.goto(`/?project=${encodeURIComponent(id)}`);
       return opened;
