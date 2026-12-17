@@ -319,8 +319,28 @@ export function mapGroupId(path: GroupPath) {
   return groupPrefix + JSON.stringify(path);
 }
 
+/** Whether a card stands for several steps: a collapsed group's or a fold's. */
 export function isMapGroupId(id: string) {
   return id.startsWith(groupPrefix);
+}
+
+/** Which side of an isolated step a fold's steps lie on. */
+export type MapFoldReach = 'upstream' | 'downstream';
+
+/**
+ * Steps of an isolated step's lineage drawn as one card: those of one group, on one side of the step, that the
+ * isolated map does not draw as cards of their own.
+ */
+export interface MapFold {
+  readonly id: string;
+  readonly path: GroupPath;
+  readonly reach: MapFoldReach;
+  readonly steps: readonly PlanStepView[];
+}
+
+/** A fold's id; neither a step's key nor a group's id can take it. */
+export function mapFoldId(path: GroupPath, reach: MapFoldReach) {
+  return groupPrefix + JSON.stringify({ [reach]: path });
 }
 
 /** An edge between two cards on the map, either of which may be a collapsed group: `count` edges between steps. */
@@ -334,6 +354,7 @@ export interface MapSceneEdge extends MapEdge {
  */
 export type MapSceneItem =
   | { readonly kind: 'step'; readonly step: PlanStepView }
+  | { readonly kind: 'fold'; readonly fold: MapFold }
   | { readonly kind: 'group'; readonly group: MapGroup; readonly items: readonly MapSceneItem[] };
 
 /**
@@ -342,12 +363,17 @@ export type MapSceneItem =
  * one card. A group holds only the steps the layout has, and one with none is not drawn. An edge is drawn between the
  * cards of its two ends, a step's card being its outermost collapsed group's: edges between the same two cards and
  * input row are merged, an edge whose ends have one card is not drawn, and an edge to or from a hidden step is not drawn.
+ * A folded step is drawn as its fold's card, which sits in the deepest drawn group on the fold's path.
  */
 export interface MapScene {
   readonly steps: readonly PlanStepView[];
   readonly frames: readonly MapGroup[];
   readonly collapsed: readonly MapGroup[];
+  /** Each fold, with the path of the frame it sits in. */
+  readonly folds: readonly { readonly fold: MapFold; readonly within: GroupPath }[];
   readonly edges: readonly MapSceneEdge[];
+  /** The card a step is drawn as: its own, its collapsed group's or its fold's; none when it is hidden. */
+  cardOf(stepId: string): string | undefined;
   /** The top level: ungrouped steps, then each drawn group, in the author's order. */
   readonly order: readonly MapSceneItem[];
 }
@@ -362,12 +388,29 @@ function laidGroups(groups: readonly MapGroup[], laid: ReadonlySet<string>): Map
   });
 }
 
-export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: readonly MapGroup[]): MapScene {
-  const laid = new Set(layout.steps.map(({ id }) => id));
-  const groups = laidGroups(allGroups, laid);
+export function mapScene(
+  layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: readonly MapGroup[], folds: readonly MapFold[] = [],
+): MapScene {
   const cardOf = new Map<string, string | undefined>();
+  for (const fold of folds) for (const { id } of fold.steps) cardOf.set(id, fold.id);
+  const laid = new Set(layout.steps.flatMap(({ id }) => cardOf.has(id) ? [] : [id]));
+  const groups = laidGroups(allGroups, laid);
+  const framed = (each: readonly MapGroup[]): GroupPath[] => each.flatMap((group) =>
+    group.hidden || group.collapsed ? [] : [group.path, ...framed(group.groups)]);
+  const laidPaths = new Set(framed(groups).map(groupKey));
+  const within = new Map<string, MapFold[]>();
+  const placed: { fold: MapFold; within: GroupPath }[] = [];
+  for (const fold of folds) {
+    let depth = fold.path.length;
+    while (depth > 0 && !laidPaths.has(groupKey(fold.path.slice(0, depth)))) depth -= 1;
+    const path = fold.path.slice(0, depth);
+    within.set(groupKey(path), [...within.get(groupKey(path)) ?? [], fold]);
+    placed.push({ fold, within: path });
+  }
+  const foldItems = (path: GroupPath) => (within.get(groupKey(path)) ?? []).map((fold) => ({ kind: 'fold' as const, fold }));
   const items = (group: MapGroup): MapSceneItem[] => [
     ...group.steps.map((step) => ({ kind: 'step' as const, step })),
+    ...foldItems(group.path),
     ...group.groups.flatMap(visit),
   ];
   function visit(group: MapGroup): MapSceneItem[] {
@@ -407,7 +450,12 @@ export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: 
     steps: layout.steps.filter(({ id }) => card(id) === id),
     frames: shown.filter(({ collapsed }) => !collapsed),
     collapsed: shown.filter(({ collapsed }) => collapsed),
+    folds: placed,
     edges: [...edges.values()],
-    order: [...layout.steps.filter(({ id }) => !inGroup.has(id)).map((step) => ({ kind: 'step' as const, step })), ...grouped],
+    cardOf: card,
+    order: [
+      ...layout.steps.filter(({ id }) => !inGroup.has(id) && card(id) === id).map((step) => ({ kind: 'step' as const, step })),
+      ...foldItems([]), ...grouped,
+    ],
   };
 }
