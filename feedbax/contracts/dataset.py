@@ -246,6 +246,10 @@ class DatasetDescriptor(SharedModel):
                 raise ValueError(f"inline values for field {name!r} do not match its dimensions")
         return self
 
+    def __hash__(self) -> int:
+        """Its content, since a refusal that holds it is hashable and its members are dicts."""
+        return hash(canonical_json_v2_bytes(self.model_dump(mode="json")))
+
     def field(self, name: str) -> FieldDescriptor:
         """Look up a variable or coordinate by its unambiguous name."""
         if name in self.variables:

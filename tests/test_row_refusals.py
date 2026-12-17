@@ -46,3 +46,27 @@ def test_a_rows_problem_keeps_its_own_code_and_place_in_the_plan_and_on_the_comm
     assert ("unread", "expression_unknown_name") in codes
     assert ("baseline", "missing_document") in codes
     assert not any(problem.code == "cannot_run" for problem in printed), lines
+
+
+def test_feedbax_run_prints_the_refusal_of_a_rejected_row_at_an_analyze_place() -> None:
+    """Caught: `feedbax run` raising `TypeError` instead of printing why a row was rejected, because the refusal held
+    an Analyze place and could not be a dict key."""
+    from io import StringIO
+
+    from feedbax.bin.project_commands import CommandOutput
+    from feedbax.bin.run import _rejections
+    from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionItem
+    from feedbax.contracts.refusal import NoSpace, Place
+    from feedbax.contracts.studio_place import StudioAnalysisPlace
+
+    refusal = NoSpace(
+        kept=1, store=0, held=0, host=0, failed=0,
+        at=Place(step="analyze", part=StudioAnalysisPlace(part="analysis", element="align", name="Align")),
+    )
+    items = [StudioSubmissionItem(run_key=key, disposition="rejected", reason=refusal) for key in ("a", "b")]
+    stderr = StringIO()
+    _rejections(
+        StudioJobSubmission(id="s", token="t", project_id="p", items=items),
+        CommandOutput("run", json=False, stdout=StringIO(), stderr=stderr),
+    )
+    assert stderr.getvalue().count(refusal.line()) == 1, stderr.getvalue()

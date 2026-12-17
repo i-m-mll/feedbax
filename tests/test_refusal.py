@@ -3,7 +3,7 @@
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from feedbax.contracts.refusal import (
     Place, Refusal, TextTooLong, ValueBelowMinimum, ValueMissing, ValueNotOneOf, invalid_values,
@@ -137,3 +137,50 @@ def test_a_fresh_process_declares_every_code() -> None:
     )
     fresh = subprocess.run([sys.executable, "-c", program], check=True, capture_output=True, text=True)
     assert json.loads(fresh.stdout) == sorted(declared_refusals())
+
+
+def _values(annotation: object) -> list:
+    """Values of ``annotation``, one per member of each union it holds, built without validation so a pattern a field
+    states does not matter: a refusal's hash reads only what its records hold."""
+    import itertools
+    import types
+    import typing
+    from collections.abc import Mapping
+
+    origin, arguments = typing.get_origin(annotation), typing.get_args(annotation)
+    if isinstance(annotation, typing.TypeAliasType):
+        return _values(annotation.__value__)
+    if origin is typing.Annotated:
+        return _values(arguments[0])
+    if origin in (typing.Union, types.UnionType):
+        return [value for member in arguments if member is not type(None) for value in _values(member)]
+    if origin is typing.Literal:
+        return [arguments[0]]
+    if origin is tuple:
+        return [(value,) for value in _values(arguments[0])]
+    if origin is frozenset:
+        return [frozenset([value]) for value in _values(arguments[0])]
+    if origin in (dict, Mapping):
+        return [{"key": value} for value in _values(arguments[1])]
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        fields = {name: _values(field.annotation) for name, field in annotation.model_fields.items() if name != "code"}
+        return [
+            annotation.model_construct(**dict(zip(fields, combination)))
+            for combination in itertools.product(*fields.values())
+        ]
+    for kind, value in ((bool, True), (int, 1), (float, 1.0), (str, "x"), (bytes, b"x"), (object, "x")):
+        if annotation is kind:
+            return [value]
+    if annotation is JsonValue:
+        return ["x"]
+    raise NotImplementedError(f"No example value for {annotation!r}.")
+
+
+def test_every_declared_refusal_hashes_with_each_place_it_can_hold() -> None:
+    """Caught: ``feedbax run`` raising ``TypeError`` printing a rejected row, because the refusal at an Analyze place
+    could not be a dict key."""
+    from feedbax.contracts.refusal import declared_refusals
+
+    for code, record in declared_refusals().items():
+        for refusal in _values(record):
+            assert isinstance(hash(refusal), int), code
