@@ -60,7 +60,7 @@ test('M1 starts an ordinary run, watches loss, and resumes the checkpoint from A
   async ({ page, request }) => {
     let creates = 0;
     page.on('request', (request) => {
-      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/projects') creates += 1;
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/op/newProject') creates += 1;
     });
     const { snapshot, configuration } = await startProject(page);
     const id = snapshot.project_id;
@@ -183,7 +183,7 @@ for (const grouped of [false, true]) test(`M2 saves, runs, and freezes a ${group
   const created = responseFor(page, projectPath + '/op/createProjectFiles');
   await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
-  expect((await created).status()).toBe(201);
+  expect((await created).status()).toBe(200);
   const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const ruleRow = rule.locator('..');
   const written = `lowest 2 ${metricName}${grouped ? ' per replicate' : ''}`;
@@ -370,7 +370,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   const response = await created;
-  expect(response.status(), await response.text()).toBe(201);
+  expect(response.status(), await response.text()).toBe(200);
   const authored = (await response.json() as StudioProjectMembers).revision;
   expect((await mappedStep(request, projectPath, authored, 'evaluate')).inputs.find(({ id }) => id === 'subject')).toMatchObject({
     source_step_id: 'train',
@@ -461,7 +461,7 @@ test('M2 authors and widens a saved Evaluate subset without resubmitting complet
   await palette(page, 'newStep');
   await chooseStepKind(page, 'Evaluate');
   const secondCreated = await second;
-  expect(secondCreated.status(), await secondCreated.text()).toBe(201);
+  expect(secondCreated.status(), await secondCreated.text()).toBe(200);
   const { revision: withSecond } = await secondCreated.json() as StudioProjectMembers;
   expect((await mappedStep(request, projectPath, withSecond, 'evaluate-2')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ subset: { terms: { clauses: [{ 'learning-rate': [rates[0], rates[2]].sort((left, right) => left.id.localeCompare(right.id)) }] } } });

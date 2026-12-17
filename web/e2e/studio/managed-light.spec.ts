@@ -540,7 +540,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
     await chooseStepKind(page, kind);
     const created = await creation;
-    expect(created.status(), await created.text()).toBe(201);
+    expect(created.status(), await created.text()).toBe(200);
     await expect(mapStep(page, id)).toHaveAttribute('aria-pressed', 'true');
     return await created.json() as StudioProjectMembers;
   }
@@ -578,7 +578,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await palette.getByRole('option', { name: studioName('newStep'), exact: true }).press('Enter');
   await chooseStepKind(page, 'Analyze', true);
   const created = await creating;
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const paired = await readSaved(request, path);
   await expect(page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })).toBeVisible();
   expect((await mappedStep(request, path, paired.revision, 'analyze', 'base')).inputs)

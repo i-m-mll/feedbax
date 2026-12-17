@@ -3,14 +3,14 @@ import type { Request } from '@playwright/test';
 import {
   analysisDocumentSchemaId, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
   } from '../../src/generated/studioContracts';
-import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
+import { appendManagedFiles, enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
 import { payloadOf, trainPlan } from './fixtures/stored';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
-import { detailsDrawer, editsSaved, runStep, tab, windowInspector } from './fixtures/page';
+import { detailsDrawer, editsSaved, runStep, runsTable, tab, windowInspector } from './fixtures/page';
 
 // Catches a placed figure that reads its key ("speed-by-trial") on its card while the Library names it "Speed by trial".
 test('places the installed Speed by trial figure from the Analyze Library under the Library name', async ({ page, request, studio }) => {
@@ -132,7 +132,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
   const upstream = (await plan(initial.revision)).evaluations!.find(({ key }) => key.step === 'baseline')!;
   expect(upstream.result).toBeTruthy();
   const admittedJobs = await attempts();
-  await mapCard(page, 'baseline').locator('.studio-map-run-mark').click();
+  await runsTable(page).locator(`[data-run*='"baseline"']`).getByRole('rowheader').getByRole('button').click();
   await page.keyboard.press('Meta+K');
   const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('New Step');

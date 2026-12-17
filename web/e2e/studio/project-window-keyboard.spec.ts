@@ -225,7 +225,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await activate(page, train.getByRole('button', { name: 'New Step Train', exact: true }));
   await chooseStepKind(page, 'Evaluate', true);
   const createdEvaluate = await creating;
-  expect(createdEvaluate.status(), await createdEvaluate.text()).toBe(201);
+  expect(createdEvaluate.status(), await createdEvaluate.text()).toBe(200);
   const evaluated: StudioProjectMembers = await createdEvaluate.json();
   expect((await mappedStep(request, projectPath, evaluated.revision, 'evaluate')).inputs)
     .toEqual([expect.objectContaining({ id: 'subject', source_step_id: 'train' })]);
@@ -461,7 +461,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await expect(train).toBeFocused();
   await page.keyboard.press('Enter');
   const created = await create;
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const authored = await created.json() as StudioProjectMembers;
   const child = 'train-2';
   const plan = await trainPlan(request, projectPath, authored.revision);

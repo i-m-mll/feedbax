@@ -1615,7 +1615,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       pick={planned && stepSourceRows(planned.shown, source.id, planned.variant)} onCommit={onCommit} />;
   }
   const trainStart = authoring && authored?.kind === 'train' && step && readRefusal?.step !== step.id
-    && modelDocumentId(step.documentIds);
+    && namedDocument(modelDocumentId(step.documentIds));
   /** Whether only the plan says which checkpoint an Evaluate reads. */
   const checkpointPlanned = !!saved.project.sweep ||
     Object.values(authored?.sweep?.axes ?? {}).some((axis) => axis && 'checkpoint_rule' in axis);
@@ -1750,9 +1750,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function trainDocuments(id: string | undefined) {
     const documents = plan.steps.find((source) => source.id === id)?.documentIds;
     return {
-      task: trialDocumentId(documents, 'task') ?? documentsOfRole(saved.project, 'task')[0],
-      objective: trialDocumentId(documents, 'objective'),
+      task: namedDocument(trialDocumentId(documents, 'task')) ?? documentsOfRole(saved.project, 'task')[0],
+      objective: namedDocument(trialDocumentId(documents, 'objective')),
     };
+  }
+
+  /**
+   * A document the shown plan names, once the workspace holds it. A plan of a revision the workspace has moved past can
+   * name a document no held revision has; what reads it waits for the current plan.
+   */
+  function namedDocument(document: string | undefined) {
+    return document !== undefined && document in namedDocuments ? document : undefined;
   }
 
   function chooseSubjectTask(document: string) {

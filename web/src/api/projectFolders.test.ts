@@ -70,7 +70,7 @@ describe('Studio project folder HTTP contracts', () => {
   it('accepts an alias on open and refuses a mismatched bound project', async () => {
     const distinct = opened('renamed', { ...snapshot(), project_id: 'other' });
     const fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json(document(), { status: 201 }))
+      .mockResolvedValueOnce(Response.json(document()))
       .mockResolvedValueOnce(Response.json(distinct))
       .mockResolvedValueOnce(Response.json(distinct));
     vi.stubGlobal('fetch', fetch);

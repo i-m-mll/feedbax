@@ -139,11 +139,11 @@ function fixture(settleMs = 400, start = initial) {
     ], sequence);
   });
   const readMembers = vi.fn<ProjectEditTransport['readMembers']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/members', 'Changed', { status: 409 });
+    if (body.revision !== current.revision) throw new ApiRequestError('http', '/api/projects/reach/op/readProjectMembers', 'Changed', { status: 409 });
     return membersOf(current, body.files, sequence);
   });
   const replay = vi.fn<ProjectEditTransport['replay']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw conflict('/history/replay', 'Changed');
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/op/replayProject', 'Changed');
     const documents = { ...current.project.documents };
     const revisions = new Map(current.file_revisions.map((file) => [addressKey(file.address), file]));
     for (const { address, before, after } of body.files) {
@@ -175,12 +175,12 @@ function fixture(settleMs = 400, start = initial) {
   };
   const read = vi.fn<ProjectEditTransport['read']>(async () => document());
   const rename = vi.fn<ProjectEditTransport['rename']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw conflict('/api/projects/reach/rename', 'Changed');
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/op/renameProject', 'Changed');
     externalRename(body.name);
     return { ...membersOf(current, [{ kind: 'declaration', id: 'declaration' }], sequence), name: body.name };
   });
   const create = vi.fn<ProjectEditTransport['create']>(async (_id, body) => {
-    if (body.revision !== current.revision) throw conflict('/api/projects/reach/files', 'Changed');
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/op/createProjectFiles', 'Changed');
     for (const file of body.files) {
       if (file.kind !== 'document') throw new Error('The fake transport creates documents only');
       const data = btoa(JSON.stringify(file.document));
@@ -193,7 +193,7 @@ function fixture(settleMs = 400, start = initial) {
     return membersOf(current, body.files.map(({ id }) => ({ kind: 'document', id }) as const), sequence);
   });
   const memberCommand = vi.fn<NonNullable<ProjectEditTransport['memberCommand']>>(async (_id, body) => {
-    if (body.revision !== current.revision) throw conflict('/members/command', 'Changed');
+    if (body.revision !== current.revision) throw conflict('/api/projects/reach/op/commandProjectMember', 'Changed');
     const { member: from, kind } = body.command;
     if (kind === 'detach') throw new Error('The fake transport does not detach');
     const to = (kind === 'duplicate' ? body.command.name : undefined) ?? `${from}-2`;
@@ -341,7 +341,7 @@ it('records the server’s document bytes when batch creation succeeds but loses
       project: { ...initial.project, documents: { ...initial.project.documents, [address.id]: stored } },
       file_revisions: [...initial.file_revisions, { address, revision: bytes(data) }],
     });
-    throw new ApiRequestError('network', '/files', 'Response lost');
+    throw new ApiRequestError('network', '/api/projects/reach/op/createProjectFiles', 'Response lost');
   });
   const file = { ...address, document: authored };
   await editor.createFiles('New Model', [file], initial.revision);
@@ -435,7 +435,7 @@ it('acknowledges a created file the Service stores without the defaults the requ
 
 it('does not attribute a preexisting identical file to a failed create', async () => {
   const { editor, create } = fixture();
-  create.mockRejectedValueOnce(new ApiRequestError('network', '/api/projects/reach/files', 'Offline'));
+  create.mockRejectedValueOnce(new ApiRequestError('network', '/api/projects/reach/op/createProjectFiles', 'Offline'));
   await expect(editor.createFiles('New Model', [{
     kind: 'document', id: 'model', document: { schema: 'graph', label: 'Model', payload: { value: 1 } },
   }], initial.revision)).rejects.toMatchObject({ kind: 'network' });
@@ -533,7 +533,7 @@ it('reports a Rename conflict after reading the current name and never retries t
   const { editor, rename, externalRename } = fixture();
   rename.mockImplementationOnce(async () => {
     externalRename('other-name');
-    throw conflict('/api/projects/reach/rename', 'Changed');
+    throw conflict('/api/projects/reach/op/renameProject', 'Changed');
   });
   await expect(editor.rename('my-name')).rejects.toMatchObject({ status: 409 });
   expect(editor.getSnapshot().configuration.project).toBe('other-name');
@@ -661,7 +661,7 @@ it('moves a replay acknowledged by exact observed file digests after losing its 
   const perform = replay.getMockImplementation()!;
   replay.mockImplementationOnce(async (...args) => {
     await perform(...args);
-    throw new ApiRequestError('network', '/history/replay', 'Response lost');
+    throw new ApiRequestError('network', '/api/projects/reach/op/replayProject', 'Response lost');
   });
   await editor.undo();
   expect(replay).toHaveBeenCalledTimes(1);
