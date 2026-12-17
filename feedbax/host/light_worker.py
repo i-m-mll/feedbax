@@ -28,7 +28,7 @@ from feedbax.contracts.dataset import (
 )
 from feedbax.contracts.jobs import OmittedDatasetField as OmittedFieldRefusal
 from feedbax.contracts.jobs import OperationParametersInvalid as ParametersRefusal
-from feedbax.contracts.jobs import PublicationFailed, RequestOutcome, Unanswered
+from feedbax.contracts.jobs import OutputExceedsBudget, PublicationFailed, RequestOutcome, Unanswered
 from feedbax.contracts.refusal import CannotRunRequest, Place, Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField
 from feedbax.contracts.effective_success import (
@@ -1041,7 +1041,7 @@ def _blocks(
             for step in running if _answers(step)
         }
         return {
-            request: memory.Refused(needed=size, budget=granted.budget).error() if size > granted.budget
+            request: OutputExceedsBudget(needed=size, budget=granted.budget).model_dump(mode="json") if size > granted.budget
             else granted.error()
             for request, size in alone.items()
         }

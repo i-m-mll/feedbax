@@ -214,7 +214,8 @@ def test_a_job_whose_output_alone_exceeds_memory_is_refused_with_its_size(tmp_pa
     step = JobStep(request, operation, {"dataset": (published_member(store, _data(_values(), _counts())),)}, {"summary": True})
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Refused(needed=least, budget=1000))
     (outcome,) = run_job(store, [step], scratch=no_scratch).values()
-    assert not isinstance(outcome, Made) and outcome.error["code"] == memory.REFUSED_CODE
+    assert not isinstance(outcome, Made) and outcome.error["code"] == "output_exceeds_budget"
+    assert outcome.error["code"] != memory.REFUSED_CODE
     assert outcome.error["budget"] == 1000 and outcome.error["needed"] > 1000
 
 
