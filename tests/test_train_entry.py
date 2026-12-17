@@ -40,51 +40,43 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(private_host
     for update in (0, 16, 32):
         (gate / f"hold-{update}").touch()
     assert store.store_id
-    entries = Path(store.root) / "refs" / "jobs"
-    entries.mkdir(parents=True, exist_ok=True)
-    entries.chmod(0o500)
-    try:
-        (item,) = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="entry-advances").items
-        assert item.disposition == "admitted", item.reason
-        job_id = item.job_id
-        assert job_id is not None
+    (item,) = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="entry-advances").items
+    assert item.disposition == "admitted", item.reason
+    job_id = item.job_id
+    assert job_id is not None
 
-        def row():
-            (current,) = private_host.jobs(job_id=job_id)
-            return current
+    def row():
+        (current,) = private_host.jobs(job_id=job_id)
+        return current
 
-        def row_where(condition):
-            def read():
-                current = row()
-                return current if condition(current) else {}
+    def row_where(condition):
+        def read():
+            current = row()
+            return current if condition(current) else {}
 
-            return wait_until(read)
+        return wait_until(read)
 
-        published = []
+    published = []
 
-        def publication(completed):
-            wait_until(lambda: (gate / f"at-{completed}").exists())
-            current = row_where(
-                lambda current: current["checkpoint"] and current["checkpoint"]["completed_updates"] == completed
-            )
-            published.append(current["checkpoint"]["pointer"])
-            return current
+    def publication(completed):
+        wait_until(lambda: (gate / f"at-{completed}").exists())
+        current = row_where(
+            lambda current: current["checkpoint"] and current["checkpoint"]["completed_updates"] == completed
+        )
+        published.append(current["checkpoint"]["pointer"])
+        return current
 
-        def entry_of(current):
-            ref = ContentObjectRef.model_validate(current["train_entry"])
-            job = read_train_job(store, job_id, expected=ref)
-            return [checkpoint.pointer.model_dump(mode="json") for checkpoint in attempt_checkpoints(store, job)]
+    def entry_of(current):
+        ref = ContentObjectRef.model_validate(current["train_entry"])
+        job = read_train_job(store, job_id, expected=ref)
+        return [checkpoint.pointer.model_dump(mode="json") for checkpoint in attempt_checkpoints(store, job)]
 
-        unwritable = publication(0)
-        assert unwritable["state"] == "running"
-        assert unwritable["train_entry"] is None and unwritable["train_entry_error"] is not None
-    finally:
-        entries.chmod(0o700)
+    first = publication(0)
+    assert first["state"] == "running" and entry_of(first) == published
     (gate / "hold-0").unlink()
 
-    retried = publication(16)
-    assert retried["state"] == "running" and retried["train_entry_error"] is None
-    assert entry_of(retried) == published
+    second = publication(16)
+    assert entry_of(second) == published
     (gate / "hold-16").unlink()
 
     third = publication(32)

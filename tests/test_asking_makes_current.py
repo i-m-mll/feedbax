@@ -190,7 +190,7 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         settled = bare("settled", long=timedelta(), named=calibrations, confirmed=trains)
     (blocked,) = [job for job in settled if job["request"] == high.request_id]
     assert blocked["state"] == "blocked", blocked["outcome"]
-    assert blocked["outcome"]["error"]["code"] == "runs_unconfirmed"
+    assert blocked["outcome"]["error"]["code"] == "run_not_confirmed"
 
 
 def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(budget_bundle, tmp_path, monkeypatch):
@@ -234,7 +234,7 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
             with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
                 for request in requests:
                     database.execute(
-                        "UPDATE jobs SET state=? WHERE seq=(SELECT max(seq) FROM jobs WHERE request=?)", (state, request),
+                        "UPDATE jobs SET state=? WHERE seq=(SELECT max(seq) FROM jobs JOIN job_requests ON job=id WHERE request=?)", (state, request),
                     )
 
         assert run_budgets(host, folders, review, "source")[0]["state"] == "succeeded"
@@ -253,7 +253,7 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
         assert {job["state"] for job in ask("named", first, threshold=long).values()} == {"succeeded"}
         with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
             database.execute(
-                "UPDATE jobs SET state='stopped' WHERE request=?",
+                "UPDATE jobs SET state='stopped' WHERE id IN (SELECT job FROM job_requests WHERE request=?)",
                 (next(request for request, key in requests.items() if key == last),),
             )
         assert refused("other-run") == {last.row: "other_run"}

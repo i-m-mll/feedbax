@@ -41,7 +41,8 @@ def analysis_request(request: str, key: str, source: ProductRef, settings: dict)
 def made_output(store: ImmutableArtifactBlobProvider, outcome) -> tuple[DatasetDescriptor, dict[str, np.ndarray]]:
     """The descriptor and arrays of the one output an outcome made, read back from the Store."""
     assert isinstance(outcome, Made), outcome
-    (product,) = outcome.products[next(iter(outcome.products))]
+    products = outcome.write()
+    (product,) = products[next(iter(products))]
     member = BoundMember(key=ALONE_KEY, content=product.content, descriptor=product.descriptor)
     with open_stored_dataset(store, dataset_member(member)) as dataset:
         descriptor = dataset.descriptor
@@ -49,12 +50,12 @@ def made_output(store: ImmutableArtifactBlobProvider, outcome) -> tuple[DatasetD
 
 
 def computed(
-    store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings, attempt: str,
+    store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     outputs: tuple[str, ...], operation: LightDeclaration | None,
 ) -> Products:
     """The products of a job of ``request`` alone, every output kept; a failure is the test's."""
     (outcome,) = run_job(
-        store, (JobStep(request, operation, bindings, dict.fromkeys(outputs, True)),), attempt, scratch=no_scratch,
+        store, (JobStep(request, operation, bindings, dict.fromkeys(outputs, True)),), scratch=no_scratch,
     ).values()
     assert not isinstance(outcome, Failed), outcome.error
-    return outcome.products
+    return outcome.write()

@@ -16,7 +16,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, StoredTableContent, TableContent
 from feedbax.desktop.control import Endpoint
 from feedbax.desktop.transport import DesktopTransport
-from feedbax.host.light_jobs import _verify_staged_product, validate_light_request
+from feedbax.host.light_jobs import _verify_product, validate_light_request
 from feedbax.host.light_worker import operation_application
 from tests.support.light_job import computed
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -92,8 +92,8 @@ def test_saved_table_keeps_the_exact_selected_values(tmp_path):
             key: (BoundMember(key=request.inputs[key][0].key, content=content, descriptor=descriptor),)
             for key, (content, descriptor) in inputs.items()
         }
-        ((product,),) = computed(store, request, bindings, name, outputs, operation).values()
-        _verify_staged_product(store, request, bindings, product, operation.value.definition if operation else None)
+        ((product,),) = computed(store, request, bindings, outputs, operation).values()
+        _verify_product(store, request, bindings, product, operation.value.definition if operation else None)
         return product
 
     def artifact(product):

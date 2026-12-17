@@ -51,6 +51,7 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
+    GuardViolated,
     JobProgress,
     StudioJobEvent,
     StudioVenueStream,
@@ -3176,7 +3177,7 @@ def read_settled_project_plan(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target, allowed_actions=tuple(observed.allowed_actions),
-                guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
+                guard=observed.outcome.error.guard if observed.outcome is not None and isinstance(observed.outcome.error, GuardViolated) else None,
                 trash=observed.trash,
             ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))

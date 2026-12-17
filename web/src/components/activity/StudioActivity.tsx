@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { holdWhile } from '@/features/projectWindow/heldGestures';
-import { useEffect, useId, useState, type PropsWithChildren } from 'react';
+import { useEffect, useId, useRef, useState, type PropsWithChildren } from 'react';
 import {
   addRunPodMachine, changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount,
   disconnectRunPodAccount, fetchRunPodMachineOffers, sendRunPodEmailCode,
@@ -23,7 +23,7 @@ import { StudioRunInspector } from './StudioRunInspector';
 import { isLive, StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
   studioDateTime, studioDefinitionStatus, studioMachinePower, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioReason,
-  studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState,
+  studioRunFailure, studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState,
 } from './studioVocabulary';
 
 /** The state a finished job's result is in, where the window knows its validity. */
@@ -94,7 +94,7 @@ function ActivityRun({
   const stop = (mode: 'checkpoint' | 'force') => execute(async () => {
     const result = await actions.stop([job.job_id], mode);
     const item = result.find(({ job_id }) => job_id === job.job_id);
-    if (item?.error) setFailure(studioRegionIssue('run', new Error(item.error.message)).reason);
+    if (item?.error) setFailure(studioRunFailure(item.error));
   });
 
   const resume = () => execute(async () => { await actions.resume(job); });
@@ -557,6 +557,51 @@ function ActivityCommand({
   );
 }
 
+/**
+ * Dismiss All Runs: marks every settled run seen, those the list holds and those still to be read, which takes them
+ * off the list; with why its last use failed.
+ */
+export function useDismissAllRuns() {
+  const actions = useStudioJobActions();
+  const snapshot = useStudioJobs().data;
+  const [failure, setFailure] = useState<string>();
+  const settled = !!snapshot && (snapshot.after != null || snapshot.jobs.some((job) => !isLive(job) && !job.seen));
+  const command = bindStudioCommand('dismissAllRuns', () => {
+    setFailure(undefined);
+    void holdWhile(async () => {
+      try {
+        await actions.dismissAll();
+      } catch (error) {
+        setFailure(studioRegionIssue('activity', error).reason);
+      }
+    });
+  }, { enabled: settled });
+  return { command, failure };
+}
+
+/** Reads more of the settled runs not yet seen once the end of the list is shown, while more remain. */
+function ActivityMore() {
+  const actions = useStudioJobActions();
+  const after = useStudioJobs().data?.after;
+  const end = useRef<HTMLDivElement>(null);
+  const [failure, setFailure] = useState<string>();
+  useEffect(() => {
+    const node = end.current;
+    if (!after || !node) return;
+    const shown = new IntersectionObserver((entries) => {
+      if (entries.some(({ isIntersecting }) => isIntersecting)) {
+        actions.more().then(() => setFailure(undefined), (error: unknown) => setFailure(studioRegionIssue('activity', error).reason));
+      }
+    });
+    shown.observe(node);
+    return () => shown.disconnect();
+  }, [after, actions]);
+  if (!after) return null;
+  return <div ref={end} aria-busy={!failure}>
+    {failure ? <p role="alert" className="text-xs text-shell-status-failure">{failure}</p> : <RegionSkeleton className="h-10" />}
+  </div>;
+}
+
 /** Dismiss: marks a settled run seen, which takes it off the list of runs to look at. */
 function ActivityDismiss({ job, onClick }: { job: string; onClick: () => void }) {
   const command = bindStudioCommand('dismiss', onClick, { keyboard: false, instance: job });
@@ -619,6 +664,15 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   const ownProject = useStudioJobsProject();
   const visible = jobs.filter((job) => isLive(job) || !job.seen || job === selected);
   const groups = activityGroups(visible, ownProject);
+  const dismissAll = useDismissAllRuns();
+  const dismissAllField = (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {dismissAll.failure && <p role="alert" className="text-xs text-shell-status-failure">{dismissAll.failure}</p>}
+      <Button {...commandAttributes(dismissAll.command)} disabled={!dismissAll.command.enabled} onClick={dismissAll.command.run}>
+        <StudioName id="dismissAllRuns" />
+      </Button>
+    </div>
+  );
   const machine = snapshot.data?.sessions.find((session) => session.id === 'local');
   const remoteMachines = snapshot.data?.sessions.filter((session): session is StudioRemoteSession => 'name' in session) ?? [];
   const machineByJob = new Map(remoteMachines.flatMap((session) => session.job_ids.map((id) => [id, session.name] as const)));
@@ -665,6 +719,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
       {runpodField}
       {spendingField}
       {remoteMachines.map((session) => <ActivityMachine key={session.id} machine={session} />)}
+      {dismissAllField}
       <ul aria-label={studioName('runs')} className="space-y-3">
         {groups.map(({ projectId, runs }) => (
           <ActivityProject key={projectId} name={projectNames.get(projectId) ?? projectId}>
@@ -687,6 +742,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
           </ActivityProject>
         ))}
       </ul>
+      <ActivityMore />
       {selected && (standalone
         ? <StudioJobsProvider projectId={selected.project_id}><StudioRunInspector job={selected} /></StudioJobsProvider>
         : <StudioRunInspector job={{ ...selected, label: runName?.(selected) ?? selected.label }} />)}

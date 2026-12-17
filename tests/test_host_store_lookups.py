@@ -8,6 +8,7 @@ import pytest
 
 from feedbax.host.store import Store
 from tests.support.host import vm_steps
+from tests.support.host_rows import insert_jobs
 
 PER_REQUEST = 5
 
@@ -21,8 +22,8 @@ def lookup_steps(host: Store, **filters) -> int:
 def filled(path, jobs: int) -> Store:
     host = Store(path)
     with host.db:
-        host.db.executemany(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?)",
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state",
             [(f"job-{n}", "p", f"request-{n // PER_REQUEST}", "{}", "compute", "{}", "succeeded") for n in range(jobs)],
         )
     return host
@@ -43,9 +44,9 @@ def with_events(path, *, events: int, others: int) -> Store:
     """A Host with one ended job, `job-x`, that has `events` events, and `others` more ended jobs of three notices each."""
     host = filled(path, others)
     with host.db:
-        host.db.execute(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms)"
-            " VALUES ('job-x', 'p', 'request-x', '{}', 'compute', '{}', 'succeeded', 1000, 2000)"
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms",
+            [("job-x", "p", "request-x", "{}", "compute", "{}", "succeeded", 1000, 2000)],
         )
         host.db.executemany(
             "INSERT INTO events(job, project, kind, data, time) VALUES (?, 'p', ?, '{}', 1.0)",
@@ -98,11 +99,15 @@ def with_bindings(path, *, may_run: int, terminal: int, ended: int, others: int)
     host = Store(path)
 
     def job(n: int, store: str, state: str, request: int | None = None) -> tuple:
+        answers = _request(n if request is None else request)["id"]
         launch = {
             "warm_entrypoint": "feedbax.host.unmanaged",
-            "payload": {"request": _request(n), "retained": {"analyze:pinned": [f"{n + 1:064x}", 5]}},
+            "payload": {
+                "operations": [{"request": _request(n) | {"id": answers}, "produces": {}}],
+                "retained": {"analyze:pinned": [f"{n + 1:064x}", 5]},
+            },
         }
-        return (f"job-{n}", "p", _request(n if request is None else request)["id"], json.dumps(launch), "light", "{}", state, store)
+        return (f"job-{n}", "p", answers, json.dumps(launch), "light", "{}", state, store)
 
     reading = (
         [job(n, "s", "queued" if n % 2 else "failed") for n in range(1, may_run + 1)]
@@ -111,27 +116,29 @@ def with_bindings(path, *, may_run: int, terminal: int, ended: int, others: int)
         + [job(n, "other", "queued") for n in range(2 * 10**6, 2 * 10**6 + others)]
     )
     with host.db:
-        host.db.execute(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome)"
-            " VALUES ('producer', 'p', 'analyze:producer', '{}', 'light', '{}', 'succeeded', 's', ?)",
-            (json.dumps({"store_success": [f"{0:064x}", 7]}),),
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state, store_id",
+            [("producer", "p", "analyze:producer", "{}", "light", "{}", "succeeded", "s")],
         )
-        host.db.executemany(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+        host.db.execute(
+            "UPDATE job_requests SET outcome=? WHERE job='producer'", (json.dumps({"receipt": [f"{0:064x}", 7]}),),
+        )
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state, store_id",
             reading + [job(n, "s", "succeeded") for n in range(10**6, 10**6 + terminal)],
         )
         host.db.executemany(
-            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'producer', '', 1)",
+            "INSERT INTO edges(job, parent, request, publication, satisfied) VALUES (?, 'producer', 'analyze:producer', '', 1)",
             [(row[0],) for row in reading],
         )
         for row in reading:
             record_reads(host.db, row[0], row[2], json.loads(row[3]))
-        host.db.executemany(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state, store_id",
             [(f"again-{n}", "p", _request(n)["id"], "{}", "light", "{}", "failed", "s") for n in range(3 * 10**6, 3 * 10**6 + ended)],
         )
         for n in range(3 * 10**6, 3 * 10**6 + ended):
-            forget_superseded(host.db, "s", _request(n)["id"])
+            forget_superseded(host.db, f"again-{n}")
         for n in range(4 * 10**6, 4 * 10**6 + ended):
             host.finished(host.get(f"job-{n}"), {"outcome": "blocked"})
         host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'out', 'out', 'producer', ?, 3)", (f"{9:064x}",))
@@ -182,10 +189,10 @@ def test_a_queued_evaluate_holds_its_pinned_synthesize_receipt(tmp_path):
     )
     host = Store(tmp_path / "host")
     with host.db:
-        host.db.execute(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id)"
-            " VALUES ('evaluate', 'p', ?, ?, 'compute', '{}', 'queued', 's')",
-            (f"evaluate:{8:064x}", json.dumps({"payload": {"canonical_request": bound.model_dump(mode="json")}})),
+        insert_jobs(
+            host.db, "id, project, request, launch, slot, data, state, store_id",
+            [("evaluate", "p", f"evaluate:{8:064x}", json.dumps({"payload": {"canonical_request": bound.model_dump(mode="json")}}),
+              "compute", "{}", "queued", "s")],
         )
     (job,) = bindings(host.db, "s")
     assert receipt in job.receipts

@@ -28,12 +28,16 @@ from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts import job_inputs
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.contracts.jobs import (
+    InputDamaged, ServiceStopped, WorkerLaunchFailed, WorkerLost, WorkerSpawnFailed, host_defect, job_failed,
+)
 from feedbax.contracts.refusal import (
-    AcceleratorUnavailable, CheckoutRemoved, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
-    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized, defect_ref,
+    AcceleratorUnavailable, CheckoutRemoved, Place, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
+    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
-from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
+from feedbax.host.job_requests import sole_request
+from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError, refused_error
@@ -42,12 +46,12 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, STORE_KINDS, VERSION, WRITES, JsonObject, MalformedCall,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, OPERATIONS, STORE_KINDS, VERSION, JsonObject, MalformedCall,
     TERMINAL_STATES, SessionCloseClaim, SessionStatus, store_roots,
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
-from feedbax.host.store import TERMINAL, Store, StorePublicationPending
+from feedbax.host.store import TERMINAL, Store
 from feedbax.process_state import IDLE_SECONDS, Use
 
 _log = logging.getLogger("feedbax.host")
@@ -58,30 +62,16 @@ TERM_GRACE = 2
 SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
 SLOW_OPERATION_SECONDS = 1.0
-_WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 # Threads that answer reads, each with its own read-only connection: those of rows by id or cursor have threads of
 # their own, so that none waits behind reads that derive what they return from a Store or from many jobs.
 READERS = 4
 KEYED_READERS = 2
-_KEYED_READS = {"touched_requests", "record_get", "record_get_many", "address_requests"}
-_READS = {
-    "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "output_facts", "bindings", "held_totals", "live_projects",
-    "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
-}
-# Session operations answered before the caller authenticates.
-_UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
-_SESSION_READS = {
-    "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "output_facts", "jobs", "submissions",
-    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
-    "job_log", "held_totals",
-}
 
 
 @cache
 def _store_parameters(op: str) -> tuple[tuple[str, object], ...]:
     """Each parameter of the Host's operation ``op`` that names Stores, with the type by which it names them."""
-    target = getattr(Store, op, None) if op in _READS or op in WRITES else None
+    target = getattr(Store, op, None) if op in OPERATIONS else None
     if not callable(target):
         return ()
     found = []
@@ -99,7 +89,7 @@ def _named_roots(op: str, message: dict) -> set[str]:
 
 def _is_keyed(op: str, message: dict) -> bool:
     """Whether a read returns rows by id or cursor, deriving nothing from a Store."""
-    return op in _KEYED_READS or (
+    return OPERATIONS[op].keyed or (
         op in {"jobs", "jobs_snapshot"} and bool(message.get("job_ids") or message.get("job_id"))
         and not _named_roots(op, message)
     )
@@ -120,10 +110,6 @@ class Worker:
     job_id: str | None = None
     data: bytes = b""
     connected: bool = True
-
-
-def failure(code: str, message: str, *, outcome: str = "failed") -> dict:
-    return {"outcome": outcome, "error": {"code": code, "message": message}}
 
 
 def _missing_checkout(profile: dict) -> str | None:
@@ -213,6 +199,45 @@ def _remove(folder: Path) -> None:
     shutil.rmtree(folder, onexc=failed)
 
 
+CUSTODY_SETTLED = "host/custody_settled"
+"""The record of when the Host last deleted the worker files of every job that had ended: as it started, or as it
+closed after its last tick. A job that ended before it has none."""
+
+
+def delete_worker_files(deliveries: Path, job_id: str) -> None:
+    """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and what
+    they wrote for the Host or for themselves."""
+    job = deliveries / job_id
+    # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
+    if not job.exists():
+        return
+    for delivery in job.iterdir():
+        for entry in delivery.iterdir():
+            if entry.name == logs.FILE:
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                _remove(entry)
+            else:
+                entry.unlink()
+        if not any(delivery.iterdir()):
+            delivery.rmdir()
+    if not any(job.iterdir()):
+        job.rmdir()
+
+
+def settle_custody(store: Store, deliveries: Path) -> None:
+    """At start: delete the worker files of each job that ended since the Host last settled them (`CUSTODY_SETTLED`),
+    and make the held outputs equal to their records. A job the Host forgets takes its deliveries with it."""
+    settled = store.record_get(CUSTODY_SETTLED)
+    now = int(time.time() * 1000)
+    for (job,) in store.db.execute(
+        "SELECT id FROM jobs INDEXED BY jobs_by_end WHERE ended_at_ms >= ?", (0 if settled is None else settled["ended_at_ms"],),
+    ).fetchall():
+        delete_worker_files(deliveries, job)
+    store.record_put(CUSTODY_SETTLED, {"ended_at_ms": now})
+    store.held.reconcile()
+
+
 class _Listener(socket.socket):
     """The Host's listening socket, which holds each connection from its accept until the Host has it. The event loop
     accepts a connection in one turn and hands it over in a later one; a server closed between the two neither serves
@@ -288,7 +313,6 @@ class Host:
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
         self.database = root / "host.sqlite"
         self.writer = ThreadPoolExecutor(1, thread_name_prefix="feedbax-host-writer")
-        self.unreadable_stores: set[str] = set()
         try:
             self.store = self.writer.submit(self._open_store).result()
             self.database_identity = _identity(self.database)
@@ -325,6 +349,8 @@ class Host:
         self.accepting = True
         self.closing = False
         self.profiles: dict[str, dict] = {}
+        # The profiles whose last worker start failed: a tick does not start one again, a ready job or a warm does.
+        self.failed_starts: set[str] = set()
         self.release_owner = os.environ.get("FEEDBAX_DESKTOP_RELEASE_ROOT")
         self.interpreter = os.path.realpath(sys.executable)
         self.retiring: set[str] = set()
@@ -336,8 +362,9 @@ class Host:
         self.owner_exit: ProcessExit | None = None
         self.owner_exited = False
         self.force_started: dict[str, float] = {}
+        # The jobs delivered in this run whose worker files are not yet deleted: each is deleted once its job ends.
+        self.delivered: set[str] = set()
         self.identity_errors: set[str] = set()
-        self.publication_errors: dict[str, str] = {}
         self.last_clock_delta = time.time() - time.monotonic()
         self.use = Use(idle_exit_seconds)
 
@@ -347,11 +374,8 @@ class Host:
         try:
             if ended := store.settle_place(self.root):
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
-            # The record of each converted Store's conversion the Host has settled, by the Store's key.
-            self.conversions = conversions.settled(store.db)
-            self._settle_reached(store.db, conversions.unfinished_roots(store.db))
-            self.queued_stores = conversions.QueuedStores(store.db)
-            self._settle_custody(store)
+            settle_custody(store, self.deliveries)
+            store.forget_jobless_submissions()
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
             elif store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] is not None:
@@ -436,34 +460,54 @@ class Host:
             "stop_file": directory / "stop",
         }
 
-    def _delete_worker_files(self, job_id: str) -> None:
-        """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and
-        what they wrote for the Host or for themselves."""
-        job = self.deliveries / job_id
-        # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
-        if not job.exists():
-            return
-        for delivery in job.iterdir():
-            for entry in delivery.iterdir():
-                if entry.name == logs.FILE:
-                    continue
-                if entry.is_dir() and not entry.is_symlink():
-                    _remove(entry)
-                else:
-                    entry.unlink()
-            if not any(delivery.iterdir()):
-                delivery.rmdir()
-        if not any(job.iterdir()):
-            job.rmdir()
+    def _delete_ended_worker_files(self) -> None:
+        """Delete the worker files of each job delivered in this run that has ended since, on the writer thread."""
+        for job in tuple(self.delivered):
+            row = self.store.get(job)
+            if row is None or row["state"] in TERMINAL_STATES:
+                self.delivered.discard(job)
+                delete_worker_files(self.deliveries, job)
 
-    def _settle_custody(self, store: Store) -> None:
-        """At start, on the writer thread: delete the worker files of every terminal job and make the held outputs
-        equal to their records."""
-        terminal = {row["id"] for row in store.db.execute(f"SELECT id FROM jobs WHERE state IN {TERMINAL}")}
-        for directory in self.deliveries.iterdir():
-            if directory.name in terminal:
-                self._delete_worker_files(directory.name)
-        store.held.reconcile()
+    def _close_custody(self) -> None:
+        """As the Host closes, on the writer thread: delete the worker files of the jobs ended since the last tick, and
+        record that none is left (`CUSTODY_SETTLED`)."""
+        now = int(time.time() * 1000)
+        self._delete_ended_worker_files()
+        if not self.delivered:
+            self.store.record_put(CUSTODY_SETTLED, {"ended_at_ms": now})
+
+    def _forget(self, store_id: str, attempts: list[str], aged: tuple[str, ...] | list[str] = ()) -> dict:
+        """Forget the jobs whose results left the Store, or that made none and are past the keep period
+        (`Store.forget`), and delete their deliveries and frames."""
+        result = self.store.forget(store_id, attempts, aged)
+        self._remove_files(result["forgotten"])
+        self._notify()
+        return result
+
+    def _remove_files(self, jobs: list[str]) -> None:
+        """Delete the deliveries and frames of the jobs the Host forgot."""
+        for job in jobs:
+            _remove(self.deliveries / job)
+            frames.path(self.frames, job).unlink(missing_ok=True)
+
+    def _see(self, job_ids: list[str]) -> list[str]:
+        """Mark the jobs seen (`Store.see`), and delete the files of those the Host forgot as it did."""
+        return self._seeing(lambda: self.store.see(job_ids))
+
+    def _see_all(self, project: str | None) -> list[str]:
+        """Mark every ended job of ``project`` seen (`Store.see_all`), and delete the files of those the Host forgot as
+        it did."""
+        return self._seeing(lambda: self.store.see_all(project))
+
+    def _seeing(self, see: Callable[[], list[str]]) -> list[str]:
+        """Run a Dismiss, and delete the files of the jobs naming no Store that it removed (`Store._remove_unstored`)."""
+        unstored = {job for (job,) in self.store.db.execute(
+            "SELECT id FROM jobs INDEXED BY jobs_unstored_seen WHERE store_id IS NULL AND seen_at_ms IS NOT NULL"
+        )}
+        marked = see()
+        self._remove_files([job for job in unstored if self.store.get(job) is None])
+        self._notify()
+        return marked
 
     def _profile(self, launch: dict, slot: str, runtime_owner: str | None = None) -> tuple[str, dict]:
         interpreter = launch["argv"][0] if launch["warm_entrypoint"] else sys.executable
@@ -543,9 +587,40 @@ class Host:
             raise Refused(RuntimeStopping())
         if launch["warm_entrypoint"]:
             key, profile = self._profile(launch, "compute", runtime_owner)
+            self.failed_starts.discard(key)
             self.profiles.pop(key, None)
             self.profiles[key] = profile
         self._notify()
+
+    def _trim_pool(self) -> None:
+        """After assigning: keep, for each profile, a worker for each of its running jobs and each ready job a free
+        slot could take, or one when it has none, and close the other idle workers.
+
+        A worker between the end of its delivery and its ready report is busy: it is counted and never closed. The
+        idle workers kept are those any project may use, then those that have served most.
+        """
+        running: dict[str, int] = {}
+        idle: dict[str, tuple[list[Worker], list[Worker]]] = {}
+        for worker in self.workers.values():
+            if not worker.connected:
+                continue
+            if worker.job_id is not None:
+                running[worker.profile_key] = running.get(worker.profile_key, 0) + 1
+            else:
+                busy, free = idle.setdefault(worker.profile_key, ([], []))
+                (busy if worker.served and not worker.ready else free).append(worker)
+        # Ready jobs can only raise what a profile keeps: read them only when an idle worker would otherwise close.
+        if not any(len(free) > max(1 - running.get(key, 0) - len(busy), 0) for key, (busy, free) in idle.items()):
+            return
+        waiting: dict[str, int] = {}
+        for row in self.store.ready():
+            key = self._profile(json.loads(row["launch"]), row["slot"], self._runtime(json.loads(row["data"])))[0]
+            waiting[key] = waiting.get(key, 0) + 1
+        for key, (busy, free) in idle.items():
+            kept = max(max(running.get(key, 0) + waiting.get(key, 0), 1) - running.get(key, 0) - len(busy), 0)
+            ordered = sorted(free, key=lambda worker: (worker.project is None, worker.served))
+            for extra in ordered[: max(len(ordered) - kept, 0)]:
+                self._close_control(extra)
 
     def _maintain_pool(self) -> None:
         pending = {worker.profile_key for worker in self.workers.values() if worker.connected}
@@ -557,14 +632,14 @@ class Host:
             for worker in self.workers.values():
                 if worker.profile_key == expired and worker.job_id is None:
                     self._close_control(worker)
+        self.failed_starts.intersection_update(self.profiles)
         for key, profile in self.profiles.items():
-            if key not in pending:
+            if key not in pending and key not in self.failed_starts:
                 try:
                     self._spawn(key, profile)
                 except OSError as error:
                     _log.warning("Could not prewarm a worker with %s: %s", profile["interpreter"], error)
-                    self.profiles.pop(key)
-                    break
+                    self.failed_starts.add(key)
 
     def _retire_runtime(self, runtime: str, release: str, mode: str) -> dict:
         if not Path(release).is_absolute() or not Path(runtime).is_relative_to(release) or mode not in SHUTDOWN_MODES:
@@ -757,11 +832,9 @@ class Host:
                     return
                 ended = self.store.ended_without(row, delivered.origins)
                 self.store.verify_delivered(row, delivered)
-        except CompletionFileError as error:
+        except CompletionFileError:
             with self.store.db:
-                self.store.finished(
-                    row, failure("dependency_corrupt", str(error), outcome="blocked")
-                )
+                self.store.finished(row, job_failed(InputDamaged(), outcome="blocked"))
             return
         except Unreadable as unreadable:
             with self.store.db:
@@ -769,9 +842,7 @@ class Host:
             return
         if ended is not None:
             with self.store.db:
-                self.store.finished(row, {"outcome": "blocked", "error": {
-                    "code": ended.code, "message": ended.text(), "path": "/inputs",
-                }})
+                self.store.finished(row, job_failed(ended.within(Place(path="/inputs")), outcome="blocked"))
             return
         if self.session is not None and not self.session.accepts_work:
             return
@@ -795,13 +866,16 @@ class Host:
         if worker is None:
             if (gone := _missing_checkout(profile)) is not None:
                 with self.store.db:
-                    self.store.finished(row, {"outcome": "failed", "error": refused_error(Refused(CheckoutRemoved(path=gone)))})
+                    self.store.finished(row, job_failed(CheckoutRemoved(path=gone)))
                 return
             try:
                 worker = self._spawn(key, profile)
+                self.failed_starts.discard(key)
             except OSError as error:
+                self.failed_starts.add(key)
                 with self.store.db:
-                    self.store.finished(row, failure("worker_spawn", str(error)))
+                    _log.warning("The worker of job %s could not start: %s", row["id"], error)
+                    self.store.finished(row, job_failed(WorkerSpawnFailed()))
                 return
         delivery = row["delivery"] + 1
         paths = self._paths(row, delivery=delivery)
@@ -810,6 +884,7 @@ class Host:
         paths["scratch"].mkdir(parents=True, exist_ok=True)
         paths["held"] = self.store.held.root
         write_json(paths["input"], launch["payload"])
+        data = json.loads(row["data"])
         bound_inputs_sha256 = None
         if delivered is not None:
             paths["bound_inputs"] = paths["directory"] / "bound-inputs.json"
@@ -817,10 +892,10 @@ class Host:
             bound_inputs_sha256 = hashlib.sha256(encode(bound_inputs)).hexdigest()
             write_json(paths["bound_inputs"], bound_inputs)
         live_evaluate_sha256 = None
-        owner = live_evaluate.choose_evaluation(self.store.db, row) if row["request"].startswith("train:") else None
+        owner = live_evaluate.choose_evaluation(self.store.db, row) if sole_request(row).startswith("train:") else None
         if owner is not None:
             evaluation_launch = json.loads(owner["launch"])
-            reader = launch_checkpoint(owner["request"], evaluation_launch["payload"])
+            reader = launch_checkpoint(sole_request(owner), evaluation_launch["payload"])
             selection = CheckpointSelection.of(reader[1]) if reader is not None else None
             assert selection is not None
             assignment = {
@@ -848,12 +923,11 @@ class Host:
                 })
             self.store.db.execute(
                 """UPDATE jobs SET state='assigned', delivery=?, worker_pid=?, worker_token=?,
-                   event_offset=0 WHERE id=?""",
-                (delivery, worker.pid, worker.token, row["id"]),
+                   event_offset=0, bound_inputs_sha256=? WHERE id=?""",
+                (delivery, worker.pid, worker.token, bound_inputs_sha256, row["id"]),
             )
             if not worker.ready:
-                data = {"phase": "importing" if launch["warm_entrypoint"] else "starting"}
-                self.store.ingest(row, "phase", data)
+                self.store.ingest(row, "phase", {"phase": "importing" if launch["warm_entrypoint"] else "starting"})
         worker.job_id = row["id"]
         worker.ready = False
         worker.served += 1
@@ -867,8 +941,13 @@ class Host:
                 "project_root": launch.get("project_root"),
                 "environment_root": launch.get("environment_root"),
                 "entrypoint": launch["warm_entrypoint"],
+                "requests": {
+                    request: {"custody": answer["custody"], "attempt": answer["attempt"]}
+                    for request, answer in self.store.requests(row["id"]).items()
+                },
                 "bound_inputs_sha256": bound_inputs_sha256,
                 "live_evaluate_sha256": live_evaluate_sha256,
+                "attempt": {name: data[name] for name in ("target", "predecessor") if data.get(name) is not None},
                 "startup_log": str(worker.profile_dir / "startup.log"),
                 "expires_at": self.session.state.expires_at if self.session is not None else None,
             }
@@ -880,7 +959,7 @@ class Host:
             self._close_control(worker)
 
     def _read_job_events(self, row: sqlite3.Row, paths: dict[str, Path]) -> bool:
-        """Read complete worker events. Return true while more remain or a publication is pending."""
+        """Read complete worker events. Return true while more remain."""
         try:
             stream = paths["event_log"].open("rb")
         except FileNotFoundError:
@@ -898,7 +977,7 @@ class Host:
                         raw = stream.readline(EVENT_LINE_LIMIT + 1)
                     if not raw:
                         break
-                    self._event_error(row, "Worker event exceeds size limit.")
+                    self._event_error(row, ValueError("Worker event exceeds size limit."))
                 elif not raw.endswith(b"\n"):
                     break
                 else:
@@ -925,15 +1004,8 @@ class Host:
                             row = self.store.get(row["id"])
                         self.store.ingest(row, kind, data)
                         terminal = kind == "terminal"
-                        if terminal:
-                            self.publication_errors.pop(row["id"], None)
-                    except StorePublicationPending as error:
-                        if self.publication_errors.get(row["id"]) != str(error):
-                            self.publication_errors[row["id"]] = str(error)
-                            self._host_line(row, f"Store publication pending: {error}")
-                        return True
                     except (KeyError, TypeError, ValueError) as error:
-                        self._event_error(row, str(error))
+                        self._event_error(row, error)
                 self.store.db.execute(
                     "UPDATE jobs SET event_offset=? WHERE id=?", (stream.tell(), row["id"])
                 )
@@ -944,9 +1016,12 @@ class Host:
                 return True
         return False
 
-    def _event_error(self, row: sqlite3.Row, message: str) -> None:
-        self.store.db.execute("UPDATE jobs SET event_error=? WHERE id=?", (message, row["id"]))
-        self._host_line(row, message)
+    def _event_error(self, row: sqlite3.Row, error: Exception) -> None:
+        """Record that the worker of `row` wrote an event the Host cannot read, a defect, which fails a job that
+        reports success."""
+        failure = host_defect(error, f"reading an event of job {row['id']}")
+        self.store.db.execute("UPDATE jobs SET event_error=? WHERE id=?", (json.dumps(failure), row["id"]))
+        self._host_line(row, f"Defect {failure['defect']}: {error}")
 
     def _host_line(self, row: sqlite3.Row, line: str) -> None:
         """Append one of the Host's lines about a job to the log of its delivery."""
@@ -977,9 +1052,7 @@ class Host:
                 revoked = json.loads(stream.readline())["kind"] == "revoked"
         if revoked:
             if row["stop_mode"] == "interrupt":
-                self.store.finished(row, failure(
-                    "service_stopped", "The background service stopped.", outcome="interrupted",
-                ))
+                self.store.finished(row, job_failed(ServiceStopped(), outcome="interrupted"))
             elif row["stop_mode"] is not None:
                 self.store.finished(row, {"outcome": "stopped"})
             elif recovering or row["delivery"] < 2:
@@ -988,10 +1061,7 @@ class Host:
                     (row["id"],),
                 )
             else:
-                self.store.finished(
-                    row,
-                    failure("worker_launch_failed", "Worker exited before accepting its delivery."),
-                )
+                self.store.finished(row, job_failed(WorkerLaunchFailed()))
             return
         # A launcher can append its last event between our first read and the process check.
         if self._read_job_events(row, paths):
@@ -1001,15 +1071,9 @@ class Host:
             outcome = (
                 {"outcome": "stopped"}
                 if row["stop_mode"] == "force"
-                else failure(
-                    "service_stopped", "The background service stopped.", outcome="interrupted",
-                )
+                else job_failed(ServiceStopped(), outcome="interrupted")
                 if row["stop_mode"] == "interrupt"
-                else failure(
-                    "worker_lost",
-                    "Worker group disappeared without a terminal event.",
-                    outcome="interrupted",
-                )
+                else job_failed(WorkerLost(), outcome="interrupted")
             )
             self.store.finished(current, outcome)
 
@@ -1039,12 +1103,7 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
-        self._settle_reached(self.store.db, self.queued_stores.roots())
-        for stopped in self.store.db.execute(
-            """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
-               JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
-               AND p.state IN ('assigned','running','stopping')"""
-        ):
+        for stopped in self.store.stopping_live_evaluations():
             stop = self._paths(stopped, delivery=0)["stop_file"]
             if not stop.exists():
                 stop.parent.mkdir(parents=True, exist_ok=True)
@@ -1068,16 +1127,14 @@ class Host:
             except Exception as error:
                 if self._abandonment() is not None:
                     raise
-                ref = defect_ref(error, f"observing job {row['id']}")
                 with self.store.db:
                     self.store.finished(
-                        self.store.get(row["id"]), failure("host_defect", f"The Host failed following this job ({ref}).")
+                        self.store.get(row["id"]), {"outcome": "failed", "error": host_defect(error, f"observing job {row['id']}")},
                     )
         self._answer_claims()
         live = {row["id"] for row in self.store.active()}
-        for row in active:
-            if row["id"] not in live and self.store.get(row["id"])["state"] in TERMINAL_STATES:
-                self._delete_worker_files(row["id"])
+        self.delivered.update(row["id"] for row in active)
+        self._delete_ended_worker_files()
         if self.store.held.due():
             self.store.held.release()
         for worker in self.workers.values():
@@ -1091,14 +1148,7 @@ class Host:
             self.store.deferred.settle()
         for row in self.store.ready():
             self._assign(row)
-        idle: dict[str, list[Worker]] = {}
-        for worker in self.workers.values():
-            if worker.job_id is None and worker.connected:
-                idle.setdefault(worker.profile_key, []).append(worker)
-        # Keep one idle worker per profile, after assigning: one any project may use, then the one that has served most.
-        for workers in idle.values():
-            for extra in sorted(workers, key=lambda worker: (worker.project is None, worker.served))[:-1]:
-                self._close_control(extra)
+        self._trim_pool()
         running = self.store.active()
         if recovering:
             for row in running:
@@ -1122,6 +1172,7 @@ class Host:
         if sizes != self.log_sizes:
             asyncio.run_coroutine_threadsafe(self._logs_grew(sizes), self.loop)
         live_ids = {row["id"] for row in running}
+        self.delivered |= live_ids
         self.force_started = {
             key: value for key, value in self.force_started.items() if key in live_ids
         }
@@ -1244,8 +1295,9 @@ class Host:
     @staticmethod
     def _collection_receipts(store: Store, job_id: str | None = None) -> dict[str, str]:
         """Each terminal attempt's evidence: its success receipt, or else its Train entry."""
-        query = f"""SELECT id, CASE WHEN state='succeeded' THEN json_extract(outcome, '$.store_success')
-                          ELSE train_entry END AS evidence
+        query = f"""SELECT id, CASE WHEN state='succeeded' THEN (
+                              SELECT json_extract(r.outcome, '$.receipt') FROM job_requests r WHERE r.job = jobs.id
+                          ) ELSE train_entry END AS evidence
                    FROM jobs WHERE state IN {TERMINAL} AND evidence IS NOT NULL"""
         rows = (
             store.db.execute(query + " ORDER BY seq") if job_id is None
@@ -1296,23 +1348,20 @@ class Host:
         access = message.pop("session", None)
         fence = self.session
         permit = None
+        if (operation := OPERATIONS.get(op)) is None:
+            raise MalformedCall(f"Unknown host operation: {op}")
         if fence is None:
-            if access is not None or op in {
-                "session_epoch", "adopt_session", "session_status", "acknowledge_collection", "claim_session_close",
-                "recover_session_close",
-            }:
+            if access is not None or operation.venue:
                 raise Refused(VenueUninitialized())
         elif op == "ping" and access is None:
             return {"stopping": self.exiting}
-        elif op not in _UNAUTHENTICATED:
+        elif operation.session != "none":
             permit = partial(_permit, fence, access, op, message)
             permit()
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
-        for root in _named_roots(op, message):
-            await self._settle_conversion(root)
-        if op in WRITES:
-            write = _WRITERS[op](self, message, fence)
+        if operation.writes:
+            write = _WRITERS[op](self, message, fence) if op in _WRITERS else partial(self._store_write, op, message)
 
             def permitted():
                 # An adoption or a close can run between the request's arrival and its turn on the writer.
@@ -1321,13 +1370,11 @@ class Host:
                 return write()
 
             return await self._write(op, permitted)
-        if op == "job_frame":
-            return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
-        if op == "job_log":
-            return await self._job_log(**message)
-        if op in _READS:
-            return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
         match op:
+            case "job_frame":
+                return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
+            case "job_log":
+                return await self._job_log(**message)
             case "ping":
                 identity: JsonObject = {"stream_id": self.store.instance}
                 if message.get("include_runtime") is True:
@@ -1343,41 +1390,7 @@ class Host:
             case "shutdown":
                 return await self._shutdown(**message)
             case _:
-                raise MalformedCall(f"Unknown host operation: {op}")
-
-    async def _settle_conversion(self, root: str) -> None:
-        """Settle the conversion of the Store at ``root`` before a call reads or writes it, when its record is not the
-        one the Host settled."""
-        found = await asyncio.to_thread(conversions.recorded_conversion, root)
-        if found is None or self.conversions.get(found[0]) == found[1]:
-            return
-        await self._write("settle_conversion", lambda: self._settle(self.store.db, root))
-
-    def _settle(self, db: sqlite3.Connection, root: str) -> None:
-        """Settle the conversion of the Store at ``root``, on the writer thread."""
-        self._settled(db, root, conversions.settle_conversion(db, root))
-
-    def _settle_reached(self, db: sqlite3.Connection, roots: list[str]) -> None:
-        """Settle the Stores at ``roots``, which job rows name, without converting them, on the writer thread. A Store
-        this release cannot read is logged once and its rows are left."""
-        for root in roots:
-            ended = conversions.settle_reached(db, root)
-            if isinstance(ended, conversions.StoreUnreadable):
-                if root not in self.unreadable_stores:
-                    self.unreadable_stores.add(root)
-                    _log.warning(
-                        "Host database: left the jobs of the Store at %s, which is unreadable: %s",
-                        root, ended.reason,
-                    )
-                continue
-            self._settled(db, root, ended)
-
-    def _settled(self, db: sqlite3.Connection, root: str, ended: int | None) -> None:
-        if ended is None:
-            return
-        self.conversions = conversions.settled(db)
-        if ended:
-            _log.info("Host database: ended %d jobs from before the conversion of the Store at %s.", ended, root)
+                return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
 
     def _admit(self, message: dict, **context) -> dict:
         if self.exiting or any(
@@ -1449,7 +1462,7 @@ class Host:
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
                 encoded = encode(reply)
                 if (seconds := time.monotonic() - received) >= SLOW_OPERATION_SECONDS and (
-                    timing.op not in _WAITING_OPERATIONS
+                    not ((operation := OPERATIONS.get(timing.op)) and operation.waits)
                 ):
                     _log.warning("%s", timing.report(raw, reply, encoded, seconds))
             with contextlib.suppress(OSError):
@@ -1498,6 +1511,7 @@ class Host:
             # The loop waits for the writer here: the Host is ending, and the writer owns what remains to end.
             try:
                 self.writer.submit(self._end_workers, self._abandonment() is not None).result()
+                self.writer.submit(self._close_custody).result()
                 self.file_changes.close()
                 for worker in self.workers.values():
                     self._release_control(worker.control)
@@ -1557,7 +1571,7 @@ def _permit(fence: SessionFence, access: object, op: str, message: dict) -> None
     policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
         op == "memory" and message.get("limit") is None and not message.get("default")
     )
-    if op not in _SESSION_READS and op not in ("session_status", "claim_session_close") and not policy_read:
+    if OPERATIONS[op].session == "open" and not policy_read:
         fence.require_open()
 
 
@@ -1568,7 +1582,8 @@ def _fenced(fence: SessionFence | None) -> SessionFence:
 
 type _Writer = Callable[[Host, dict, SessionFence | None], Callable[[], object]]
 
-# What each operation in `WRITES` runs on the writer thread, given the Host, the request and the Host's session.
+# What each write the Host answers itself runs on the writer thread, given the Host, the request and the Host's session.
+# Any other write runs the Store method of its name.
 _WRITERS: dict[str, _Writer] = {
     "session_epoch": lambda host, message, fence: partial(_fenced(fence).epoch, **message),
     "adopt_session": lambda host, message, fence: partial(_fenced(fence).adopt, **message),
@@ -1578,15 +1593,11 @@ _WRITERS: dict[str, _Writer] = {
         host._acknowledge_collection, _fenced(fence), **message,
     ),
     "retire_runtime": lambda host, message, fence: partial(host._retire_runtime, **message),
+    "forget": lambda host, message, fence: partial(host._forget, **message),
+    "see": lambda host, message, fence: partial(host._see, **message),
+    "see_all": lambda host, message, fence: partial(host._see_all, **message),
     "warm": lambda host, message, fence: partial(host.warm, **message),
     "admit": lambda host, message, fence: partial(
         host._admit, message, session_id=fence.state.session_id if fence is not None else None,
     ),
-    **{
-        op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
-        for op in (
-            "policy", "memory", "stop", "mark_satisfied", "record_put", "hold_output", "keep_success",
-        )
-    },
 }
-assert _WRITERS.keys() == WRITES, "every operation in WRITES has a writer, and only those"

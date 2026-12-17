@@ -64,7 +64,7 @@ def _submitted(submission, output: CommandOutput) -> None:
 
     output.write(f"Submission {submission.id}")
     for item in submission.items:
-        detail = item.job_id or (item.reason.line() if isinstance(item.reason, Refusal) else item.reason) or ""
+        detail = item.job_id or (item.reason.line(output.namer) if isinstance(item.reason, Refusal) else item.reason) or ""
         output.write(f"{item.run_key} {item.disposition} {detail}".rstrip())
 
 
@@ -116,6 +116,7 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
         variant = folders.read_plan(project, revision=None, steps=()).plan.variants[0]
         step = args.runs[0].partition("@")[0].partition(":")[0].rpartition("/")[2]
         plan = folders.read_plan(project, revision=None, steps={(variant, step)}).plan
+        output.name_runs(plan)
         selected = [key for key in select_runs(plan, args.runs)[0] if key.variant == variant]
         if len(selected) != 1:
             raise Refused(AmbiguousRun(

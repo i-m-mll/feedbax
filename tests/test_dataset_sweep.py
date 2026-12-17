@@ -25,7 +25,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
 from feedbax.host import memory
 from feedbax.host.delivery import Delivery, Pinned, delivering
-from feedbax.host.light_jobs import LightDelivery
+from feedbax.host.light_jobs import LightDelivery, LightOperation
 from feedbax.host.light_worker import main
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
@@ -283,11 +283,13 @@ def _table_of_two_sizes(tmp_path, monkeypatch, *, gone: str | None = None) -> di
     table = TableDocument.model_validate({"dataset": "data", "rows": ["member"], "columns": [{"value": "response"}]})
     delivery = LightDelivery(
         project_id="fixture", manifest_root=store.root,
-        request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
-        input_names={"data": DatasetInputNames(
-            members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
-        )},
-        produces={"table": True},
+        operations=(LightOperation(
+            request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
+            input_names={"data": DatasetInputNames(
+                members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
+            )},
+            produces={"table": True},
+        ),),
     )
     payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
     payload.write_text(delivery.model_dump_json())
@@ -311,7 +313,7 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeyp
     """Plan may not know a size, so only the worker can tell a reader which rows differ."""
     error = _table_of_two_sizes(tmp_path, monkeypatch)
     assert error["code"] == "omitted_dataset_field"
-    assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))
+    assert all(label in error["detail"] for label in ("Test response", "Short test row", "Long test row"))
 
 
 def test_a_light_job_whose_input_bytes_are_gone_ends_unreadable_naming_the_output(tmp_path, monkeypatch):

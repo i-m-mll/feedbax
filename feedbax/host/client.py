@@ -659,8 +659,7 @@ class HostClient:
         return {(project, root, address): request for project, root, address, request in rows}
 
     def bindings(self, store_id: str, root: str) -> "list[JobBinding]":
-        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`).
-        The Host settles the Store's conversion first."""
+        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`)."""
         from feedbax.contracts.job_bindings import JobBinding
 
         return [
@@ -668,8 +667,34 @@ class HostClient:
             for item in cast(list[JsonObject], self._call("bindings", store_id=store_id, root=root))
         ]
 
+    def ended_attempts(self, store_id: str) -> list[tuple[str, int, list[tuple[str, bool]]]]:
+        """Each ended, seen job of the Store ``store_id``: its id, when it ended, and each of its attempts with whether
+        it made a result (`Store.ended_attempts`)."""
+        rows = cast(list[list], self._call("ended_attempts", store_id=store_id))
+        return [(job, ended, [(attempt, made) for attempt, made in attempts]) for job, ended, attempts in rows]
+
+    def forget(self, store_id: str, attempts: Sequence[str], aged: Sequence[str] = ()) -> JsonObject:
+        """Forget the jobs of ``attempts``, whose results left the Store ``store_id``, and of ``aged``, which made none
+        and are past the keep period (`Store.forget`)."""
+        return cast(JsonObject, self._call("forget", store_id=store_id, attempts=list(attempts), aged=list(aged)))
+
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
+
+    def activity(self, *, project: str | None, after: tuple[int, int] | None = None, limit: int) -> JsonObject:
+        """What Activity lists of ``project``, or of every project: the jobs not ended, unless ``after`` is given, and
+        the newest ``limit`` ended ones not seen, ended before ``after`` when it is (`Store.activity`)."""
+        return cast(JsonObject, self._call(
+            "activity", project=project, after=list(after) if after is not None else None, limit=limit,
+        ))
+
+    def see(self, job_ids: Sequence[str]) -> list[str]:
+        """Mark seen each of the ended jobs ``job_ids`` not seen yet; the jobs marked."""
+        return cast(list[str], self._call("see", job_ids=list(job_ids)))
+
+    def see_all(self, project: str | None) -> list[str]:
+        """Mark seen every ended job of ``project``, or of every project, that is not seen yet; the jobs marked."""
+        return cast(list[str], self._call("see_all", project=project))
 
     def hold_output(
         self, store_id: str, root: str, request: str, *, start_host: bool = True,

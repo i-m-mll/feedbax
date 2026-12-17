@@ -98,7 +98,7 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
     for job in jobs:
         if not job["request"].startswith("train:"):
             continue
-        receipt = view.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+        receipt = view.read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
         (bound,) = receipt.inputs["budget"]
         producer = view.read_receipt(bound.selection.receipt)
         arm = _trained_arm(review, job)
@@ -135,7 +135,7 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
     stale = {
         arm: [
             difference.role for difference in current_input_differences(
-                view, view.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt,
+                view, view.read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt,
             )
         ]
         for arm, job in trained.items()
@@ -227,8 +227,7 @@ def test_a_run_without_start_long_starts_no_train_whose_result_is_not_current(bu
         ))
     (train,) = [job for job in started if job["request"] in trains]
     assert train["state"] == "blocked", train["outcome"]
-    assert train["outcome"]["error"]["code"] == "runs_unconfirmed"
-    assert "an input it reads changed" in train["outcome"]["error"]["message"]
+    assert train["outcome"]["error"] == {"code": "run_not_confirmed", "reason": "an input it reads changed"}
 
 
 def test_a_bare_run_without_start_long_names_no_train_and_starts_nothing(budget_bundle, tmp_path):

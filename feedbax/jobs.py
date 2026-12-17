@@ -31,7 +31,6 @@ from feedbax.contracts.execution_target import (
 )
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
-    JobError,
     JobOutcome,
     JobProgress,
     JobAction,
@@ -79,6 +78,7 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
+from feedbax.host.job_requests import sole_request
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy
@@ -139,8 +139,14 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset(LIVE_STATES)
-_ROW_EVENTS = frozenset({"continued", "redefined"})
-"""The kinds that say only that another admission changed their job's Activity row, and that are none of its run's."""
+_ROW_EVENTS = frozenset({"continued", "redefined", "seen"})
+"""The kinds that say only that their job's Activity row changed, by another admission or by Dismiss, and that are
+none of its run's."""
+SEEN_ALL = "seen_all"
+"""The kind that says every run of its project, or of every project when it states none, that ended before it is
+seen; it is about no run, and only the job it is filed under."""
+_NOT_THE_RUNS = _ROW_EVENTS | {SEEN_ALL}
+"""The kinds of event that are none of their run's."""
 _HOST_ONLY_EVENTS = frozenset({"dependency_bound", "kept"}) | _ROW_EVENTS
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
@@ -195,32 +201,15 @@ class HostRows:
     succeeded one reads its result's standing from the Store."""
 
     def __init__(
-        self, rows: Iterable[dict[str, Any]], *, seen: Collection[str], current: Mapping[tuple[str, str, str], str],
+        self, rows: Iterable[dict[str, Any]], *, current: Mapping[tuple[str, str, str], str],
         retained: Mapping[str, dict[str, Any]], view: Callable[[dict[str, Any]], ResultView | ResultNotKnown],
     ) -> None:
-        """``seen`` are the jobs marked seen, ``current`` the current request of each address, ``retained`` the jobs
-        whose results the reused ones hold, and ``view`` opens the Store a job's record names."""
+        """``current`` is the current request of each address, ``retained`` the jobs whose results the reused ones
+        hold, and ``view`` opens the Store a job's record names."""
         self._rows = {row["id"]: row for row in rows}
-        self._seen = seen
         self._current = current
         self._retained = retained
         self._view = view
-
-    @property
-    def projects(self) -> dict[str, str]:
-        """The project of each row, by job."""
-        return {job_id: row["project"] for job_id, row in self._rows.items()}
-
-    def split(self) -> tuple[HostRows, HostRows]:
-        """The rows that have not ended or are not marked seen, and the rest."""
-        parts: tuple[list, list] = [], []
-        for row in self._rows.values():
-            parts[row["state"] not in _LIVE_STATES and row["id"] in self._seen].append(row)
-        first, rest = (
-            HostRows(part, seen=self._seen, current=self._current, retained=self._retained, view=self._view)
-            for part in parts
-        )
-        return first, rest
 
     def read(self, job_ids: Iterable[str] | None = None) -> Iterator[tuple[str, StudioActivityJob | InvalidJobRecord]]:
         """The Activity rows of ``job_ids``, by default of every row, each read when it is asked for and on its own, so
@@ -244,7 +233,7 @@ class HostRows:
             request_id = row["request"]
             reused = row["state"] == "reused"
             source = self._retained.get(row["outcome"]["retained_attempt"]) if reused else row
-            receipt = source["outcome"]["receipt"] if reused and source is not None else None
+            receipt = answered_receipt(source) if reused and source is not None else None
             if source is None:
                 found = recorded_result(view(row), row, _collected_result)
                 intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
@@ -256,7 +245,7 @@ class HostRows:
                 row,
                 result=intact,
                 reused_receipt=receipt if reused and intact is True else None,
-                seen=row["id"] in self._seen,
+                seen=row["seen_at_ms"] is not None,
                 earlier_definition=self._current.get(key, request_id) != request_id,
                 actor=_submission_actor(row["data"]),
             )
@@ -270,13 +259,17 @@ class HostRows:
         return InvalidJobRecord(row["project"], job_id, label if isinstance(label, str) else None, error)
 
 
+ACTIVITY_PAGE = 50
+"""How many ended runs one read of what Activity lists gives."""
+
+
 @dataclass(frozen=True, slots=True)
-class ActivitySnapshot:
+class ActivityRead:
     cursor: Cursor
     rows: tuple[StudioActivityJob | InvalidJobRecord, ...]
-    """The jobs that have not ended, and the ended ones not yet seen."""
-    earlier: HostRows
-    """The rest, as the Host holds them at ``cursor``; none of their results has been read."""
+    """The jobs that have not ended, unless the read continues another, and the newest ended ones not yet seen."""
+    after: tuple[int, int] | None
+    """Where the next read continues, while more ended ones not seen remain."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,10 +283,16 @@ class ActivityPage:
 def stream_events(
     entries: Sequence[ActivityEntry], *, projects: tuple[str, ...], machine: bool,
 ) -> list[StudioJobEvent]:
-    """Project visible events for one stream: detail for its projects, Activity rows for every project on a machine stream."""
+    """Project visible events for one stream: detail for its projects, Activity rows for every project on a machine
+    stream, and each Dismiss All Runs whose scope holds runs the stream shows."""
     events = []
     for entry in entries:
         event = entry.event
+        if event["kind"] == SEEN_ALL:
+            scope = event["data"].get("project")
+            if machine or not projects or scope is None or scope in projects:
+                events.append(_project_event(event))
+            continue
         if not machine and projects and event["project"] not in projects:
             continue
         detail = not machine or event["project"] in projects
@@ -711,7 +710,7 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")), allowed_actions=_allowed_actions(job),
                 guard=_guard_violation(job),
-                differs=tuple((job.get("outcome") or {}).get("differs", ())) if succeeded else (),
+                differs=tuple((job.get("answer") or {}).get("differs", ())) if succeeded else (),
                 trash=failure if isinstance(failure, ObjectInTrash) else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
@@ -1297,7 +1296,9 @@ class JobService(PlanJobReader):
         self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
         candidate: _Candidate,
     ) -> Job:
-        from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, light_produces, validate_light_request
+        from feedbax.host.light_jobs import (
+            AdmittedDeclaration, LightDelivery, LightOperation, light_produces, validate_light_request,
+        )
 
         raw = plan.requests[node.request_id]
         try:
@@ -1313,12 +1314,14 @@ class JobService(PlanJobReader):
                 build.store_request(item.product.request.id, plan.requests[item.product.request.id])
         store = build.store
         payload = LightDelivery.model_validate(candidate.fields() | dict(
-            input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root),
-            request=build.store_request(node.request_id, raw),
-            declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
-            items=_read_items(node),
-            produces=light_produces(decoded, outputs, candidate.keep),
+            operations=(LightOperation(
+                request=build.store_request(node.request_id, raw),
+                declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
+                input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
+                items=_read_items(node),
+                produces=light_produces(decoded, outputs, candidate.keep),
+            ),),
         ))
         profile = self._light_worker
         slot = "light"
@@ -1329,7 +1332,7 @@ class JobService(PlanJobReader):
                 slot = "compute"
         launch = replace(profile, payload=payload.model_dump(mode="json"))
         return Job(
-            id=candidate.id, project=project, request=node.request_id, launch=launch, slot=slot,
+            id=candidate.id, project=project, requests={node.request_id: "kept"}, launch=launch, slot=slot,
             data={"manifest_root": str(store.root), "runtime": launch.argv[0]},
         )
 
@@ -1403,7 +1406,7 @@ class JobService(PlanJobReader):
             qualification = self._live_validation_qualifications.get((subject.request_id, run.request_id))
             if qualification is not None:
                 data["validation_qualification"] = qualification.model_dump(mode="json")
-        return Job(id=candidate.id, project=project, request=run.request_id, launch=launch, data=data)
+        return Job(id=candidate.id, project=project, requests={run.request_id: "kept"}, launch=launch, data=data)
 
     def _train_job(
         self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
@@ -1643,7 +1646,7 @@ class JobService(PlanJobReader):
             job=Job(
                 id=uuid4().hex,
                 project=project,
-                request=request_id,
+                requests={request_id: "kept"},
                 launch=launch,
                 data=data | {"manifest_root": str(root), "runtime": launch.argv[0]},
             ),
@@ -2068,13 +2071,44 @@ class JobService(PlanJobReader):
                 self.host.prohibit_start()
             return result
 
-    def activity_snapshot(self) -> ActivitySnapshot:
-        """Read the rows of the jobs that have not ended and of the ended ones not yet seen, and hold the rest."""
-        snapshot = self.host.jobs_snapshot()
-        first, earlier = self._host_rows(snapshot["jobs"]).split()
-        return ActivitySnapshot(
-            cursor=host_cursor(snapshot["cursor"]), rows=tuple(row for _, row in first.read()), earlier=earlier,
+    def activity(
+        self, project: str | None, *, after: tuple[int, int] | None = None, limit: int = ACTIVITY_PAGE,
+    ) -> ActivityRead:
+        """What Activity lists of ``project``, or of every project: the jobs that have not ended, unless the read
+        continues from ``after``, and the newest ``limit`` ended ones not seen. Costs what it returns."""
+        read = self.host.activity(project=project, after=after, limit=limit)
+        continued = read["after"]
+        return ActivityRead(
+            cursor=host_cursor(read["cursor"]), rows=tuple(row for _, row in self._host_rows(read["jobs"]).read()),
+            after=(continued[0], continued[1]) if continued is not None else None,
         )
+
+    def attempts(self, job_id: str) -> list[StudioActivityJob]:
+        """The Studio job ``job_id`` and the attempts it continues, oldest first, each read by its id."""
+        rows: list[dict[str, Any]] = []
+        following: str | None = job_id
+        while following is not None and following not in {row["id"] for row in rows}:
+            found = [row for row in self.host.jobs_snapshot(job_ids=(following,))["jobs"] if is_studio_job(row)]
+            if not found:
+                break
+            rows.append(found[0])
+            following = found[0]["continues"]
+        if not rows:
+            raise job_missing(job_id)
+        projected = self._activity_rows(rows)
+        return [projected[row["id"]] for row in reversed(rows)]
+
+    def activity_rows(self, job_ids: Sequence[str]) -> dict[str, StudioActivityJob]:
+        """The Activity rows of the Studio jobs ``job_ids``, by job, each read by its id; one that cannot be read is
+        left out."""
+        if not job_ids:
+            return {}
+        rows = self._activity_results(self.host.jobs_snapshot(job_ids=tuple(dict.fromkeys(job_ids)))["jobs"])
+        return {job_id: row for job_id, row in rows.items() if isinstance(row, StudioActivityJob)}
+
+    def see_all(self, project: str | None) -> list[str]:
+        """Mark seen every ended job of ``project``, or of every project, not seen yet; the jobs marked."""
+        return self.host.see_all(project)
 
     def project_venue_activity(
         self, rows: Sequence[dict[str, Any]], *, pending: set[str], collected: set[str],
@@ -2106,10 +2140,6 @@ class JobService(PlanJobReader):
                 activity.reason = (
                     "Finishing the checkpoint." if row["stop_mode"] == "checkpoint" else "Stopping the worker."
                 )
-            if activity.status == JobStatus.FAILED and activity.outcome and activity.outcome.error:
-                error = activity.outcome.error
-                if error.phase:
-                    activity.reason = f"{error.phase}: {error.message}"
             result.append(activity)
         return tuple(result)
 
@@ -2139,7 +2169,7 @@ class JobService(PlanJobReader):
                 error=(
                     outcomes[job_id].get("error")
                     if job_id in outcomes
-                    else JobError(code="unknown_job", message="Job does not exist.")
+                    else JobMissing()
                 ),
             )
             for job_id in ids
@@ -2203,7 +2233,7 @@ class JobService(PlanJobReader):
                 if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
                     placement = LOCAL_TARGET
         job = Job(
-            id=uuid4().hex, project=run.project, request=request, launch=launch,
+            id=uuid4().hex, project=run.project, requests={request: "kept"}, launch=launch,
             continues=job_id if row is not None else None,
             data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]} | predecessor_data(over),
         )
@@ -2229,15 +2259,12 @@ class JobService(PlanJobReader):
         than the one the attempt was admitted over, which then arrived after it. A job states what it was admitted
         over in its data (`attempt_predecessor`); for an attempt with no job here, ``over`` is what the caller's
         record states, such as a machine's delegation. An attempt with no such statement, admitted by an earlier
-        release or under another Host home, was admitted over none. No clock is compared. A job from before its Store's
-        conversion is not this Host's job: the attempt resumes from its entry, which the conversion restated."""
+        release or under another Host home, was admitted over none. No clock is compared."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
         rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
-        row = rows[0] if (
-            rows and is_studio_job(rows[0]) and rows[0]["project"] == project and not rows[0]["before_conversion"]
-        ) else None
+        row = rows[0] if rows and is_studio_job(rows[0]) and rows[0]["project"] == project else None
         if row is not None:
             if not row["request"].startswith("train:"):
                 raise _not_resumable(row["request"])
@@ -2290,8 +2317,8 @@ class JobService(PlanJobReader):
             raise job_missing(job_id)
         if rows[0]["state"] in _LIVE_STATES:
             raise JobConflict("Only a finished run can be acknowledged.")
-        self.host.record_put(_seen_key(job_id), {"seen": True})
-        return self._activity_rows(rows)[job_id]
+        self.host.see([job_id])
+        return self._activity_rows(self.host.jobs(job_id=job_id))[job_id]
 
     def activity_page(
         self, *, after: Cursor | None, projects: tuple[str, ...] = (), wait: float,
@@ -2310,7 +2337,7 @@ class JobService(PlanJobReader):
         }
         activity = self._activity_results([rows[job_id] for job_id in activity_events])
         return ActivityPage(
-            cursor=host_cursor(page["cursor"]), requests=frozenset(event["request"] for event in page["events"]),
+            cursor=host_cursor(page["cursor"]), requests=frozenset(request for event in page["events"] for request in event["requests"]),
             entries=tuple(
                 ActivityEntry(
                     event,
@@ -2329,7 +2356,7 @@ class JobService(PlanJobReader):
         after = 0
         while True:
             page = self.host.job_events(job_id, after=after)
-            events.extend(_project_event(event) for event in page["events"] if event["kind"] not in _ROW_EVENTS)
+            events.extend(_project_event(event) for event in page["events"] if event["kind"] not in _NOT_THE_RUNS)
             if not page["more"]:
                 return events
             after = page["events"][-1]["cursor"]
@@ -2345,7 +2372,7 @@ class JobService(PlanJobReader):
     def _visible_events(
         self, events: list[dict[str, Any]], *, activity: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        visible = [event for event in events if activity or event["kind"] not in _ROW_EVENTS]
+        visible = [event for event in events if activity or event["kind"] not in _NOT_THE_RUNS]
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))
@@ -2478,9 +2505,7 @@ class JobService(PlanJobReader):
     def _host_rows(self, rows: list[dict[str, Any]]) -> HostRows:
         rows = [row for row in rows if is_studio_job(row)]
         if not rows:
-            return HostRows((), seen=(), current={}, retained={}, view=self._recorded_view)
-        ended = {_seen_key(row["id"]): row["id"] for row in rows if row["state"] not in _LIVE_STATES}
-        seen = self.host.record_get_many(list(ended))
+            return HostRows((), current={}, retained={}, view=self._recorded_view)
         current = self.host.address_requests(sorted({
             (row["project"], root, address) for row in rows
             if isinstance(root := row["data"].get("manifest_root"), str)
@@ -2492,9 +2517,7 @@ class JobService(PlanJobReader):
             retained.update({
                 row["id"]: row for row in self.host.jobs_snapshot(job_ids=tuple(missing))["jobs"]
             })
-        return HostRows(
-            rows, seen={ended[key] for key in seen}, current=current, retained=retained, view=self._recorded_view,
-        )
+        return HostRows(rows, current=current, retained=retained, view=self._recorded_view)
 
     def _recorded_view(self, job: dict[str, Any]) -> ResultView | ResultNotKnown:
         """The Store ``job``'s record names, read through the kept reads of its project when that is open here."""
@@ -2754,6 +2777,18 @@ def _edge_reads(candidates: Iterable[AdmissionItem | _Candidate]) -> dict[str, l
                 if isinstance(item, InputEdge) and not item.completion:
                     reads.setdefault(item.job, []).append(want.read)
     return reads
+
+
+def _edge_items(candidate: _Candidate) -> dict[RequestId, tuple[str, ...] | None]:
+    """The items ``candidate`` reads on its edges, by producer request: the union of what its reads name, or None
+    when one of them names no items."""
+    named: dict[RequestId, tuple[str, ...] | None] = {}
+    for want, item in zip(candidate.wants, candidate.bound, strict=True):
+        if isinstance(item, InputEdge):
+            producer, items = want.read.producer, want.read.named
+            before = named.get(producer, ())
+            named[producer] = None if items is None or before is None else tuple(sorted({*before, *items}))
+    return named
 
 
 def _lacks(reading: ResultReading, reads: Sequence[Read]) -> bool:
@@ -3078,7 +3113,11 @@ class _Candidate:
         job = self.build(self)
         assert job.id == self.id
         launch = replace(job.launch, project_root=str(self.project_root)) if self.project_root is not None else job.launch
-        edges = tuple(Edge(row.parent, authenticated_completion=row.completion) for row in encode(self.kind, self.inputs).edges)
+        named = _edge_items(self)
+        edges = tuple(
+            Edge(row.parent, authenticated_completion=row.completion, request=row.producer, items=named.get(row.producer))
+            for row in encode(self.kind, self.inputs).edges
+        )
         return replace(job, launch=launch, edges=edges, data=job.data | self.data)
 
 
@@ -3302,13 +3341,13 @@ def _project_event(
     if kind == "result":
         data = {
             key: value for key, value in data.items()
-            if key not in {"completion", "model_product", "store_success", "store_publication_error"}
+            if key not in {"completion", "model_product", "requests", "store_publication_error"}
         }
     return StudioJobEvent(
         cursor=event["cursor"],
         job_id=event["job_id"],
         project_id=event["project"],
-        request_id=event["request"],
+        request_id=sole_request({"id": event["job_id"], "requests": event["requests"]}),
         kind=kind if detail else "activity",
         data=data,
         activity=activity,
@@ -3316,6 +3355,7 @@ def _project_event(
 
 
 def _seen_key(job_id: str) -> str:
+    """The record that a machine's job ``job_id``, which this Mac's Host does not hold, was seen."""
     return f"activity/seen/{job_id}"
 
 
@@ -3391,21 +3431,28 @@ def attempt_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, 
     )):
         raise JobConflict("Collection requires an exact Jobs observation.")
     if state == "succeeded" and kind in {"train", "evaluate"}:
-        return kind, state, ContentObjectRef.model_validate(outcome.get("store_success"))
+        return kind, state, ContentObjectRef.model_validate((attempt.get("answer") or {}).get("receipt"))
     if kind == "train" and state != "succeeded" and attempt.get("train_entry") is not None:
         return kind, state, ContentObjectRef.model_validate(attempt["train_entry"])
     raise JobConflict("Only a successful Train or Evaluate, or a Train with a published checkpoint, can be collected.")
 
 
-def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
-    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+def answered_receipt(job: Mapping[str, Any]) -> dict | None:
+    """The receipt the request of the Host's row ``job`` was answered with, as a run's results name it: a Train's by
+    the manifest its completion names, any other by its attempt and the receipt's digest; none when it was not
+    answered with one."""
+    if (completed := ((job.get("outcome") or {}).get("completion") or {}).get("receipt")) is not None:
+        return completed
+    receipt = (job.get("answer") or {}).get("receipt")
+    if receipt is None:
+        return None
+    return {"manifest_id": job["attempt"], "manifest_sha256": ContentObjectRef.model_validate(receipt).sha256}
 
-    observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
-    manifest = success.evaluation_manifest
+
+def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
     if (
-        success.attempt != attempt["id"] or success.request.id != attempt["request"] or manifest is None
-        or (observed.manifest_id, observed.manifest_sha256)
-        != (evaluation_manifest_id(attempt["id"]), manifest.sha256)
+        success.attempt != attempt["attempt"] or success.request.id != attempt["request"]
+        or success.evaluation_manifest is None
     ):
         raise JobConflict("Evaluate observation differs from its exact Store receipt.")
 
@@ -3767,6 +3814,8 @@ def _project_activity(
         outcome = None
     else:
         status, reason = job_status(job, result=result)
+        if outcome is not None and (receipt := answered_receipt(job)) is not None:
+            outcome = outcome | {"receipt": receipt}
     return StudioActivityJob(
         job_id=job["id"],
         project_id=job["project"],

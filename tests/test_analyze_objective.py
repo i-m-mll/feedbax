@@ -151,7 +151,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
 
         def receipt(step):
             job = jobs[before[step, "scored"]["result"]["job_id"]]
-            return results.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+            return results.read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
 
         trained_receipt = receipt("analyze")
         loaded_receipt = receipt("loaded")

@@ -56,18 +56,6 @@ class Refused:
     needed: int
     budget: int
 
-    def error(self) -> dict[str, str]:
-        """The failure a refused job reports, as its run's Problem."""
-        return {
-            "code": REFUSED_CODE,
-            "message": f"Needs {size_text(self.needed)} of memory; Memory for runs is {size_text(self.budget)}.",
-        }
-
-
-def size_text(count: int) -> str:
-    """A number of bytes as a person reads it."""
-    return f"{count / GIB:.1f} GiB" if count >= GIB else f"{count / 2**20:.0f} MiB"
-
 
 @dataclass(frozen=True)
 class Stopped:

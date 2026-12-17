@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.host import vm_steps
+from tests.support.host_rows import job_rows
 
 PROJECT = "probe"
 PRODUCER = "evaluate:producer"
@@ -51,8 +52,7 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
     jobs += [(f"ended-{n}", f"evaluate:ended-{n}", "succeeded") for n in range(ended)]
     store = Store(directory / "host.sqlite")
     with store.db as db:
-        db.executemany(
-            """INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, submitted_at_ms, ended_at_ms, outcome)
+        job_rows(db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, store_id, submitted_at_ms, ended_at_ms, outcome)
                VALUES (?, ?, ?, ?, 'compute', ?, ?, ?, 1, ?, ?)""",
             [
                 (
@@ -63,15 +63,17 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
                 for job, request, state in jobs
             ],
         )
-        db.executemany("INSERT INTO edges(job, parent, publication) VALUES (?, ?, '')", edges)
-        db.executemany("INSERT INTO job_reads VALUES (?, ?, ?)", [(*read, store_id) for read in reads])
+        db.executemany(
+            "INSERT INTO edges(job, parent, request, publication) SELECT ?1, ?2, request, '' FROM job_requests WHERE job=?2", edges,
+        )
+        db.executemany("INSERT INTO job_reads(job, request, store_id) VALUES (?, ?, ?)", [(*read, store_id) for read in reads])
         db.executemany("INSERT INTO held_outputs VALUES (?, ?, 'out', 'out', ?, ?, 100)", [
             (store_id, f"evaluate:held-{n}", f"held-{n}", sha256(str(n).encode()).hexdigest()) for n in range(held)
         ])
         db.executemany("INSERT INTO events(job, project, kind, data, time) VALUES (?, ?, 'queued', '{}', 0)", [
             (job, PROJECT) for job, *_ in jobs
         ])
-        db.executemany("INSERT INTO submissions VALUES (?, ?, ?)", [
+        db.executemany("INSERT INTO submissions VALUES (?, ?, ?, 1)", [
             (f"submission-{n}", f"token-{n}", json.dumps({
                 "id": f"submission-{n}", "token": f"token-{n}",
                 "record": {"project": PROJECT, "command": {"store": root}, "runs": {
@@ -147,6 +149,11 @@ class CountedHost:
 
     def events(self, after, *, projects: Sequence[str] = (), limit: int = 256, wait: float = 0):
         return self._answer("events", after=after, projects=list(projects), limit=limit)
+
+    def activity(self, *, project, after=None, limit: int):
+        read = self._answer("activity", project=project, after=list(after) if after is not None else None, limit=limit)
+        self._rows += len(read["jobs"])
+        return read
 
     def record_get_many(self, keys: Sequence[str]):
         return self._answer("record_get_many", keys=list(keys))

@@ -58,11 +58,12 @@ class StoreCollection:
 
     def apply(self, text: TextProject, plan: str, keep: Days | None = None) -> Applied:
         """Remove what the collection plan ``plan`` lists and is still removable, into the trash, and empty the removals it
-        lists, at the keep period the plan was made at. Raises `ValueError` when the Store keeps no such plan or
+        lists, at the keep period the plan was made at, and name to the Host the jobs whose results are gone or that
+        made none and are past that period (`forget_on_host`). Raises `ValueError` when the Store keeps no such plan or
         ``keep`` is another period, and `RetirementRefused` when its retirement is refused; nothing is removed then."""
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
         from feedbax.persistence.collection import apply_collection, read_plan
-        from feedbax.persistence.liveness import Days
+        from feedbax.persistence.liveness import Days, forget_on_host
         from feedbax.project_environment import source_digest
         from feedbax.validity.source import source_catalog
 
@@ -72,7 +73,11 @@ class StoreCollection:
             made = "the project's keep period" if stated is None else f"--keep {stated.json()}"
             raise ValueError(f"Plan {plan} was made with {made}, not --keep {keep.json()}; nothing was removed")
         roots = self._roots(text, stated)
-        return apply_collection(roots.pop("store"), listed, source=source_digest(source_catalog(None)), **roots)
+        store = roots.pop("store")
+        applied = apply_collection(store, listed, source=source_digest(source_catalog(None)), **roots)
+        removed = () if applied.record is None else (item.attempt for item in applied.record.plan.attempts)
+        forget_on_host(self.jobs.host, store, removed, keep=roots["keep"])
+        return applied
 
     @staticmethod
     def empty(text: TextProject) -> tuple[Removal, ...]:

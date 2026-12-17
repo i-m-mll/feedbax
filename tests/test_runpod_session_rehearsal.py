@@ -425,7 +425,7 @@ def observe(state, ctx):
             assert record.realization.probe["placement"]["compute_slots"] == GPU_COMPUTE_SLOTS
             (job,) = session.host.jobs_snapshot()["jobs"]
             store = ImmutableArtifactBlobProvider(run.venue / "stores" / reviewed.project_id)
-            ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
             receipt = SuccessView(store).read_owned_success(ref).receipt
             assert read_final_train_metrics(store, receipt, train.request_id)("package_value") == 27.5
     finally:
@@ -520,12 +520,12 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     train_row, evaluate_row = venue_rows
     (edge,) = evaluate_row["edges"]
     assert edge["job_id"] == train_id and edge["authenticated_completion"]
-    assert edge["binding"]["terminal"]["receipt"] == train_row["outcome"]["store_success"]
+    assert edge["binding"]["terminal"]["receipt"] == train_row["answer"]["receipt"]
 
     original = []
     venue_store = ImmutableArtifactBlobProvider(venue_store_path)
     for row in venue_rows:
-        ref = ContentObjectRef.model_validate(row["outcome"]["store_success"])
+        ref = ContentObjectRef.model_validate(row["answer"]["receipt"])
         original.append((ref, venue_store.get_object(ref)))
     assert len(original) == 2
     assert reconnected.host.session_status()["pending"]

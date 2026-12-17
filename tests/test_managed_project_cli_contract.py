@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from feedbax.bin.project_commands import PROJECT_COMMANDS
 from feedbax.cli import main
 from feedbax.contracts.jobs import (
+    StudioJobStopItem,
     StudioJobSubmission,
     StudioSavedTrainRuns,
 )
@@ -307,7 +308,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs", "help", "compare", "analysis"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "stop", "side-run", "result", "jobs", "help", "compare", "analysis"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -580,6 +581,33 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert code == 1 and problems[0].code == "cannot_resume"
 
 
+def test_a_live_run_is_stopped_and_force_stopped_from_the_command_line(host, tmp_path, backend_at):
+    """Caught: no command stopped a run, so an agent could not end one it had started."""
+    from tests.support.host import job_row
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, written_refusals(err) if code else err
+
+    code, _, problems = call("stop", declaration, "train", "--json")
+    assert (code, problems[0].code) == (1, "nothing_to_stop")
+    code, out, _ = call("run", declaration, "train", "--json")
+    assert code == 0
+    (item,) = StudioJobSubmission.model_validate_json(out).items
+
+    code, out, _ = call("stop", declaration, "train")
+    assert code == 0 and out.split()[-1] == item.job_id
+    assert job_row(host, item.job_id)["stop_mode"] == "checkpoint"
+    code, out, _ = call("stop", declaration, "train", "--force", "--json")
+    assert code == 0 and StudioJobStopItem.model_validate_json(out).job_id == item.job_id
+    assert job_row(host, item.job_id)["stop_mode"] == "force"
+
+
 def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at_admission(
     inline_host, tmp_path, backend_at,
 ):
@@ -662,6 +690,50 @@ def test_resume_of_a_stopped_train_whose_own_continuation_succeeded_is_refused(i
     with pytest.raises(Refused) as refused:
         state.job_service.resume(resumed_run(view.settled, key), stopped, "again", guards=())
     assert [type(refusal) for refusal in refused.value.refusals] == [RunHasResult]
+
+def test_resume_of_a_collected_machine_attempt_admitted_over_the_standing_result_continues_it(
+    inline_host, tmp_path, backend_at,
+):
+    """Caught: `feedbax resume` of an attempt collected from a machine, a Run Again stopped by Run Until after its
+    request had a result, read no custody record of what it was admitted over, and was refused as though that result
+    had arrived after it."""
+    from uuid import uuid4
+
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.jobs import resumed_run
+    from tests.support.commands import backend
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+    from tests.support.inline_host import inline_host_at
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    machine = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def submitted(state, host, *args):
+        code, out, err = command(state, *args, "--json")
+        assert code == 0, (out, err)
+        return ended(host, StudioJobSubmission.model_validate_json(out).items[0].job_id)
+
+    assert submitted(machine, inline_host, "run", declaration, "train")["state"] == "succeeded"
+    attempt = submitted(machine, inline_host, "run", declaration, "train", "--again", "--until", "5")
+    assert attempt["state"] == "stopped"
+    view = CommandBackend(machine, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    controller = FailedOpenings(tmp_path / "controller")
+    controller.history.record_custody(
+        uuid4(), attempt, store=resumed_run(view.settled, key).store, sha256="0" * 64,
+    )
+
+    with inline_host_at(tmp_path / "home") as host, backend(
+        projects, host=HostClient(host.root, interpreter=None), remote_runs=CountedOwner((controller.driver.root,)),
+    ) as here:
+        code, out, err = command(here, "resume", declaration, "train", "--json")
+        assert code == 0, (out, err)
+        resumed = ended(host, json.loads(out)["job_id"])
+    assert resumed["state"] == "succeeded", resumed["outcome"]
+    assert resumed["checkpoint"]["completed_updates"] == 15
+
 
 def _listed_outputs(state, project, *addresses):
     from feedbax.contracts.result_keeping import StudioResultOutputList
@@ -813,6 +885,12 @@ def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path
     code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "job_conflict"
     ended(inline_host, item.job_id)
+    other = projects / "other" / "other.feedbax"
+    save_project(other.parent, managed_train_project(batches=10), name="other")
+    assert call("jobs", "dismiss", "--all", "--project-dir", other) == (0, "", "")
+    code, out, _ = command(state, "jobs", "dismiss", "--all", cwd=tmp_path)
+    assert code == 0 and f"{item.job_id}\tdismissed" in out.splitlines()
+    assert call("jobs", "dismiss", "--all", "--project-dir", declaration) == (0, "", "")
     code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 0 and StudioActivityJob.model_validate_json(out).seen
     code, _, problems = call("jobs", "dismiss", "no-such-job", "--project-dir", declaration, "--json")

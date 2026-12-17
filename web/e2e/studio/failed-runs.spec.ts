@@ -1,13 +1,17 @@
 import type { APIRequestContext, Page } from '@playwright/test';
+import type { StudioJobSnapshot } from '../../src/generated/studioContracts';
 import { expect, jobTimeout, test } from './fixtures/studio';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { watchInspector } from './fixtures/inspectorWatch';
 import { failStep, holdSource, hostReasons } from './fixtures/stepConditions';
-import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { studioName, studioReason, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 // Every Train fails at once on this backend, with the Host's reason.
+/** The text of the exception every Train's worker raises on this backend (`tests/support/minimal_worker.py`). */
+const FAILURE = 'Update 1 failed in minimal_worker';
+
 test.use({ viewport: { width: 1440, height: 1600 }, studioBackend: 'conditions' });
 
 test('a failed Train run draws the Host\'s reason in its row', { tag: '@jobs' }, async ({ page, request }) => {
@@ -21,6 +25,22 @@ test('a failed Train run draws the Host\'s reason in its row', { tag: '@jobs' },
   const [reason, ...others] = new Set(await hostReasons(request, jobs));
   expect(others).toEqual([]);
   for (const row of await rows.all()) await expect(row).toContainText(reason);
+});
+
+// Catches: a failed run's line in Activity that shows the text of the exception its worker raised, rather than the
+// failure the Host stored: here a defect, shown by its ref.
+test('a failed run\'s Activity line states its failure and no exception text', { tag: '@jobs' }, async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const [job] = await failStep(request, projectPath, snapshot.revision, 'train');
+  await page.goto('/?activity=1');
+  const line = page.getByRole('list', { name: studioName('runs'), exact: true })
+    .getByRole('region', { name: snapshot.project_id, exact: true }).getByRole('listitem');
+  await expect(line.getByText(studioRunStatus('failed'), { exact: true })).toBeVisible({ timeout: jobTimeout });
+  const listed = (await (await request.get('/api/jobs')).json() as StudioJobSnapshot).jobs.find(({ job_id }) => job_id === job);
+  const failure = listed?.outcome?.error;
+  expect(failure && 'defect' in failure).toBe(true);
+  await expect(line).toContainText(studioReason('runDefect', (failure as { defect: string }).defect));
+  await expect(line).not.toContainText(FAILURE);
 });
 
 // Catches: a Run click that changes nothing in view while it is submitted, and a disabled Run that gives no reason.

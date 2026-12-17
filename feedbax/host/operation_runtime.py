@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from feedbax.contracts.jobs import MemoryExceedsBudget
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.operation import ModelPort, TaskPort
 from feedbax.contracts.objective_document import ObjectiveDocument
@@ -74,8 +75,8 @@ class OperationRefused(Exception):
     """An operation's call needs more memory than runs may use."""
 
     def __init__(self, refused: Refused) -> None:
-        super().__init__(refused.error()["message"])
-        self.refused = refused
+        self.refusal = MemoryExceedsBudget(needed=refused.needed, budget=refused.budget)
+        super().__init__(self.refusal.text())
 
 
 REPLICATE = "replicate"

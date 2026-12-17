@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .io import EVIDENCE_FILE, TOKEN_ENV, append, read_worker_result
+from .io import TOKEN_ENV, append, read_worker_result
 from .python import python_argv
 
 BOOTSTRAP = """\
@@ -37,10 +37,7 @@ def _outcome(log: Path, status: int, require_result: bool) -> dict:
         return {
             "outcome": "interrupted" if interrupted else "failed",
             "signal": int(signum),
-            "error": {
-                "code": "worker_interrupted" if interrupted else "worker_signal",
-                "message": f"Worker exited on {signum.name}.",
-            },
+            "error": {"code": "worker_interrupted" if interrupted else "worker_signal"},
         }
     if isinstance(result, dict):
         outcome = result.get("outcome")
@@ -52,18 +49,12 @@ def _outcome(log: Path, status: int, require_result: bool) -> dict:
         return {
             "outcome": "failed",
             "exit": 0,
-            "error": {
-                "code": "worker_result_missing",
-                "message": "Worker exited without a valid result.",
-            },
+            "error": {"code": "worker_result_missing"},
         }
     return {
         "outcome": "failed",
         "exit": status,
-        "error": {
-            "code": "worker_exit",
-            "message": f"Worker exited with status {status}.",
-        },
+        "error": {"code": "worker_exit"},
     }
 
 
@@ -77,10 +68,7 @@ def record_terminal(log: Path, status: int, *, require_result: bool, token: str)
         accepted.get("kind") == "accepted"
         and accepted["data"].get("token") == token
     ):
-        outcome = _outcome(log, status, require_result)
-        if outcome["outcome"] == "succeeded" and (evidence := log.with_name(EVIDENCE_FILE)).is_file():
-            outcome["execution_evidence"] = json.loads(evidence.read_bytes())
-        append(log, "terminal", outcome, sync=True)
+        append(log, "terminal", _outcome(log, status, require_result), sync=True)
 
 
 def main(control_fd: str, profile_path: str) -> int:

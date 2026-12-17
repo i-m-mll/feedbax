@@ -34,6 +34,7 @@ from tests.support.host import run_rows
 from tests.support.project_analyze_plan import _project
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.host_rows import job_rows
 
 
 pytestmark = pytest.mark.xdist_group("store retire")
@@ -272,12 +273,11 @@ def test_a_queued_readers_producer_is_retired_only_once_the_reader_has_succeeded
     producer = SuccessView(store).read_attempt(stores.attempts["render-0"])
     host = Store(tmp_path / "host.sqlite")
     launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
-        "request": producer.receipt.request.model_dump(mode="json"),
+        "operations": [{"request": producer.receipt.request.model_dump(mode="json") | {"id": "analyze:" + "4" * 64}, "produces": {}}],
         "retained": {producer.receipt.request.id: producer.ref.model_dump(mode="json")},
     }}
     with host.db:
-        host.db.execute(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(host.db).execute("INSERT INTO job_rows(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
             ("reader", "p", "analyze:" + "4" * 64, json.dumps(launch), "light", "{}", "queued", store.read_store_id()),
         )
     queued = _refusals(_retire(store, [stores.attempts["render-0"]], bindings=bindings(host.db, store.read_store_id())))

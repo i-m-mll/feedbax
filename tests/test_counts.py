@@ -122,7 +122,7 @@ def test_a_reduction_that_does_not_accept_counts_runs_once_per_draw_on_the_membe
     request = analysis_request(f"analyze:{'1' * 64}", "feedbax.peak", STATES, settings)
     data = _data(values, counts)
     step = JobStep(request, peak, {"dataset": (published_member(store, data),)}, {"peak": True})
-    outcome = run_job(store, [step], "drawn", scratch=no_scratch)[request.id]
+    outcome = run_job(store, [step], scratch=no_scratch)[request.id]
     descriptor, result = made_output(store, outcome)
     planned = peak.value.resolve_output({"dataset": dataset_port(data, selected_coordinates=("replicate",))}, peak.value.parameter_model.model_validate(settings))
     assert descriptor.variables["peak"].dims == planned.variables["peak"].dims == ("resample", "trial", "cell")
@@ -156,7 +156,7 @@ def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, mon
         JobStep(analysis_request(first, "feedbax.summarize", STATES, {"variable": "speed", "over": ["replicate"], "ddof": 1}),
                 summarize_operation, {"dataset": (published_member(store, _data(values, counts)),)}, {"summary": None}),
     ]
-    _, whole = made_output(store, run_job(store, steps, "whole", scratch=no_scratch)[second])
+    _, whole = made_output(store, run_job(store, steps, scratch=no_scratch)[second])
     cut_along = []
     take = light_worker._take
 
@@ -166,7 +166,7 @@ def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, mon
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Grant(least))
-    descriptor, cut = made_output(store, run_job(store, steps, "cut", scratch=no_scratch)[second])
+    descriptor, cut = made_output(store, run_job(store, steps, scratch=no_scratch)[second])
     assert set(cut_along) == {"cell"} and len(cut_along) == values.shape[2]
     assert descriptor.variables["mean"].dims == ("resample", "cell")
     np.testing.assert_allclose(cut["mean"], whole["mean"], rtol=1e-12)
@@ -213,8 +213,10 @@ def test_a_job_whose_output_alone_exceeds_memory_is_refused_with_its_size(tmp_pa
     request = analysis_request(f"analyze:{'1' * 64}", "feedbax.summarize", STATES, {"over": ["replicate"], "ddof": 1})
     step = JobStep(request, operation, {"dataset": (published_member(store, _data(_values(), _counts())),)}, {"summary": True})
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Refused(needed=least, budget=1000))
-    (outcome,) = run_job(store, [step], "refused", scratch=no_scratch).values()
-    assert not isinstance(outcome, Made) and outcome.error["message"].startswith("Its output needs ")
+    (outcome,) = run_job(store, [step], scratch=no_scratch).values()
+    assert not isinstance(outcome, Made) and outcome.error["code"] == "output_exceeds_budget"
+    assert outcome.error["code"] != memory.REFUSED_CODE
+    assert outcome.error["budget"] == 1000 and outcome.error["needed"] > 1000
 
 
 def test_a_summary_with_counts_makes_only_the_statistics_its_readers_read(tmp_path, monkeypatch):
@@ -241,6 +243,6 @@ def test_a_summary_with_counts_makes_only_the_statistics_its_readers_read(tmp_pa
                 "variable": "speed", "over": ["replicate"], "ddof": 1,
             }), operation, {"dataset": (published_member(store, _data(values, counts)),)}, {"summary": kept}),
         ]
-        outcomes = run_job(store, steps, "kept" if kept else "read", scratch=no_scratch)
+        outcomes = run_job(store, steps, scratch=no_scratch)
         assert all(isinstance(outcome, Made) for outcome in outcomes.values())
         assert made == ([{"mean"}] if kept is None else [set(summary_operations._NEEDS)])

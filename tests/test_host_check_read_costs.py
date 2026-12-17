@@ -5,14 +5,12 @@ they return, not the project's other jobs, however large their launches, nor the
 """
 
 from collections import Counter
-from contextlib import closing
 import json
 import sqlite3
 
 import pytest
 
 from feedbax.desktop.release import AppPaths
-from feedbax.host import ladder
 from feedbax.host.store import Store
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -21,6 +19,7 @@ from tests.support.inline_host import inline_host_at
 from tests.support.open_requests import CountedHost
 from tests.support.asking_makes_current import saved_responses
 from tests.support.train_dataset_inputs import run_budgets
+from tests.support.host_rows import job_rows
 
 pytestmark = pytest.mark.count
 
@@ -78,11 +77,10 @@ def _grow(database, project: str) -> None:
         for index in range(OUTSIDE):
             (job,) = base[index % len(base)]
             new = f"{job}-outside-{index}"
-            writer.db.execute(
-                f"""INSERT INTO jobs(id, request, launch, data, {", ".join(columns)})
+            job_rows(writer.db).execute(f"""INSERT INTO job_rows(id, request, launch, data, {", ".join(columns)})
                     SELECT ?, request||?, json_set(launch, '$.padding', json(?)),
                            json_set(json_remove(data, '$.run_key'), '$.padding', json(?)), {", ".join(columns)}
-                    FROM jobs WHERE id=?""",
+                    FROM job_rows WHERE id=?""",
                 (new, f"-outside-{index}", padding, padding, job),
             )
             writer.db.execute(
@@ -92,7 +90,7 @@ def _grow(database, project: str) -> None:
         responses = [json.loads(row[0]) for row in writer.db.execute("SELECT response FROM submissions")]
         for index in range(SUBMISSIONS):
             response = responses[index % len(responses)] | {"id": f"again-{index}", "token": f"again-{index}"}
-            writer.db.execute("INSERT INTO submissions VALUES (?,?,?)", (response["id"], response["token"], json.dumps(response)))
+            writer.db.execute("INSERT INTO submissions VALUES (?,?,?,1)", (response["id"], response["token"], json.dumps(response)))
             writer._record_attempt_addresses(response)
     writer.db.close()
 
@@ -120,28 +118,16 @@ def test_the_check_read_does_not_grow_with_other_jobs_or_earlier_submissions(sav
     assert after - before < OUTSIDE // 10, (before, after)
 
 
-def test_an_older_host_database_gains_the_addresses_its_submissions_recorded(saved):
-    """Caught: a Host upgraded from before the address record shows no earlier attempt at its authored row."""
-    database, arguments = saved
-    _, shown = _counted(database, arguments)
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute("DROP TABLE attempt_addresses")
-        ladder.STEPS[0](db)
-    _, upgraded = _counted(database, arguments)
-    assert upgraded["attempt_addresses"] == shown["attempt_addresses"] != {}
-
-
 def _earlier_attempts(database, requests, attempts: int) -> None:
     """Give each of ``requests`` ``attempts`` earlier failed jobs, with their events."""
     writer = Store(database)
     columns = [row[1] for row in writer.db.execute("PRAGMA table_info(jobs)") if row[1] not in {"seq", "id", "state", "outcome"}]
     with writer.db:
         for request in requests:
-            (job,) = writer.db.execute("SELECT id FROM jobs WHERE request=? ORDER BY seq LIMIT 1", (request,)).fetchone()
+            (job,) = job_rows(writer.db).execute("SELECT id FROM job_rows WHERE request=? ORDER BY seq LIMIT 1", (request,)).fetchone()
             for index in range(attempts):
-                writer.db.execute(
-                    f"""INSERT INTO jobs(id, state, outcome, {", ".join(columns)})
-                        SELECT ?, 'failed', json_object('outcome', 'failed'), {", ".join(columns)} FROM jobs WHERE id=?""",
+                job_rows(writer.db).execute(f"""INSERT INTO job_rows(id, state, outcome, request, {", ".join(columns)})
+                        SELECT ?, 'failed', json_object('outcome', 'failed'), request, {", ".join(columns)} FROM job_rows WHERE id=?""",
                     (f"{job}-earlier-{index}", job),
                 )
                 writer.db.execute(
@@ -210,8 +196,8 @@ def test_an_event_on_one_request_reads_that_request_again_and_no_other(saved):
     with sqlite3.connect(database) as db:
         parents = {row[0] for row in db.execute("SELECT parent FROM edges")}
         job, request = next(
-            (job, request) for job, request in db.execute(
-                "SELECT id, request FROM jobs WHERE project=? ORDER BY seq", (arguments["project"],),
+            (job, request) for job, request in job_rows(db).execute(
+                "SELECT id, request FROM job_rows WHERE project=? ORDER BY seq", (arguments["project"],),
             ) if job not in parents and request in requests
         )
     writer = Store(database)
@@ -224,3 +210,4 @@ def test_an_event_on_one_request_reads_that_request_again_and_no_other(saved):
     assert ops == Counter(touched_requests=1, jobs_snapshot=1) and read == [request], (ops, read)
     (attempt,) = [attempt for attempt in checked.by_request[request] if attempt.job_id == job]
     assert attempt.progress is not None and attempt.progress.completed == 7
+

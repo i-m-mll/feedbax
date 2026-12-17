@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.conversion_record import RECORD_REF
+
+RECORD_REF = "conversions/request-ids"
 
 
 def write_conversion(

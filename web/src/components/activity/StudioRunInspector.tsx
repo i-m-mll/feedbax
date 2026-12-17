@@ -7,7 +7,7 @@ import {
 } from '@/features/scenario/liveTraining';
 import { workspaceReplayPolyline } from '@/features/scenario/workspaceReplay';
 import {
-  useStudioJobFrame, useStudioJobLog, useStudioJobs, useStudioRunEvents, useTrainMetricHistories,
+  useStudioAttempts, useStudioJobFrame, useStudioJobLog, useStudioRunEvents, useTrainMetricHistories,
 } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { isLive, StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
@@ -17,7 +17,6 @@ import { PlotTrack, plotHeight, plotWidth, projectSeries } from './studioPlot';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import { StudioName } from '@/help/StudioName';
 
-const emptyJobs: readonly StudioActivityJob[] = [];
 
 function RunScene({ jobId }: { jobId: string }) {
   const read = useStudioJobFrame(jobId);
@@ -110,18 +109,21 @@ function RunLog({ job }: { job: StudioActivityJob }) {
 }
 
 function RunInspector({ job }: { job: StudioActivityJob }) {
-  const jobs = useStudioJobs().data?.jobs ?? emptyJobs;
+  const lineage = useStudioAttempts(job);
+  const jobs = lineage.attempts;
   const history = useStudioRunEvents(useMemo(() => attemptChain(job, jobs), [job, jobs]));
   const events = history.events;
   const metricHistories = useTrainMetricHistories(job.project_id,
     job.kind === 'train' && job.status === 'succeeded' ? [job.job_id] : []);
   const data = useMemo(() => studioRunHistory(job, jobs, events, metricHistories.retained),
     [job, jobs, events, metricHistories.retained]);
-  const state: StudioRegionState = history.error
+  const state: StudioRegionState = lineage.error
+    ? { kind: 'failed', issue: studioRegionIssue('inspector', lineage.error), retry: lineage.retry }
+    : history.error
     ? { kind: 'failed', issue: studioRegionIssue('inspector', history.error), retry: history.retry }
     : metricHistories.error
     ? { kind: 'failed', issue: studioRegionIssue('metric', metricHistories.error), retry: metricHistories.retry }
-    : history.isPending
+    : history.isPending || lineage.isPending
       ? { kind: 'loading' }
       : events.length > 0
         ? { kind: 'result', missing: [] }

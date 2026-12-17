@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AfterValidator, AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioCursor
@@ -212,11 +212,15 @@ class StudioProjectPatchBatch(StrictModel):
 
 
 class ReplayFileAddress(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     kind: Literal["document", "step", "variant"]
     id: ProjectName
 
 
 class ReplayDeclarationAddress(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     kind: Literal["declaration"]
     id: Literal["declaration"]
 

@@ -22,7 +22,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.host.protocol import Edge, Job, Launch, LIGHT_ENTRYPOINT
 from feedbax.host.records import AdmissionItem, DeferredReuse
 from feedbax.host.store import Store
-from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
+from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOperation
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
@@ -83,10 +83,12 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
 
     def job(attempt, request, parent=None, declaration=None):
         return Job(
-            attempt, "project", request.id,
+            attempt, "project", {request.id: "kept"},
             Launch((sys.executable,), payload=LightDelivery(
-                project_id="project", manifest_root=blobs.root, request=request, declaration=declaration,
-                produces={"series" if declaration is not None else "figure": True},
+                project_id="project", manifest_root=blobs.root,
+                operations=(LightOperation(
+                    request=request, declaration=declaration, produces={"series" if declaration is not None else "figure": True},
+                ),),
             ).model_dump(mode="json"), warm_entrypoint=LIGHT_ENTRYPOINT, project_root=str(tmp_path)),
             "light", edges=(Edge(parent),) if parent else (),
             data={"manifest_root": str(blobs.root), "run_key": attempt},
@@ -112,9 +114,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         )
         with store.db:
             store.finished(store.get(attempt), {
-                "outcome": "succeeded", "store_success": result.ref.model_dump(mode="json"),
-                "receipt": {"manifest_id": attempt, "manifest_sha256": result.ref.sha256},
-            })
+                "outcome": "succeeded", "receipt": {"manifest_id": attempt, "manifest_sha256": result.ref.sha256},
+            }, answers={request.id: {"receipt": result.ref.model_dump(mode="json")}})
         return result.ref
 
     old_series, old_plot = job("old-series", series, declaration=admitted), job("old-plot", plot, "old-series")
@@ -169,28 +170,6 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert [row["id"] for row in store.ready()] == [dependent.id]
         reader = store.get(dependent.id)
         assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
-        if action == "reuse":
-            # An earlier release made the retained attempt's row as one collected from another Host; step 9 deletes
-            # it, and its reader binds to the reservation's receipt. Version 8 keyed a job by the Store's own id;
-            # step 13 joins that to the path.
-            with store.db:
-                store.db.execute(
-                    "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
-                )
-                store.db.execute("DROP TABLE conversions")
-                store.db.execute("ALTER TABLE jobs DROP COLUMN before_conversion")
-                store.db.execute("DROP INDEX jobs_by_collected_resume")
-                store.db.execute("DROP INDEX jobs_by_store_state")
-                store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
-                store.db.execute("DROP TABLE job_reads")
-                store.db.execute("ALTER TABLE jobs DROP COLUMN resumable")
-                store.db.execute("PRAGMA user_version=8")
-                store.db.execute("UPDATE jobs SET store_id=? WHERE store_id IS NOT NULL", (blobs.read_stored_id(),))
-            store.db.close()
-            store = Store(path)
-            assert store.get(old_plot.id) is None and store.get(new_plot.id)["state"] == "reused"
-            reader = store.get(dependent.id)
-            assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
     elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:

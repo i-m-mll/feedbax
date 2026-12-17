@@ -234,6 +234,8 @@ pub enum TicketFault {
     HostDisconnected,
     #[serde(rename = "host_unanswered")]
     HostUnanswered,
+    #[serde(rename = "refused")]
+    Refused,
 }
 
 impl TicketFault {
@@ -257,6 +259,7 @@ impl TicketFault {
             Self::HostUnanswered => {
                 "Studio's run service stopped answering; what it was asked may have been done."
             }
+            Self::Refused => "{text}",
         }
     }
 }
@@ -277,10 +280,13 @@ pub struct TicketReady {
     pub source: Option<HostSource>,
 }
 
-/// Why the ticket was refused: its refusal's code as the fault, and the refusal's other members.
+/// Why the ticket was refused. For a refusal in `TICKET_CODES`, its code as the fault and its other members; for any
+/// other, ``refused`` as the fault, its sentence as ``text``, and its code and other members.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct TicketRefused {
     pub fault: TicketFault,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(flatten)]
     pub members: serde_json::Map<String, serde_json::Value>,
 }

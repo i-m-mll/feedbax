@@ -76,9 +76,9 @@ def test_a_job_hands_its_operations_over_in_memory_with_the_digests_of_one_job_e
             return open_input(store, member, stack, held)
 
         monkeypatch.setattr(light_worker, "_open_input", counted)
-        outcomes = run_job(session.store, _steps(view, reversed(receipts)), "fused", scratch=_no_scratch)
+        outcomes = run_job(session.store, _steps(view, reversed(receipts)), scratch=_no_scratch)
 
-    assert {request: _digests(outcome.products) for request, outcome in outcomes.items() if isinstance(outcome, Made)} == {
+    assert {request: _digests(outcome.write()) for request, outcome in outcomes.items() if isinstance(outcome, Made)} == {
         receipt.request.id: _digests(receipt.products) for receipt in receipts
     }
     assert opened and all(request.startswith("evaluate:") for request in opened), opened
@@ -104,13 +104,13 @@ def test_a_failed_operation_fails_its_readers_and_the_rest_of_the_job_is_answere
             return run_operation(operation, parameters, *args, **kwargs)
 
         monkeypatch.setattr(light_worker, "run_operation", summary_fails)
-        outcomes = run_job(session.store, steps, "partial", scratch=_no_scratch)
+        outcomes = run_job(session.store, steps, scratch=_no_scratch)
 
-    made = {request: _digests(outcome.products) for request, outcome in outcomes.items() if isinstance(outcome, Made)}
+    made = {request: _digests(outcome.write()) for request, outcome in outcomes.items() if isinstance(outcome, Made)}
     (align,) = made
     assert made == {align: _digests(receipts[align].products)}
     assert len(outcomes) == 4 and {
-        outcome.error["message"] for outcome in outcomes.values() if isinstance(outcome, Failed)
+        outcome.error["detail"] for outcome in outcomes.values() if isinstance(outcome, Failed)
     } == {"Failing on purpose."}
 
 
@@ -172,11 +172,11 @@ def test_a_job_that_does_not_fit_runs_in_blocks_of_replicates_only_where_it_maps
         return run_operation(*args, **kwargs)
 
     monkeypatch.setattr(light_worker, "run_operation", counted)
-    whole = run_job(store, steps, "whole", scratch=_no_scratch)
+    whole = run_job(store, steps, scratch=_no_scratch)
     assert len(ran) == 2
     with _granting_least(monkeypatch) as claims:
-        cut = run_job(store, steps, "cut", scratch=_no_scratch)
+        cut = run_job(store, steps, scratch=_no_scratch)
     ((need, least),) = claims
     assert len(ran) == 2 + 2 * blocks and (least < need) == (blocks > 1)
     assert set(whole) == set(cut) == {second}
-    assert _digests(cut[second].products) == _digests(whole[second].products)
+    assert _digests(cut[second].write()) == _digests(whole[second].write())

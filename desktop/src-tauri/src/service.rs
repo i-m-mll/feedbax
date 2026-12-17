@@ -1562,6 +1562,7 @@ mod tests {
     fn refused(fault: TicketFault, members: Value) -> Fault {
         Fault::Refused(crate::contracts::TicketRefused {
             fault,
+            text: None,
             members: serde_json::from_value(members).unwrap(),
         })
     }
@@ -1653,6 +1654,19 @@ mod tests {
                 json!({"log": "/home/host/host.log"})
             ))]
         );
+
+        let service = Service::start();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"refused","text":"A value is needed here.","code":"value_missing"}"#)
+            .unwrap();
+        let shown = Fault::Refused(crate::contracts::TicketRefused {
+            fault: TicketFault::Refused,
+            text: Some("A value is needed here.".into()),
+            members: serde_json::from_value(json!({"code": "value_missing"})).unwrap(),
+        });
+        assert_eq!(shown.to_string(), "A value is needed here.");
+        assert_eq!(service.open(Duration::ZERO, |_| {}), [Step::Refuse(shown)]);
     }
 
     #[test]

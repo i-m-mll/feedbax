@@ -253,7 +253,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         assert analyzed.disposition == "admitted", analyzed.reason
         row = terminal(probe.host, analyzed.job_id, "succeeded")
         store = ImmutableArtifactBlobProvider(local.store_path)
-        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["answer"]["receipt"])).receipt
         (product,) = receipt.products["weight"]
         with open_stored_dataset(store, dataset_member(product)) as data:
             assert data.data("weight").item() == pytest.approx(3.0)  # one, plus one per update through update 2
@@ -276,7 +276,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
             item = launch(probe.jobs, local, step, f"local-{step}-after-resume")
             assert item.disposition == "admitted", item.reason
             row = terminal(probe.host, item.job_id, "succeeded")
-            receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+            receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["answer"]["receipt"])).receipt
             (product,) = receipt.products["weight"]
             with open_stored_dataset(store, dataset_member(product)) as data:
                 assert np.asarray(data.data("weight")).ravel().tolist() == pytest.approx(weights)
@@ -726,7 +726,7 @@ def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_pat
         assert run("outside", "unsaved")["unsaved"].reason == first["unsaved"].reason
 
         store = ImmutableArtifactBlobProvider(local.store_path)
-        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(rows["series"]["outcome"]["store_success"])).receipt
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(rows["series"]["answer"]["receipt"])).receipt
         (product,) = receipt.products["weight"]
         with open_stored_dataset(store, dataset_member(product)) as data:
             assert data.data("update").tolist() == [2, 4]

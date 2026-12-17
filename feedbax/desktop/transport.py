@@ -40,7 +40,7 @@ from feedbax.process_state import Use
 from feedbax.process_usage import process_usage
 from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations
 from feedbax.contracts.refusal import (
-    DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
+    DesktopUnauthorised, NoScriptedWindows, ProjectInvalid, Refused, ServiceStopping,
     TicketNeedsOneChoice, WindowMustReconnect,
 )
 from feedbax.web.boundary import CLIENT_GONE, refused_response
@@ -310,7 +310,9 @@ async def _refused_last(states: AsyncIterator[dict]) -> AsyncGenerator[dict]:
             yield state
         return
     except Refused as error:
-        refusal = error if all(item.code in TICKET_CODES for item in error.refusals) else Refused(ProjectFolderGone())
+        refusal = error
+        if (code := error.refusals[0].code) not in TICKET_CODES:
+            _LOG.info("Studio refused to open a project: %s", code)
     except (OSError, ValueError) as error:
         _LOG.info("Could not open Studio project: %s", error)
         refusal = Refused(ProjectInvalid(detail=str(error)))

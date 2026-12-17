@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
     from feedbax.project_folder import CapturedPlan, SettledProjectPlan
-    from feedbax.contracts.refusal import Refusal, Refused
+    from feedbax.contracts.refusal import Refusal, Refused, RunNamer
+    from feedbax.planner.project_plan import ProjectPlan
     from feedbax.web.services.project_plan import ProjectPlanRead
 
 EXIT_CODES = (
@@ -65,6 +66,10 @@ PROJECT_COMMANDS = {
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
         configure="configure_resume_parser", execute="resume_saved_project", intermixed=True,
+    ),
+    "stop": ProjectCommand(
+        "stop", "Stop the live attempts of saved rows, saving a checkpoint first, or at once with --force.",
+        configure="configure_stop_parser", execute="stop_saved_project", intermixed=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
@@ -119,6 +124,8 @@ class CommandBackend:
     environment: Mapping[str, str]
     using: ExitStack = field(default_factory=ExitStack)
     """Ends with the command, and holds each project it opened as in use."""
+    planned: Callable[[ProjectPlan], None] = lambda plan: None
+    """Hears each plan the command reads, so that what it prints names runs as that plan does."""
 
     def read_project(
         self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
@@ -130,7 +137,9 @@ class CommandBackend:
         names no step. ``status`` hears what the read waits for."""
         project = self.open_project(project_dir)
         revision, steps = self._asked_steps(project, selectors, variants, status)
-        return self.state.project_plan.read(project, revision=revision, steps=steps, exact=True, status=status)
+        view = self.state.project_plan.read(project, revision=revision, steps=steps, exact=True, status=status)
+        self.planned(view.settled.plan)
+        return view
 
     def compile_steps(
         self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
@@ -140,7 +149,9 @@ class CommandBackend:
         saved result or job is read. The plan may hold other steps, already compiled."""
         project = self.open_project(project_dir)
         revision, steps = self._asked_steps(project, selectors, variants, status)
-        return self.state.project_folders.read_plan(project, revision=revision, steps=steps)
+        settled = self.state.project_folders.read_plan(project, revision=revision, steps=steps)
+        self.planned(settled.plan)
+        return settled
 
     def captured_plan(
         self, project_dir: Path, *, status: Callable[[str], None] = lambda text: None,
@@ -251,6 +262,12 @@ class CommandOutput:
         self.json = json
         self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
+        self.namer: RunNamer | None = None
+        """How a refusal's runs are named: as `feedbax status` names them in the plan the command last read."""
+
+    def name_runs(self, namer: RunNamer) -> None:
+        """Name each run a refusal names from now on by ``namer``."""
+        self.namer = namer
 
     def write(self, line: str) -> None:
         if not self.json:
@@ -268,7 +285,7 @@ class CommandOutput:
         """Write why the command cannot be carried out, each refusal as its record with ``--json``, and return 2."""
         for refusal in refusals:
             print(
-                refusal.model_dump_json() if self.json else f"feedbax {self.command}: {refusal.line()}",
+                refusal.model_dump_json() if self.json else f"feedbax {self.command}: {refusal.line(self.namer)}",
                 file=self.stderr,
             )
         return 2
@@ -292,7 +309,7 @@ class CommandOutput:
 
     def row_problem(self, problem: Refusal) -> None:
         """Write a Problem: its line, or its record with ``--json``."""
-        print(problem.model_dump_json() if self.json else problem.line(), file=self.stderr)
+        print(problem.model_dump_json() if self.json else problem.line(self.namer), file=self.stderr)
 
 
 def add_home_argument(parser: argparse.ArgumentParser) -> None:
@@ -447,15 +464,34 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
         project_argument(command)
 
 
+class _InProject(argparse.Action):
+    """An argument that names something of one project, which is the one in the working directory unless
+    ``--project-dir`` names another."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        setattr(namespace, self.dest, values)
+        if values is not None and namespace.project_dir is None:
+            namespace.project_dir = Path(".")
+
+
 def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="jobs_command", required=True)
     dismiss = commands.add_parser(
-        "dismiss", help="Dismiss a finished job, as the Activity panel does, or a run whose machine opening failed.",
+        "dismiss",
+        help="Dismiss a finished job, or every finished job of the project, as Activity does, or a run whose machine "
+        "opening failed.",
     )
     dismissed = dismiss.add_mutually_exclusive_group(required=True)
-    dismissed.add_argument("id", nargs="?", help="The job's id.")
-    dismissed.add_argument("--run", help="The run's name, as `feedbax run` takes it, whose machine opening failed.")
-    dismiss.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    dismissed.add_argument("id", nargs="?", action=_InProject, help="The job's id.")
+    dismissed.add_argument(
+        "--all", action="store_true",
+        help="Dismiss every finished job not yet dismissed, of every project or of the one --project-dir names "
+        "(Dismiss All Runs).",
+    )
+    dismissed.add_argument(
+        "--run", action=_InProject, help="The run's name, as `feedbax run` takes it, whose machine opening failed.",
+    )
+    dismiss.add_argument("--project-dir", type=Path, default=None, help=_PROJECT_DIR_HELP)
     dismiss.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
     )
@@ -574,6 +610,18 @@ def configure_resume_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
     add_until_argument(parser)
     parser.add_argument("--label", help="Label the attempts (default: FEEDBAX_ACTOR_LABEL).")
+    add_home_argument(parser)
+
+
+def configure_stop_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory. Use . before selectors for the current project.",
+    )
+    parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
+    parser.add_argument(
+        "--force", action="store_true", help="Stop at once, without saving a checkpoint (default: save one first).",
+    )
     add_home_argument(parser)
 
 
@@ -789,13 +837,18 @@ def run_project_command(
     import shlex
 
     from feedbax import phases
+    from feedbax.bin.project_plan import run_namer
     from feedbax.planner.compile_session import answering
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
     with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
         execute = getattr(import_module(f"feedbax.bin.{command.module}"), command.execute)
         with ExitStack() as using:
-            return answered(output, lambda: execute(args, output, CommandBackend(state, cwd, environment, using)))
+            return answered(output, lambda: execute(
+                args, output, CommandBackend(
+                    state, cwd, environment, using, planned=lambda plan: output.name_runs(run_namer(plan)),
+                ),
+            ))
 
 
 def _usage_error(

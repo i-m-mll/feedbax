@@ -8,7 +8,9 @@ record names it.
 
 A held output is released when nothing needs it (`HeldOutputs.release`). It is needed while a job that may still run
 reads its request (`feedbax.host.bindings`), or while a viewer holds the request. A viewer hold lasts `HOLD_SECONDS`
-from its last renewal, and does not expire while a job of its request is live.
+from its last renewal, and does not expire while a job of its request is live. A release reads only the outputs whose
+need may have ended since the last one: those installed, those whose last reader stopped reading them, and those whose
+viewer hold ended (`_PENDING`); the first release after the Host opens reads every one.
 """
 
 from __future__ import annotations
@@ -46,6 +48,24 @@ _READ_FAILED = f"""EXISTS (
 )"""
 _VIEWED = "EXISTS (SELECT 1 FROM viewer_holds hold WHERE hold.store_id = held.store_id AND hold.request = held.request)"
 _NEEDED = f"({_READ} OR {_VIEWED})"
+_PENDING = """
+CREATE TEMP TABLE IF NOT EXISTS held_pending (
+    store_id TEXT NOT NULL, request TEXT NOT NULL, PRIMARY KEY (store_id, request)
+) WITHOUT ROWID;
+CREATE TEMP TRIGGER IF NOT EXISTS held_installed AFTER INSERT ON main.held_outputs BEGIN
+    INSERT OR IGNORE INTO held_pending VALUES (NEW.store_id, NEW.request);
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS held_unread AFTER DELETE ON main.job_reads WHEN EXISTS (
+    SELECT 1 FROM main.held_outputs WHERE store_id = OLD.store_id AND request = OLD.request
+) BEGIN
+    INSERT OR IGNORE INTO held_pending VALUES (OLD.store_id, OLD.request);
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS held_unviewed AFTER DELETE ON main.viewer_holds BEGIN
+    INSERT OR IGNORE INTO held_pending VALUES (OLD.store_id, OLD.request);
+END;
+"""
+"""The outputs whose need may have ended since the last release, kept by this connection's triggers in its own
+transactions: one installed, one whose reader's read ended, one whose viewer hold ended."""
 
 
 def held_requests(db: sqlite3.Connection, store_id: str, requests: Iterable[str]) -> HeldRequests:
@@ -80,9 +100,9 @@ class HeldOutputs:
         self.db = db
         self.root = root
         self.clock = clock
-        self.changed = True
-        """Whether a job ended, a run was dismissed, a viewer hold lapsed or the Host started since the last
-        `release`."""
+        self.everything = True
+        """Whether the next `release` reads every held output: none has since the Host opened."""
+        self.db.executescript(_PENDING)
         self.deadline: float | None = None
         """When the next viewer hold that no live job keeps lapses; None when it is not known."""
         self.replaced: set[str] = set()
@@ -128,7 +148,6 @@ class HeldOutputs:
         )
         if earlier is not None and earlier[0] != sha256:
             self.replaced.add(earlier[0])
-            self.changed = True
 
     def hold(self, store_id: str, request: str) -> dict[str, dict[str, str]]:
         """Place or renew a viewer's hold on the outputs of `request` in the Store `store_id`, held or still to be
@@ -154,19 +173,33 @@ class HeldOutputs:
         """End the viewer hold on the output of `request`, so that the release rule alone decides whether it is
         kept. Run inside the caller's transaction."""
         self.db.execute("DELETE FROM viewer_holds WHERE store_id=? AND request=?", (store_id, request))
-        self.changed = True
+
+    def ended(self, job: str, store_id: str | None) -> None:
+        """Note that the job ``job`` of the Store ``store_id`` ended, so that the next `release` expires a lapsed viewer
+        hold its live job kept. Run inside the caller's transaction."""
+        self.db.execute(
+            """INSERT OR IGNORE INTO held_pending SELECT hold.store_id, hold.request
+               FROM main.job_requests r CROSS JOIN main.viewer_holds hold ON hold.store_id = ? AND hold.request = r.request
+               WHERE r.job = ?""",
+            (store_id, job),
+        )
 
     def due(self) -> bool:
-        """Whether `release` has anything to do: a job ended, a run was dismissed, or a viewer hold may have lapsed."""
-        return self.changed or self.deadline is None or self.clock() >= self.deadline
+        """Whether `release` has anything to do: the Host opened, an output's need may have ended, an object was
+        replaced, or a viewer hold may have lapsed."""
+        return (
+            self.everything or bool(self.replaced) or self.deadline is None or self.clock() >= self.deadline
+            or self.db.execute("SELECT EXISTS (SELECT 1 FROM temp.held_pending)").fetchone()[0]
+        )
 
     def _expire(self) -> None:
         """Delete each viewer hold renewed more than `HOLD_SECONDS` ago whose request has no live job, and note when
-        the next one lapses."""
+        the next one lapses. The holds are those viewers renewed within `HOLD_SECONDS` and those live jobs keep."""
         lapsed = self.clock() - HOLD_SECONDS
         self.db.execute(
             f"""DELETE FROM viewer_holds WHERE renewed <= ? AND NOT EXISTS (
-                SELECT 1 FROM jobs WHERE jobs.store_id = viewer_holds.store_id AND jobs.request = viewer_holds.request
+                SELECT 1 FROM job_requests r INDEXED BY job_requests_open CROSS JOIN jobs ON jobs.id = r.job
+                WHERE r.request = viewer_holds.request AND r.open AND jobs.store_id = viewer_holds.store_id
                 AND jobs.state IN {LIVE}
             )""",
             (lapsed,),
@@ -175,17 +208,22 @@ class HeldOutputs:
         self.deadline = earliest + HOLD_SECONDS if earliest is not None else float("inf")
 
     def release(self) -> list[tuple[str, str, str, str]]:
-        """Delete every lapsed viewer hold and every held output that nothing needs, appending a `RELEASED` event on
-        its producing job in the same transaction, then each object no record names any longer, replaced ones
-        included; return the (Store id, request, role, name) of each output deleted."""
+        """Delete every lapsed viewer hold and every held output that nothing needs of those whose need may have
+        ended, appending a `RELEASED` event on its producing job in the same transaction, then each object no record
+        names any longer, replaced ones included; return the (Store id, request, role, name) of each output deleted."""
         with self.db:
             self._expire()
+            candidates = "held_outputs held" if self.everything else (
+                "temp.held_pending pending CROSS JOIN held_outputs held "
+                "ON held.store_id = pending.store_id AND held.request = pending.request"
+            )
             released = self._delete(self.db.execute(
-                f"SELECT store_id, request, role, name, sha256, job FROM held_outputs held WHERE NOT {_NEEDED}"
+                f"SELECT held.store_id, held.request, role, name, sha256, job FROM {candidates} WHERE NOT {_NEEDED}"
             ).fetchall())
+            self.db.execute("DELETE FROM temp.held_pending")
         self._unlink({row[4] for row in released} | self.replaced)
         self.replaced.clear()
-        self.changed = False
+        self.everything = False
         return [tuple(row[:4]) for row in released]
 
     def drop_gone(self, store_id: str, request: str, outputs: Iterable[str]) -> None:
@@ -198,7 +236,6 @@ class HeldOutputs:
         wanted = set(outputs)
         gone = [row for row in rows if f"{row[2]}/{row[3]}" in wanted and not self._path(row[4]).exists()]
         self._delete(gone)
-        self.changed = True
 
     def _delete(self, rows: list[tuple]) -> list[tuple]:
         """Delete the records `rows` (Store id, request, role, name, digest, job), each producing job recording a
@@ -232,7 +269,7 @@ class HeldOutputs:
             self.db.executemany(
                 "DELETE FROM held_outputs WHERE sha256=?", [(digest,) for digest in recorded - present],
             )
-        self.changed = True
+        self.everything = True
 
     def _objects(self) -> Iterator[Path]:
         objects = self.root / "artifacts" / "sha256"

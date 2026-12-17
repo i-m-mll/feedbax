@@ -197,7 +197,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
         product = request["result"]["products"]["pca"]
         receipt = next(item for item in items if "/elements/" not in item["run_key"])
         store = ImmutableArtifactBlobProvider(folders.root / name / "results")
-        rollout = job_row(inline_host, receipt["job_id"])["outcome"]["store_success"]
+        rollout = job_row(inline_host, receipt["job_id"])["answer"]["receipt"]
         published = SuccessView(store).read_success(ContentObjectRef.model_validate(rollout)).receipt
         with open_stored_dataset(store, dataset_member(next(item for item in published.products["states"] if item.name == _DELAY_STATE))) as states:
             samples = np.asarray(states.data(_DELAY_STATE))

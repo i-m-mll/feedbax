@@ -36,7 +36,7 @@ from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
-    GPU_COMPUTE_SLOTS, StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioTrainMetricInterval,
 )
 from feedbax.contracts.expression_registry import FunctionInfo
@@ -46,7 +46,9 @@ from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_storage import stored_project_value
 from feedbax.contracts.refusal import Refusal, RefusalKind, SlotKind, declared_refusals
 from feedbax.contracts.report_document import ReportDocument
-from feedbax.contracts.service import ProjectTicketReady, ServicePaths, TicketOpening, TicketReady, TicketRefused
+from feedbax.contracts.service import (
+    SHOWN_FAULT, SHOWN_TEMPLATE, ProjectTicketReady, ServicePaths, TicketOpening, TicketReady, TicketRefused,
+)
 from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
 from feedbax.contracts.studio_field import StudioFieldView
@@ -91,7 +93,7 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # body, every declared refusal, authored documents the page reads from files, the rules process's records, and the
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo, StudioRemovedName,
@@ -559,7 +561,7 @@ def generate_rust() -> str:
         *SHELL_ROOTS,
     ))
     definitions = TypeAdapter(tuple[tuple(roots)]).json_schema(mode="validation")["$defs"]
-    templates = {code: record.template for code, record in declared_refusals().items()}
+    templates = {code: record.template for code, record in declared_refusals().items()} | {SHOWN_FAULT: SHOWN_TEMPLATE}
     paths = {id: operation.path for id, operation in SERVICE.items()}
     commands = {id: operation.command for id, operation in SHELL_OPERATIONS.items()}
     constants = {

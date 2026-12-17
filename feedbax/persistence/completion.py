@@ -42,9 +42,9 @@ def read_bound_inputs() -> JobInputs:
 
 
 def refused_error(refused: Refused | Unreadable) -> dict:
-    """A job's error for the first refusal of ``refused``: its code, its parameters and its text."""
+    """A job's failure for the first refusal of ``refused``: its record."""
     refusal = refused.refusal if isinstance(refused, Unreadable) else refused.refusals[0]
-    return refusal.model_dump(mode="json") | {"message": refusal.text()}
+    return refusal.model_dump(mode="json")
 
 
 def completion_checkpoint(root: Path, checkpoint: dict) -> PublishedTrainingCheckpoint:

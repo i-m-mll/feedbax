@@ -19,6 +19,7 @@ from tests.support.host import admit, held_until_released, inline_job, job_row, 
 from tests.support.open_requests import PRODUCER, PROJECT, CountedHost, launch, open_requests
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
+from tests.support.host_rows import job_rows
 
 TRAIN = "train:on-a-machine"
 
@@ -92,8 +93,7 @@ def _database(path, *jobs: str) -> Store:
     store = Store(path)
     with store.db:
         for job in jobs:
-            store.db.execute(
-                "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES (?, 'p', ?, '{}', 'compute', '{}', 'stopped')",
+            job_rows(store.db).execute("INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES (?, 'p', ?, '{}', 'compute', '{}', 'stopped')",
                 (job, TRAINED),
             )
             store.db.execute(
@@ -111,7 +111,7 @@ class _ReplacedHost:
     def jobs_snapshot(self, **_):
         return {
             "cursor": {"instance": self.store.instance, "position": self.store.head()},
-            "jobs": [dict(row) | {"edges": [], "data": {}} for row in self.store.db.execute("SELECT id, request, state FROM jobs")],
+            "jobs": [dict(row) | {"edges": [], "data": {}} for row in job_rows(self.store.db).execute("SELECT id, request, state FROM job_rows")],
             "requests": [TRAINED],
         }
 
@@ -194,10 +194,13 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
 
     def job(store: Store, name: str, request: str, parent: str) -> None:
         store.insert_queued({
-            "id": name, "project": PROJECT, "store_id": opened.store_id, "request": request, "slot": "compute",
+            "id": name, "project": PROJECT, "store_id": opened.store_id, "requests": {request: "kept"}, "slot": "compute",
             "launch": json.loads(launch(opened.store, 10)), "data": {"manifest_root": opened.store},
-        })
-        store.db.execute("INSERT INTO edges(job, parent, publication) VALUES (?, ?, 'key')", (name, parent))
+        }, None)
+        store.db.execute(
+            "INSERT INTO edges(job, parent, request, publication) SELECT ?1, ?2, request, 'key' FROM job_requests WHERE job=?2",
+            (name, parent),
+        )
 
     def bind(store: Store) -> None:
         store.db.execute(
@@ -249,7 +252,8 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
         "succeed with a held output": hold,
         "reuse": lambda store: store.finished(store.get("reader-0"), {"outcome": "reused", "retained_attempt": "ended-0"}),
         "fail": lambda store: store.finished(store.get("reader-3"), {"outcome": "failed"}),
-        "dismiss": lambda store: store.record_put("activity/seen/reader-3", {"seen": True}),
+        "dismiss": lambda store: store.see(["reader-3"]),
+        "dismiss all": lambda store: store.see_all(PROJECT),
         "release": release,
         "admit again": lambda store: job(store, "again", "evaluate:reader-3", "producer"),
         "submit a new job": submit("new", new("row-held-1", "evaluate:late-2")),

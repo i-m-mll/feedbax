@@ -17,7 +17,7 @@ from feedbax.contracts.jobs import (
     RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent,
     RunPodMachine, RunPodMachineAdded, RunPodMachineOffers, RunPodNoAccount, StopMode, StudioActivityJob,
     StudioJobEvent, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote, StudioSpendingChange,
-    StudioVenueStream,
+    StudioSubmissionActor, StudioVenueStream,
 )
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.request_refs import RequestId
@@ -81,6 +81,7 @@ class Resume(StrictModel):
     token: str
     until: int | None
     guards: tuple[Guard, ...]
+    actor: StudioSubmissionActor
 
 
 class Job(StrictModel):
@@ -200,6 +201,7 @@ def stop_remote_runs(backend: Backend, request: Stop) -> Stopped:
 def resume_remote_run(backend: Backend, request: Resume) -> ActivityJob:
     return ActivityJob(job=backend.remote_runs_owner.resume(
         backend.job_service, request.run, request.job_id, request.token, until=request.until, guards=request.guards,
+        actor=request.actor,
     ))
 
 

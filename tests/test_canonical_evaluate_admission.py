@@ -253,7 +253,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         assert row["request"] == by_key[key].request_id
         (edge,) = row["edges"]
         assert edge["job_id"] == source.job_id and edge["authenticated_completion"]
-        assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
+        assert edge["binding"]["terminal"]["receipt"] == trained["answer"]["receipt"]
         outcomes[key] = jobs.read_evaluation_result(store=root, job_id=item.job_id)
 
     joined = ProjectPlanService(folders, jobs).read(project, revision=plan.revision)
@@ -399,7 +399,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert not observation_job["edges"]
     (admitted,) = host.jobs(job_id=observation_attempt.job_id, include_launch=True)
     terminal = admitted["launch"]["payload"]["canonical_request"]["terminal"]
-    assert terminal["receipt"] == trained["outcome"]["store_success"]
+    assert terminal["receipt"] == trained["answer"]["receipt"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     with observation_result.open(observation_result.outputs) as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA

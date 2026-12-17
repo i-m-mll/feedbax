@@ -120,7 +120,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         assert control_row["state"] == "succeeded", control_row["outcome"]
         control_store = ImmutableArtifactBlobProvider(control_plan.store_path)
         control = SuccessView(control_store).read_owned_success(
-            ContentObjectRef.model_validate(control_row["outcome"]["store_success"]),
+            ContentObjectRef.model_validate(control_row["answer"]["receipt"]),
         ).receipt
 
         # The prefix trains here: a Train collected from a machine keeps no checkpoint a second machine could start from.

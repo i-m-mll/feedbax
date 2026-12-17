@@ -13,7 +13,7 @@ import {
 } from '@/api/studioAuthoring';
 import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  problemPackage, studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioStep,
+  problemPackage, studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioRunFailure, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -24,7 +24,7 @@ import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas
 import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/StepInsertMenu';
 import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type RunMention } from '@/components/pipeline/StudioRuns';
 import type { RunMenu, StepMenu } from '@/components/pipeline/CommandContextMenu';
-import type { ActivityResultState } from '@/components/activity/StudioActivity';
+import { useDismissAllRuns, type ActivityResultState } from '@/components/activity/StudioActivity';
 import { StudioLongRunConfirmation, StudioMachineApproval, studioRunMachineControl } from '@/components/pipeline/StudioRunMachine';
 import { SweepExceptions } from '@/components/pipeline/SweepExceptions';
 import { useDrawerSections, useFieldFocus, type FieldFocusRequest } from '@/features/projectWindow/DrawerForms';
@@ -287,6 +287,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const reachable = connectionKind !== 'unreachable';
   const queries = useQueryClient();
   const actions = useStudioJobActions();
+  const dismissAllRuns = useDismissAllRuns().command;
   const [windowState, setWindowState, windowEdited] = useProjectWindowState(saved.project_id);
   const drawerSections = useDrawerSections(windowState, setWindowState);
   const setShown = useSetShown(windowState, setWindowState);
@@ -1155,8 +1156,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const confirmLong = (refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void) =>
     setLongConfirmation({ runs: longRuns(refusal), start: (runs) => start([...confirmed, ...runs]) });
   const sideRuns = useSideRuns({
-    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], earlier: jobs.data?.earlier ?? 0,
-    unreadable: jobs.data?.unreadable ?? [], applies, busy, refusal, perform,
+    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
     reads: sideRunStep && { checked: [sideRunStep.id] },
@@ -1322,7 +1322,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const runOf = new Map(attempts.map(({ job_id, run }) => [job_id, run]));
     void perform(async () => {
       const result = await actions.stop([...runOf.keys()], mode);
-      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, error.message] as const] : []);
+      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, studioRunFailure(error)] as const] : []);
       if (refused.length) setRefusal({ kind: 'runs', reasons: Object.fromEntries(refused) });
     }, refuseRuns([...runOf.values()]));
   }
@@ -2482,6 +2482,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }),
     ...sideRuns.runCommands ?? runCommands,
     ...sideRuns.commands,
+    dismissAllRuns,
     windowState.mode !== 'map' && focusView === 'results' && stoppedNewStep ? stoppedNewStep : nextStep,
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.

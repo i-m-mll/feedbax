@@ -206,7 +206,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
                 store, released, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings,
                 summaries=summaries,
             ),
-            args, output, keep_removed(text.configuration.settings),
+            args, output, keep_removed(text.configuration.settings), host,
         )
     host_jobs = ()
     if args.host_db is not None:
@@ -229,7 +229,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         store, selection, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings,
         labels=_labels(host, text.root.name, set(selection.requests.values())), summaries=summaries,
     )
-    return _decide(planned, args, output, keep_removed(text.configuration.settings))
+    return _decide(planned, args, output, keep_removed(text.configuration.settings), host)
 
 
 def _labels(host, project: str, requests: set[str]) -> dict[str, str]:
@@ -390,8 +390,9 @@ def _plan_json(plan) -> dict:
     }
 
 
-def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, keep_removed) -> int:
-    """Show the plan, or apply it when ``--apply`` names it."""
+def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, keep_removed, host) -> int:
+    """Show the plan, or apply it when ``--apply`` names it and name to ``host`` the attempts it retired."""
+    from feedbax.persistence.liveness import forget_on_host
     from feedbax.persistence.retirement import PlanChanged, RetirementRefused, apply_retirement
 
     store = planned.store
@@ -412,6 +413,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
     except RetirementRefused as refused:
         _show_plan(replace(planned, refusals=refused.refusals), output, keep_removed)
         return 2
+    forget_on_host(host, store, (item.attempt for item in record.plan.attempts))
     _show_record(store, record, output)
     return 0
 

@@ -24,7 +24,7 @@ pytestmark = pytest.mark.real_process(
 
 def _start(host, control, *names):
     """Admit one job per name and return each one's claim: its whole need and its least, with what it holds."""
-    jobs = [Job(name, "project", name, memory_worker.launch(control, REPLICATES, TRIALS)) for name in names]
+    jobs = [Job(name, "project", {name: "kept"}, memory_worker.launch(control, REPLICATES, TRIALS)) for name in names]
     admit(host, "-".join(names), *jobs)
     claims = {}
     for name in names:
@@ -81,8 +81,7 @@ def test_a_claim_whose_least_exceeds_the_pool_fails_with_the_problem_and_runs_no
     local_host.memory(limit=least // 2)
     memory_worker.claim(tmp_path, "alone")
     failed = wait_until(lambda: job_row(local_host, "alone", "failed"))
-    assert failed["outcome"]["error"]["code"] == memory.REFUSED_CODE
-    assert failed["outcome"]["error"]["message"] == memory.Refused(needed=least, budget=least // 2).error()["message"]
+    assert failed["outcome"]["error"] == {"code": memory.REFUSED_CODE, "needed": least, "budget": least // 2}
     assert not (tmp_path / "alone.ran").exists()
 
 

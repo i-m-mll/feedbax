@@ -31,9 +31,9 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.request_refs import RequestId, RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
-    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioEarlierJobs, StudioJobSnapshot, StudioJobStopItem,
+    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
-    StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
+    StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioSubmissionActor, StudioVenueStream,
     RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
     RunPodEmailCodeSent, RunPodMachine, RunPodMachineAdded, RunPodMachineOffer, RunPodMachineOffers,
     RunPodNoAccount,
@@ -175,7 +175,7 @@ class RemoteRunsOwner(Protocol):
 
     def resume(
         self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
-        guards: tuple[Guard, ...],
+        guards: tuple[Guard, ...], actor: StudioSubmissionActor,
     ) -> StudioActivityJob | None:
         """Resume as ``run`` on the machine to update ``until`` under ``guards``, or None when the job is not on a reachable
         machine.
@@ -1029,9 +1029,9 @@ class StudioRemoteRuns:
         snapshot = observed[2] if observed is not None else None
         custody = history.custody(session_id)
         succeeded = {
-            str(row["id"]): ContentObjectRef.model_validate(outcome["store_success"]).sha256
+            str(row["id"]): ContentObjectRef.model_validate(answer["receipt"]).sha256
             for row in (snapshot["jobs"] if snapshot is not None else ())
-            if row["state"] == "succeeded" and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
+            if row["state"] == "succeeded" and isinstance(answer := row.get("answer"), dict) and "receipt" in answer
         }
         collected = {job for job, sha256 in succeeded.items() if custody.get(job) == sha256}
         if off:
@@ -1132,7 +1132,7 @@ class StudioRemoteRuns:
                 pending.update(
                     str(row["id"]) for row in snapshot["jobs"]
                     if row["state"] == "succeeded" and row["id"] not in state["collections"]
-                    and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
+                    and isinstance(answer := row.get("answer"), dict) and "receipt" in answer
                 )
                 activity = local_jobs.project_venue_activity(
                     snapshot["jobs"], pending=pending, collected=set(state["collections"]),
@@ -1356,7 +1356,7 @@ class StudioRemoteRuns:
 
     def resume(
         self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
-        guards: tuple[Guard, ...],
+        guards: tuple[Guard, ...], actor: StudioSubmissionActor,
     ) -> StudioActivityJob | None:
         if self._continuing(job_id):
             raise JobConflict("This run is already resuming on a machine.")
@@ -1364,7 +1364,7 @@ class StudioRemoteRuns:
         if found is None or not found[0].reachable:
             return None
         return JobService(self._session(found[0]).host, local.registries).resume(
-            run, job_id, token, until=until, guards=guards,
+            run, job_id, token, until=until, guards=guards, actor=actor,
         )
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
@@ -1590,9 +1590,9 @@ class ProjectRemoteRuns:
         )
         return remote_snapshot(state, held, local, project=project, now_ms=time_ns() // 1_000_000)
 
-    def earlier(self, rows: StudioEarlierJobs) -> StudioEarlierJobs:
-        """``rows`` as ``snapshot`` gives them to a window that shows the machines."""
-        return rows.model_copy(update={"jobs": without_continued_resume(self._read(), rows.jobs)})
+    def listed(self, jobs: Sequence[StudioActivityJob]) -> list[StudioActivityJob]:
+        """``jobs`` of this Mac as ``snapshot`` gives them to a window that shows the machines."""
+        return without_continued_resume(self._read(), jobs)
 
     def plan_facts(
         self, reviewed: SettledProjectPlan,
@@ -1749,21 +1749,23 @@ class ProjectRemoteRuns:
 
     def resume(
         self, local: JobService, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard],
-        until: int | None = None,
+        until: int | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioActivityJob:
-        """Resume attempt ``job_id`` as ``run``: on the machine that holds it, or else here."""
+        """Resume attempt ``job_id`` as ``run``, admitted for ``actor``: on the machine that holds it, or else here."""
         state = self._read()
         if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
         held = {str(item.attempt["id"]): item.attempt for item in self._held(run.project, run.store)}
         if any(job.job_id == job_id for machine in state.machines for job in machine.jobs):
-            resumed = self.owner.resume(local, run, job_id, token, until=until, guards=tuple(guards))
+            resumed = self.owner.resume(local, run, job_id, token, until=until, guards=tuple(guards), actor=actor)
             if resumed is not None:
                 return resumed
             if job_id not in held:
                 # Its machine does not answer and has not reported how it ended: it may still be running there.
                 raise job_missing(job_id)
-        return local.resume(run, job_id, token, until=until, guards=guards, over=_admitted_over(held.get(job_id)))
+        return local.resume(
+            run, job_id, token, until=until, guards=guards, actor=actor, over=_admitted_over(held.get(job_id)),
+        )
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)

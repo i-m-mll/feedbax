@@ -18,13 +18,13 @@ from pathlib import Path
 from typing import Protocol
 
 from .delivery import Delivery
-from .io import EVIDENCE_FILE, GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
+from .io import GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, receive, write_json
 from .jax_cache import install_when_imported
 from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT
 from .source_roster import SourceRoster
 
 MAX_DELIVERIES = 50
-MAX_PEAK_RSS_BYTES = 2 * 2**30
+MAX_RESIDENT_BYTES = 2 * 2**30
 
 
 def _sources() -> dict[Path, tuple[int, int]]:
@@ -185,9 +185,13 @@ class Process:
     def retirement(self, threads: set[threading.Thread], served: int) -> str | None:
         if set(threading.enumerate()) != threads:
             return "the delivery changed the live Python threads"
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-        if peak > MAX_PEAK_RSS_BYTES:
-            return f"peak resident memory {peak / 2**20:.0f} MiB exceeds {MAX_PEAK_RSS_BYTES / 2**20:.0f} MiB"
+        # Imported after a delivery: the bootstrap imports the worker without the project's environment.
+        from .memory import resident_bytes
+
+        # By what the delivery left resident, not its peak: the peak was claimed through memory admission.
+        held = resident_bytes()
+        if held > MAX_RESIDENT_BYTES:
+            return f"it holds {held / 2**20:.0f} MiB after its delivery, more than {MAX_RESIDENT_BYTES / 2**20:.0f} MiB"
         if served >= MAX_DELIVERIES:
             return f"it has served {served} deliveries"
         return None
@@ -282,13 +286,7 @@ def _execute(
             append(
                 log,
                 "result",
-                {
-                    "outcome": "failed",
-                    "error": {
-                        "code": "session_expired",
-                        "message": "The venue session expired before the worker could start.",
-                    },
-                },
+                {"outcome": "failed", "error": {"code": "session_expired"}},
                 sync=True,
             )
             return 1
@@ -298,13 +296,7 @@ def _execute(
             append(
                 log,
                 "result",
-                {
-                    "outcome": "failed",
-                    "error": {
-                        "code": "worker_import_failed",
-                        "message": str(error),
-                    },
-                },
+                {"outcome": "failed", "error": {"code": "worker_import_failed"}},
                 sync=True,
             )
             return 1
@@ -317,43 +309,25 @@ def _execute(
             return int(entrypoint(argv[1:]) or 0)
         return _record_execution(message, recorder, log, entrypoint, argv[1:])
     except Exception as error:  # noqa: BLE001 -- foreign executor boundary
-        traceback.print_exc()
-        append(
-            log,
-            "result",
-            {
-                "outcome": "failed",
-                "error": {
-                    "code": "worker_exception",
-                    "message": str(error),
-                },
-            },
-            sync=True,
-        )
+        from feedbax.contracts.jobs import job_defect
+
+        append(log, "result", {"outcome": "failed", "error": job_defect(error, "the delivery")}, sync=True)
         return 1
 
 
-def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.validity.environment import EnvironmentMismatch
-    from feedbax.persistence.evidence import release_staged, stage_evidence
+def _deliver(entrypoint, argv) -> int:
+    """Run ``entrypoint`` inside its delivery's scope, which enters this runner there, so that the delivery's code
+    evidence names the runner and what it imports on every delivery, whether the worker is fresh or warm."""
+    return int(entrypoint(argv) or 0)
 
-    root = Path(message["store_root"])
+
+def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
+    from feedbax.validity.environment import EnvironmentMismatch
+
     try:
-        with recorder.delivery(message["job_id"], root, log.parent):
-            status = int(entrypoint(argv) or 0)
-            if status == 0 and (read_worker_result(log) or {}).get("outcome") == "succeeded":
-                store = ImmutableArtifactBlobProvider(root)
-                ref = stage_evidence(store, lambda: recorder.snapshot(store))
-                try:
-                    write_json(log.with_name(EVIDENCE_FILE), ref.model_dump(mode="json"))
-                except OSError:
-                    release_staged(store, message["job_id"])
-                    raise
-            return status
+        with recorder.delivery(message["job_id"], Path(message["store_root"]), log.parent):
+            return _deliver(entrypoint, argv)
     except EnvironmentMismatch as error:
-        append(
-            log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch", "message": str(error)}},
-            sync=True,
-        )
+        print(error, file=sys.stderr)
+        append(log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch"}}, sync=True)
         return 1

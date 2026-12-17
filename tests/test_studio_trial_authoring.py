@@ -440,7 +440,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
             row = ended(host, job)
             assert row["state"] == "succeeded", row.get("outcome")
             finished[job] = row
-        train_receipt = finished[trained]["outcome"]["store_success"]
+        train_receipt = finished[trained]["answer"]["receipt"]
         assert all(
             finished[job]["edges"][0]["binding"]["terminal"]["receipt"] == train_receipt
             for job in (control, evaluated)

@@ -116,11 +116,11 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_pa
         )
         assert legacy_attachment["items"][0]["disposition"] == "attached"
         assert stored(inline_host, legacy_attachment["id"]).actor.label == "Later actor"
-        assert [row.actor for row in jobs.activity_snapshot().rows if row.job_id == legacy.id] == [None]
+        assert [row.actor for row in jobs.activity(None).rows if row.job_id == legacy.id] == [None]
 
         release.touch()
         finished = wait_until(lambda: job_row(inline_host, origin.job_id, "succeeded"))
-        receipt = finished["outcome"]["receipt"]
+        receipt = finished["outcome"]["completion"]["receipt"]
         manifest = canonical_manifest_path(
             "TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path,
         ).read_bytes()

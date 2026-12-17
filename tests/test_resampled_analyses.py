@@ -388,20 +388,20 @@ _ORDER = ("variable", "measure", "step", "training", "network", "network_b", "fo
 
 
 def _run(
-    tmp_path, graph: Graph, edges: Mapping[str, Dataset], kept: set[str], attempt: str = "whole",
+    tmp_path, graph: Graph, edges: Mapping[str, Dataset], kept: set[str], label: str = "whole",
 ) -> dict[str, dict[str, np.ndarray]]:
     """Run ``graph`` as one job, and read each output it hands out; none has the draws."""
-    store = ImmutableArtifactBlobProvider(tmp_path / attempt)
-    outcomes = run_job(store, _steps(store, graph, edges, kept), attempt, scratch=_no_scratch)
+    store = ImmutableArtifactBlobProvider(tmp_path / label)
+    outcomes = run_job(store, _steps(store, graph, edges, kept), scratch=_no_scratch)
     results = {}
     for name in graph:
         outcome = outcomes.get(_request(name))
         if name not in kept:
-            assert outcome is None or (isinstance(outcome, Made) and not any(outcome.products.values())), name
+            assert outcome is None or (isinstance(outcome, Made) and not any(outcome.write().values())), name
             continue
         assert isinstance(outcome, Made), (name, outcome)
         results[name] = {}
-        for (product,) in outcome.products.values():
+        for (product,) in outcome.write().values():
             member = BoundMember(key=ALONE_KEY, content=product.content, descriptor=product.descriptor)
             with open_stored_dataset(store, dataset_member(member)) as dataset:
                 descriptor = dataset.descriptor
@@ -534,7 +534,7 @@ def test_each_composition_cut_into_blocks_below_its_peak_equals_it_whole(tmp_pat
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", claim)
-    cut = _run(tmp_path, graph, edges, kept, attempt="cut")
+    cut = _run(tmp_path, graph, edges, kept, label="cut")
     (need, least), = claims
     assert need > least
     assert cut_along and set(cut_along) <= {"measure", "cell", "step"}

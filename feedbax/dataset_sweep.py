@@ -15,6 +15,7 @@ from feedbax.contracts.member_stack import (
     MEMBER, MemberFields, OmittedField, SharedFields, StackLayout, same_label_value, shared_member_fields, stack_layout,
     stated_labels,
 )
+from feedbax.contracts.refusal import CannotRunRequest, Refused
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.contracts.step_numbers import STEP_LABELS, StepNumber
@@ -447,5 +448,7 @@ def numbered_output(output: Dataset, inputs: Iterable[Dataset]) -> Dataset:
         if (unknown := next((value for value in values if value is not None and not (
             type(value) is int and value in known
         )), None)) is not None:
-            raise ValueError(f"The output's field {name!r} holds {unknown!r}, which its request does not number.")
+            raise Refused(CannotRunRequest(
+                detail=f"The output's field {name!r} holds {unknown!r}, which its request does not number.",
+            ))
     return output

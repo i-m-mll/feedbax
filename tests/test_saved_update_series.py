@@ -19,6 +19,7 @@ from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.contracts.refusal import JobMissing, Refused
 from feedbax.host import progress
+from feedbax.host.job_requests import sole_request
 from feedbax.host.store import Store
 from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -185,14 +186,14 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         assert [source.pointer.completed_updates for source in held.checkpoints] == observed
         gaps = [{"update": update, "reason": "checkpoint_unavailable"} for update in expected if update not in observed]
         assert held.closure.kind == "completion"
-        assert held.closure.receipt.sha256 == finished["outcome"]["receipt"]["manifest_sha256"]
+        assert held.closure.receipt.sha256 == finished["outcome"]["completion"]["receipt"]["manifest_sha256"]
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
         manifest = result._manifest()
         assert manifest.provenance.metadata["checkpoint_selection"]["gaps"] == gaps
         assert manifest.metadata["placement"] == "ordinary"
         store = ImmutableArtifactBlobProvider(plan.store_path)
         success = SuccessView(store).read_attempt(item.job_id)
-        assert success.ref.model_dump(mode="json") == row["outcome"]["store_success"]
+        assert success.ref.model_dump(mode="json") == row["answer"]["receipt"]
         bound, = success.receipt.inputs["subject"]
         value = EvaluationSubjectValue.model_validate(bound.descriptor)
         assert value.requested == tuple(expected)
@@ -205,12 +206,12 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         else:
             assert value.resolved is None and bound.evaluation_subject.checkpoints == ()
             assert [file.relative_path for file in tree.files] == ["binding.json"]
-        assert bound.evaluation_subject.closure.receipt.sha256 == finished["outcome"]["receipt"]["manifest_sha256"]
+        assert bound.evaluation_subject.closure.receipt.sha256 == finished["outcome"]["completion"]["receipt"]["manifest_sha256"]
         shallow = StoreClosureRef(roots=(ReceiptRoot(receipt=success.ref),))
         destination = ImmutableArtifactBlobProvider(tmp_path / f"shallow-{item.job_id}")
         sync_store(store, destination, shallow, destination_ref="proof/evaluate")
         assert bound.evaluation_subject.closure.checkpoint.transaction in ReceiptClosure(destination).walk(shallow)
-        assert [parent.id for parent in manifest.input_training_runs] == [finished["outcome"]["receipt"]["manifest_id"]]
+        assert [parent.id for parent in manifest.input_training_runs] == [finished["outcome"]["completion"]["receipt"]["manifest_id"]]
         with result.open() as dataset:
             assert dataset.data("update").tolist() == observed
             if not observed:
@@ -276,7 +277,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     )) == curves["empty"]
     empty = next(run for run in new_plan.plan.runs if run.key.step == "empty")
     closure_manifest = canonical_manifest_path(
-        "TrainingRunManifest", finished["outcome"]["receipt"]["manifest_id"], root=store_path,
+        "TrainingRunManifest", finished["outcome"]["completion"]["receipt"]["manifest_id"], root=store_path,
     )
     original = closure_manifest.read_bytes()
     try:
@@ -299,7 +300,7 @@ def test_a_train_publishes_each_saved_update_before_it_reports_passing_it(inline
 
     def read(store, row, kind, data):
         """Record what the Host reads of the worker's event log, in the order the worker wrote it."""
-        if row["request"].startswith("train:"):
+        if sole_request(row).startswith("train:"):
             if kind == "progress":
                 reported.append((kind, data["completed"]))
             elif kind == "publication":

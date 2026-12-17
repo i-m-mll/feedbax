@@ -57,6 +57,9 @@ class TrainMetricPrefix(ReferenceValue):
     container: ContentObjectRef
     descriptor_sha256: Sha256
     previous: ContentObjectRef | None = None
+    values_sha256: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The head of the chain over the history's updates through ``end_inclusive`` (``chain_metric_values``), which
+    does not depend on where the history was cut. Absent when a prefix it extends has none."""
 
     @model_validator(mode="after")
     def _ordered_chunk(self) -> "TrainMetricPrefix":

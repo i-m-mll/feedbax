@@ -22,7 +22,7 @@ from feedbax.contracts.jobs import (
     RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent,
     RunPodKeyMethod, RunPodMachine, RunPodMachineAdded, RunPodMachineOffers, RunPodNoAccount, StopMode,
     StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote,
-    StudioSpendingChange, StudioVenueStream,
+    StudioSpendingChange, StudioSubmissionActor, StudioVenueStream,
 )
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.refusal import AnyRefusal, Refused
@@ -156,10 +156,10 @@ class RemoteRunsClient:
 
     def resume(
         self, local: JobService, run: ResumedRun, job_id: str, token: str, *, until: int | None,
-        guards: tuple[Guard, ...],
+        guards: tuple[Guard, ...], actor: StudioSubmissionActor,
     ) -> StudioActivityJob | None:
         return self._call(
-            "resumeRemoteRun", remote.Resume(run=run, job_id=job_id, token=token, until=until, guards=guards),
+            "resumeRemoteRun", remote.Resume(run=run, job_id=job_id, token=token, until=until, guards=guards, actor=actor),
             timeout=120,
         ).job
 

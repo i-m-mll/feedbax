@@ -37,7 +37,7 @@ from feedbax.persistence.train_job import (
 )
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.orchestration.venue_history import MACHINE_LOST
+from feedbax.contracts.jobs import MachineLost
 from feedbax.web.services.remote_runs import (
     ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_facts, remote_project_attempts,
 )
@@ -323,7 +323,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert lost["state"] == "interrupted" and lost["outcome"]["error"]["code"] == "machine_lost"
         assert read_train_job(destination, cut).recovery.pointer.completed_updates == 48, "it resumes from its held entry"
         # Its reason is the custody record's: the machine was lost. How far it got is its held entry's.
-        assert shown.reason == MACHINE_LOST["message"] and shown.can_resume
+        assert shown.reason == MachineLost().text() and shown.can_resume
         assert shown.progress is not None and shown.progress.completed == 48
         assert not private_host.jobs(job_id=cut)
 
@@ -332,7 +332,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert resumed.continues == cut, "the continuation names the collected attempt, which has no row here"
         (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]
-        result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+        result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["answer"]["receipt"])).receipt
         assert read_result_evidence(destination, result) is not None
         exact = read_train_job(destination, cut)
         assert result.request == exact.request and result.inputs == exact.inputs

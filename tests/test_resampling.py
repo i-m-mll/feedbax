@@ -132,7 +132,8 @@ def _no_scratch():
 
 def _read(store: ImmutableArtifactBlobProvider, outcome) -> dict[str, np.ndarray]:
     assert isinstance(outcome, Made), outcome
-    (product,) = outcome.products[next(iter(outcome.products))]
+    products = outcome.write()
+    (product,) = products[next(iter(products))]
     member = BoundMember(key=ALONE_KEY, content=product.content, descriptor=product.descriptor)
     with open_stored_dataset(store, dataset_member(member)) as dataset:
         return {name: np.asarray(dataset.data(name)) for name in dataset.descriptor.variables}
@@ -150,7 +151,7 @@ def test_a_job_of_resample_summarize_and_interval_is_cut_along_the_cells_and_equ
         _step(summary, "feedbax.summarize", _SUMMARY, {"dataset": ProductRef(request_id=drawn, role="resampled")}),
         _step(drawn, "feedbax.resample", _RESAMPLE, {"dataset": _EDGE}, {"dataset": (_publish(store, _data(values)),)}),
     ]
-    whole = _read(store, run_job(store, steps, "whole", scratch=_no_scratch)[bounds])
+    whole = _read(store, run_job(store, steps, scratch=_no_scratch)[bounds])
     cut_along = []
     take = light_worker._take
 
@@ -166,7 +167,7 @@ def test_a_job_of_resample_summarize_and_interval_is_cut_along_the_cells_and_equ
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", claim)
-    cut = _read(store, run_job(store, steps, "cut", scratch=_no_scratch)[bounds])
+    cut = _read(store, run_job(store, steps, scratch=_no_scratch)[bounds])
     assert set(cut_along) == {"cell"} and len(cut_along) == CELLS
     (need, least), = claims
     assert need >= (COUNT + 1) * TRIALS * CELLS * 8 > least
@@ -196,7 +197,7 @@ def test_a_split_whose_strata_lie_along_the_members_is_cut_along_another_dimensi
         _step(folds, "feedbax.split", {"over": "replicate", "folds": 2, "strata": "side"}, {"dataset": _EDGE},
               {"dataset": (_publish(store, data),)}),
     ]
-    whole = _read(store, run_job(store, steps, "whole", scratch=_no_scratch)[summary])
+    whole = _read(store, run_job(store, steps, scratch=_no_scratch)[summary])
     cut_along = []
     take = light_worker._take
 
@@ -206,7 +207,7 @@ def test_a_split_whose_strata_lie_along_the_members_is_cut_along_another_dimensi
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Grant(least))
-    cut = _read(store, run_job(store, steps, "cut", scratch=_no_scratch)[summary])
+    cut = _read(store, run_job(store, steps, scratch=_no_scratch)[summary])
     assert set(cut_along) == {"cell"} and len(cut_along) == CELLS
     for name, array in cut.items():
         np.testing.assert_array_equal(array, whole[name])
@@ -225,5 +226,5 @@ def test_inputs_drawn_differently_over_one_dimension_are_refused_at_run(tmp_path
         _step(second, "feedbax.resample", _RESAMPLE | {"seed": SEED + 1}, {"dataset": _EDGE},
               {"dataset": (_publish(store, _data(_values() + 1)),)}),
     ]
-    outcome = run_job(store, steps, "refused", scratch=_no_scratch)[combined]
-    assert not isinstance(outcome, Made) and "drawn differently" in outcome.error["message"]
+    outcome = run_job(store, steps, scratch=_no_scratch)[combined]
+    assert not isinstance(outcome, Made) and "drawn differently" in outcome.error["detail"]

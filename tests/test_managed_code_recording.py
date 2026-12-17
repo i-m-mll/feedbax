@@ -26,7 +26,7 @@ from feedbax.contracts.request_specs import ReportRequestSpec
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.host import worker
-from feedbax.host.io import EVIDENCE_FILE, TOKEN_ENV, append, read_worker_result
+from feedbax.host.io import TOKEN_ENV, append, read_worker_result
 from feedbax.host.source_roster import SourceRoster
 from feedbax.host.worker import _record_execution
 from feedbax.revision import FeedbaxProvenance
@@ -37,7 +37,8 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.plugins.declarations import DeclarationRegistry, DistributionSource
 from feedbax.validity.environment import EnvironmentMismatch, InstalledInventory, read_environment
-from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, stage_evidence
+from feedbax.host.publication import publish_result
+from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, stage_evidence, store_execution_evidence
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.validity.recording import WorkerRecorder, numerical_work
 from feedbax.validity.source import SourceCatalog, plugin_packages, source_catalog
@@ -62,11 +63,10 @@ def test_published_results_share_one_roster_and_retain_their_evidence(tmp_path):
         request = store_request(store, encode_request(ReportRequestSpec(
             document=ReportDocument(title=attempt, blocks=(ReportText(markdown="scores"),)),
         ), {}))
-        evidence = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
+        evidence = store_execution_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
         result = SuccessView(store).publish_bound(
             request, attempt=attempt, products={"report": (product,)}, bindings={}, execution_evidence=evidence,
         )
-        assert store.read_ref(f"execution/staged/{attempt}") is None
         assert result.receipt.evidence == evidence
         rosters.append(ContentObjectRef.model_validate(json.loads(store.get_object(evidence))["trace"]["sources"]))
         results.append(result)
@@ -339,12 +339,19 @@ def test_warm_job_retains_observed_source_registry_and_file_identity(tmp_path, m
 
             deferred.write_text("value = 2\n")
             recorder.start_delivery()
+            written: list[ContentObjectRef | None] = []
+
+            def run_and_publish(argv):
+                status = module.run(argv)
+                written.append(publish_result(store, lambda evidence: evidence("final")))
+                return status
+
             assert _record_execution(
                 {"job_id": "final", "store_root": str(store.root), "project_root": str(project),
                  "environment_root": str(project), "entrypoint": f"{spec.name}:run"},
-                recorder, log, module.run, [execute],
+                recorder, log, run_and_publish, [execute],
             ) == 0
-            stage = ContentObjectRef.model_validate_json(log.with_name(EVIDENCE_FILE).read_bytes())
+            (stage,) = written
 
             source.write_text("def prepare():\n    return 8\n")
             assert recorder.changed()
@@ -368,8 +375,6 @@ def test_warm_job_retains_observed_source_registry_and_file_identity(tmp_path, m
     assert created_path in trace.indeterminate
     runner = next(item for item in trace.sources if item.path == SourcePath(scope="feedbax", path="host/worker.py"))
     assert "_record_execution" in runner.host_product
-    custody = next(item for item in trace.sources if item.path == SourcePath(scope="feedbax", path="persistence/evidence.py"))
-    assert "stage_evidence" in custody.host_product
     (registered,) = trace.registry
     assert (registered.requested_key, registered.key, registered.source_path) == (
         "example.read", "example.operation", captured.path,
@@ -427,7 +432,7 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
         directory = tmp_path / job
         directory.mkdir()
         return {
-            "job_id": job, "argv": ["python"], "entrypoint": entrypoint, "project_root": str(project),
+            "job_id": job, "argv": ["python"], "entrypoint": entrypoint, "project_root": str(project), "requests": {},
             "environment_root": str(project),
             "store_root": str(tmp_path / "store"), "startup_log": str(startup_log),
             "paths": {name: str(directory / name) for name in (
@@ -442,7 +447,7 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
     def receive_next(_control, _limit):
         message = next(messages)
         if message is next_job:
-            assert read_worker_result(Path(first["paths"]["event_log"]))["error"]["code"] == "worker_exception"
+            assert read_worker_result(Path(first["paths"]["event_log"]))["error"].keys() == {"defect"}
             before = source.stat()
             source.write_text("value = 2\n")
             os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -567,8 +572,11 @@ def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_pat
         lambda: FeedbaxProvenance(Path("/example/feedbax"), "a" * 40, False),
     )
 
+    written: list[ContentObjectRef] = []
+
     def run(argv):
         append(Path(argv[0]), "result", {"outcome": "succeeded"})
+        written.append(publish_result(store, lambda evidence: evidence("attempt")))
         return 0
 
     def deliver(recorder, name):
@@ -584,8 +592,7 @@ def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_pat
              "environment_root": None, "entrypoint": "example:run"},
             recorder, log, run, [str(log)],
         ) == 0
-        evidence = ContentObjectRef.model_validate_json(log.with_name(EVIDENCE_FILE).read_bytes())
-        return read_execution_evidence(store, evidence).trace
+        return read_execution_evidence(store, written.pop()).trace
 
     work = []
     delivering = get_ident()

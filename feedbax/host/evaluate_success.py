@@ -1,4 +1,4 @@
-"""Publish the typed success for one accepted managed Evaluate delivery."""
+"""The typed success of one managed Evaluate delivery, checked and committed by its worker."""
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -8,7 +8,7 @@ from feedbax.contracts.effective_success import (
     EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, last_checkpoint, states_made, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
-from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
+from feedbax.contracts.execution_target import AttemptTarget
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import require_evaluation_coverage
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
@@ -28,30 +28,15 @@ from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 from feedbax.persistence.evidence import read_execution_evidence, verify_execution_replay
 
 
-def publish_evaluate_success(
-    *, attempt: str, request_id: str, project: str, payload: dict, receipt: dict, binding: dict,
-    target: AttemptTarget = LOCAL_TARGET,
-    execution_evidence: ContentObjectRef | None = None, predecessor: ContentObjectRef | None = None,
-) -> PublishedSuccess:
-    """``predecessor`` is as `SuccessView.publish_bound` takes it."""
-    launch = BoundEvaluationJobInput.model_validate(payload)
-    if (launch.project_id, launch.request_id) != (project, request_id):
-        raise ValueError("Evaluate launch differs from the accepted attempt")
-    store = ImmutableArtifactBlobProvider(launch.manifest_root)
-    with store._exclusive_lock():
-        return _publish(
-            store, launch, JobReceipt.model_validate(receipt), attempt=attempt, request_id=request_id, binding=binding,
-            target=target, execution_evidence=execution_evidence, predecessor=predecessor,
-        )
-
-
-def _publish(
+def publish_evaluate(
     store: ImmutableArtifactBlobProvider, launch: BoundEvaluationJobInput, worker_receipt: JobReceipt, *, attempt: str,
-    request_id: str, binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
+    binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
     predecessor: ContentObjectRef | None,
 ) -> PublishedSuccess:
-    """Commit the attempt's receipt, or return the one already committed; the caller holds the Store lock."""
-    root = launch.manifest_root
+    """Commit the receipt of the attempt whose run manifest is ``worker_receipt``, after checking the manifest against
+    the request, its bound subject ``binding`` and its evidence, or return the receipt already committed; the caller
+    holds the Store lock. ``predecessor`` is as `SuccessView.publish_bound` takes it."""
+    root, request_id = launch.manifest_root, launch.request_id
     view = SuccessView(store)
     committed = view.attempt_ref(attempt)
     existing = view.read_owned_success(committed) if committed is not None else None

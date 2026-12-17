@@ -365,9 +365,16 @@ class WorkerRecorder:
             self._audit.reading = False
 
     def snapshot(self, store: ImmutableArtifactBlobProvider) -> ReceiptEvidence:
+        prepared = self.prepare(store)
+        prepared.archive()
+        return prepared.evidence
+
+    def prepare(self, store: ImmutableArtifactBlobProvider) -> "PreparedEvidence":
+        """The attempt's evidence, with the sources it names still to be archived in ``store``."""
         with self._capture(store) as attempt:
-            sources, observations, computation, provenance = self._observe(attempt, store)
-            return ReceiptEvidence(
+            archived: dict[SourcePath, tuple[ContentObjectRef, bytes]] = {}
+            sources, observations, computation, provenance = self._observe(attempt, store, archived)
+            evidence = ReceiptEvidence(
                 attempt=attempt.id, provenance=provenance,
                 trace=CodeTrace(
                     sources=tuple(sources.values()), **observations, prefixes=tuple(attempt.prefixes),
@@ -376,7 +383,17 @@ class WorkerRecorder:
                 ),
             )
 
-    def _observe(self, attempt: _Attempt, store: ImmutableArtifactBlobProvider):
+        def archive() -> None:
+            with self._capture(store):
+                for ref, data in archived.values():
+                    self._archive_source(store, ref, data)
+
+        return PreparedEvidence(evidence, archive)
+
+    def _observe(
+        self, attempt: _Attempt, store: ImmutableArtifactBlobProvider,
+        pending: dict[SourcePath, tuple[ContentObjectRef, bytes]],
+    ):
         self._verify_environment(attempt)
         computation = attempt.computation() if attempt.computation is not None else None
 
@@ -390,7 +407,7 @@ class WorkerRecorder:
                 continue
             previous = self._source_records.get(path)
             ref = previous.content if previous is not None else ContentObjectRef((source.sha256, len(source.data)))
-            self._archive_source(store, ref, source.data)
+            pending[path] = (ref, source.data)
             archived[path] = ref
         self._verify_file_reads(attempt)
         roster = self._source_paths()
@@ -539,6 +556,22 @@ def snapshot_execution(store: ImmutableArtifactBlobProvider) -> ReceiptEvidence 
     if (recorder := _here()) is None or recorder.attempt is None:
         return None
     return recorder.snapshot(store)
+
+
+@dataclass(frozen=True)
+class PreparedEvidence:
+    """An execution's evidence, computed; `archive` writes the sources it names, under the Store lock."""
+
+    evidence: ReceiptEvidence
+    archive: Callable[[], None]
+
+
+def prepare_execution(store: ImmutableArtifactBlobProvider) -> PreparedEvidence | None:
+    """The evidence of the delivery running here, computed without writing to ``store``; None outside a recorded
+    delivery."""
+    if (recorder := _here()) is None or recorder.attempt is None:
+        return None
+    return recorder.prepare(store)
 
 
 def assert_execution_unchanged() -> None:

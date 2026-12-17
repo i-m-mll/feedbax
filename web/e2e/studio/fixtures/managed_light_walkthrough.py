@@ -39,7 +39,7 @@ def main(instance: str, project: str, alignment: str, figure: str) -> None:
     view = SuccessView(ImmutableArtifactBlobProvider(store))
     jobs = HostClient(paths.host, interpreter=None).jobs_snapshot(project=project, start_host=False)["jobs"]
     job = next(job for job in jobs if job["id"] == alignment)
-    ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+    ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
     receipt = view.read_success(ref).receipt
     members = []
     conditions = []
@@ -57,7 +57,7 @@ def main(instance: str, project: str, alignment: str, figure: str) -> None:
             "job_id": producer.attempt,
             "request_id": producer.request.id,
             "evaluation_manifest_sha256": producer.evaluation_manifest.sha256,
-            "store_success_sha256": selected.sha256,
+            "receipt_sha256": selected.sha256,
         })
     print(json.dumps({
         "members": members,

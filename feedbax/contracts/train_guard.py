@@ -55,6 +55,8 @@ NO_ATTEMPT_POLICY = TrainAttempt()
 
 
 class GuardValue(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     metric: str
     label: str
     value: float | NonfiniteValue
@@ -63,7 +65,7 @@ class GuardValue(StrictModel):
 class GuardViolation(StrictModel):
     """The first update at which a guard did not hold, and the values of the metrics it reads there."""
 
-    model_config = ConfigDict(extra="forbid", validate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(extra="forbid", validate_by_name=True, serialize_by_alias=True, frozen=True)
 
     holds: str
     from_: int | None = Field(default=None, alias="from", exclude_if=lambda value: value is None)

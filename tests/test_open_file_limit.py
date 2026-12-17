@@ -21,7 +21,7 @@ from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.host.io import TOKEN_ENV, encode, read_worker_result, receive
 from feedbax.host.launcher import command
-from feedbax.host.light_jobs import LightDelivery
+from feedbax.host.light_jobs import LightDelivery, LightOperation
 from feedbax.host.protocol import LIGHT_ENTRYPOINT, MAX_RPC_BYTES
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
@@ -50,8 +50,9 @@ def _table_over_members(tmp_path: Path) -> tuple[Path, Path]:
     table = TableDocument.model_validate({"dataset": "data", "rows": ["member", "sample"], "columns": [{"value": "response"}]})
     delivery = LightDelivery(
         project_id="fixture", manifest_root=store.root,
-        request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
-        produces={"table": True},
+        operations=(LightOperation(
+            request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})), produces={"table": True},
+        ),),
     )
     payload, bindings = tmp_path / "delivery.json", tmp_path / "bindings.json"
     payload.write_text(delivery.model_dump_json())
@@ -85,6 +86,7 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
         assert receive(control, MAX_RPC_BYTES)["kind"] == "ready"
         control.sendall(encode({
             "job_id": "attempt", "argv": ["python"], "startup_log": str(startup),
+            "requests": {json.loads(payload.read_text())["operations"][0]["request"]["id"]: {"custody": "kept", "attempt": "attempt"}},
             "paths": paths | {"input": str(payload), "bound_inputs": str(bindings)},
             "bound_inputs_sha256": sha256(bindings.read_bytes()).hexdigest(),
         }))

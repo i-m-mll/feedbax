@@ -345,7 +345,7 @@ test('names an unreadable run only in its own project window', { tag: '@slow' },
     await hostCommand(studio.home, `
 from feedbax.host import AdmissionItem, Job, Launch
 data = {"run_key": "malformed", "stage_id": "train", "scenario_id": "default", "label": "Malformed result", "coordinates": {}}
-job = Job("malformed-result", sys.argv[2], "train:malformed", Launch((sys.executable, "-c", "pass")), data=data)
+job = Job("malformed-result", sys.argv[2], {"train:malformed": "kept"}, Launch((sys.executable, "-c", "pass")), data=data)
 host.admit("malformed-result", [AdmissionItem(job.id, job)], record={})
 `, unreadable);
     await expect(alert(page)).toBeVisible({ timeout: jobTimeout });

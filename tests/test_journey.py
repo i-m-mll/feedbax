@@ -34,7 +34,7 @@ from tests.support.inline_host import InlineExecutor, deliveries_held, inline_ho
 from tests.support.journey import FORCE, STEPS, Journey, authored, check, code_installed, copy_folder, job_rows, made, project_id
 from tests.support.store_format import store_document
 from tests.support.journey_rows import (
-    FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _element_reader, _step_label_readers, _unpeek,
+    _resp, FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _element_reader, _step_label_readers, _unpeek,
     state_group,
 )
 
@@ -473,3 +473,27 @@ def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, r
     *_, start = (item for item in publications(journey.store, first.ref) if item.attempt == resumed["id"])
     assert start.previous == newest.ref, "the continuation follows the stopped attempt's newest publication"
     check(journey, reference)
+
+
+
+def test_a_refusal_names_each_run_as_status_does_and_run_takes_the_name(journey, monkeypatch):
+    """Caught: a refusal names a run by its key, ``step@row [variant]`` with the row's request digest, which neither
+    reads as `feedbax status` lists the run nor is taken back by `feedbax run`."""
+    from feedbax.contracts.refusal import LongReason
+    from feedbax.validity import project_admission
+
+    journey.edit(_resp)
+    with monkeypatch.context() as long:
+        long.setattr(project_admission, "long_reason", lambda *_, **__: LongReason(cause="other_run", seconds=3))
+        code, _, refused = journey.command("run", ".", "analyze")
+    assert code == 2, refused
+    assert "feedbax run: /runs: Confirm the long runs to start them." in refused.splitlines(), refused
+    named = [line.strip().rpartition(": ")[0] for line in refused.splitlines() if line.startswith("  ")]
+    _, listed, _ = journey.command("status", ".")
+    addresses = {line.partition("\t")[0] for line in listed.splitlines()[1:]}
+    assert named and set(named) <= addresses, (named, sorted(addresses))
+    assert any(":" in name for name in named), named
+    code, submission, err = journey.json("run", ".", "analyze", *named)
+    assert code == 0, err
+    assert {item["disposition"] for item in submission["items"]} <= {"admitted", "reused"}, submission["items"]
+    journey.settle(submission["project_id"])

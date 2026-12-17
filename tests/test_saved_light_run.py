@@ -995,16 +995,16 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         root = projects / project / "results"
         store = SuccessView(ImmutableArtifactBlobProvider(root))
         for job in light:
-            ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
             retained = store.read_owned_success(ref).receipt
             assert (retained.attempt, retained.request.id) == (job["id"], job["request"])
-            assert job["outcome"]["receipt"]["manifest_sha256"] == ref.sha256
+            assert "receipt" not in job["outcome"]
             (edge,) = job["edges"]
             (role,) = retained.inputs
             (items,) = by_member(retained.inputs[role]).values()
             assert all(
                 item.selection.receipt
-                == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
+                == ContentObjectRef.model_validate(by_id[edge["job_id"]]["answer"]["receipt"])
                 for item in items
             )
             assert edge["satisfied"]
@@ -1136,10 +1136,10 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs
         ]
         assert not new_evaluate["edges"]
-        ref = ContentObjectRef.model_validate(new_evaluate["outcome"]["store_success"])
+        ref = ContentObjectRef.model_validate(new_evaluate["answer"]["receipt"])
         retained = SuccessView(ImmutableArtifactBlobProvider(root)).read_receipt(ref)
         subject = retained.inputs["subject"][0].evaluation_subject
-        assert subject.terminal_receipt.model_dump(mode="json") == new_train["outcome"]["store_success"]
+        assert subject.terminal_receipt.model_dump(mode="json") == new_train["answer"]["receipt"]
         definition["steps"]["baseline"]["inputs"]["subject"] = step_subject
         save_project(folders.root / project, Project.model_validate(definition))
 
@@ -1446,7 +1446,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(inline_
     aligned = plan.elements[ElementKey(analyze, "aligned")]
     (job,) = (job for job in jobs if job["request"] == aligned.request_id)
     store = ImmutableArtifactBlobProvider(tmp_path / "campaign" / "results")
-    receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+    receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
     with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
         assert data.data("kick").tolist() == [
             "drift", "pulse-x-minus", "pulse-x-plus", "pulse-y-minus", "pulse-y-plus",
@@ -1566,7 +1566,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
     view = SuccessView(store)
 
     def proof(request):
-        ref = ContentObjectRef.model_validate(by_request[request]["outcome"]["store_success"])
+        ref = ContentObjectRef.model_validate(by_request[request]["answer"]["receipt"])
         return ref, view.read_success(ref).receipt
 
     evaluations = [proof(request) for request in evaluation_ids]

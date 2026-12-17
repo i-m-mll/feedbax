@@ -17,7 +17,7 @@ from feedbax import _secure_fs, result_accounts
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
-from feedbax.contracts.jobs import JobReceipt, JobStatus
+from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.report_document import ReportDocument, ReportText
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
@@ -120,15 +120,14 @@ class _SavedReports:
         )
 
     def job(self, result) -> dict:
-        receipt = JobReceipt(manifest_id=result.receipt.attempt, manifest_sha256=result.ref.sha256)
         return {
-            "id": result.receipt.attempt, "request": result.receipt.request.id, "state": "succeeded",
+            "id": result.receipt.attempt, "request": result.receipt.request.id, "attempt": result.receipt.attempt,
+            "state": "succeeded",
             "project": "reports", "continues": None, "continued": False, "unpublished": False,
             "edges": [], "progress": None, "phase": None,
             "data": {"manifest_root": str(self.store.root)},
-            "outcome": {
-                "receipt": receipt.model_dump(mode="json"), "store_success": result.ref.model_dump(mode="json"),
-            },
+            "outcome": {"outcome": "succeeded"},
+            "answer": {"receipt": result.ref.model_dump(mode="json")},
         }
 
     def backend(self, kept: Path | None = None, *, code: str = "code") -> PlanJobReader:
@@ -256,16 +255,16 @@ def _activity(reports: _SavedReports, job: dict):
     from feedbax.jobs import JobService
 
     row = job | {
-        "submitted_at_ms": 1, "ended_at_ms": 2, "continued": False, "outcome": job["outcome"] | {"outcome": "succeeded"},
+        "submitted_at_ms": 1, "ended_at_ms": 2, "seen_at_ms": None, "continued": False, "outcome": job["outcome"] | {"outcome": "succeeded"},
     } | {"data": job["data"] | {
         "run_key": "default/report/default", "stage_id": "report", "scenario_id": "default", "label": "Report",
         "coordinates": {},
     }}
     host = SimpleNamespace(
-        jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
+        activity=lambda **_: {"cursor": {"instance": "one", "position": 1}, "jobs": [row], "after": None},
         record_get_many=lambda keys: {}, address_requests=lambda keys: {},
     )
-    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
+    (activity,) = JobService(host, new_application_registry_bundle()).activity(None).rows
     return activity
 
 
@@ -663,7 +662,7 @@ def test_a_restarted_backend_walks_no_evidence_for_files_and_hashes_no_unchanged
         view = SuccessView(reports.store)
         own = {
             reports.store.object_path(view.read_receipt(ContentObjectRef.model_validate(
-                job["outcome"]["store_success"],
+                job["answer"]["receipt"],
             )).evidence).name
             for job in reports.jobs
         }
@@ -736,7 +735,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tm
     def committed():
         """The receipts of this Store's jobs, on a Host that other tests also use."""
         return [
-            ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            ContentObjectRef.model_validate(job["answer"]["receipt"])
             for job in inline_host.jobs() if job["data"].get("manifest_root") == str(store.root)
         ]
 

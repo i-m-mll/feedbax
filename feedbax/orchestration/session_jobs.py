@@ -20,7 +20,7 @@ from feedbax.host.protocol import HostDefect
 from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
-from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
+from feedbax.contracts.jobs import HeldBesideResult, JobStatus, StudioJobSubmission
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
@@ -36,7 +36,7 @@ from feedbax.orchestration.session import (
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, DELEGATION_SHOWN, JOURNAL_INDEXES,
     UNSETTLED_OPENINGS, recorded_db, recorded_tables,
 )
-from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
+from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
@@ -717,15 +717,25 @@ class SessionJobs:
 
     def poll(self, *, limit: int = 256, wait: float = 0) -> EventPage:
         """Mirror a bounded batch and its high-water mark in one commit, with the latest frame of each job that has a
-        `frame` notice in the batch and the new part of the log of each job live or with a notice in it."""
+        `frame` notice in the batch and the new part of the log of each job live or with a notice in it. The first poll
+        reads every job; each later one keeps the jobs observed before and reads again only the rows of the jobs the
+        batch tells of, as a job changes only with an event of its own."""
         observed = self._observation()
         stream = self._check_stream(observed)
         before: HostCursor = {"instance": stream, "position": observed[1] if observed is not None else 0}
         page = self.host.events(before, limit=limit, wait=wait)
         if "read_again" in page:
             raise SessionError("The venue Host event stream no longer matches the saved cursor.")
-        snapshot = self.host.jobs_snapshot(include_launch=True)
         noticed = {event["job_id"] for event in page["events"]}
+        changed = (
+            self.host.jobs_snapshot(include_launch=True) if observed is None
+            else self.host.jobs_snapshot(job_ids=sorted(noticed), include_launch=True) if noticed else None
+        )
+        held = {row["id"]: row for row in observed[2]["jobs"]} if observed is not None else {}
+        held.update((row["id"], row) for row in (changed["jobs"] if changed is not None else ()))
+        snapshot: JobsSnapshot = {
+            "cursor": changed["cursor"] if changed is not None else page["cursor"], "jobs": list(held.values()),
+        }
         framed = {event["job_id"] for event in page["events"] if event["kind"] == "frame"}
         live = {str(row["id"]) for row in snapshot["jobs"] if row["state"] in LIVE_STATES}
         frames = {job: frame for job in sorted(framed) if (frame := self.host.job_frame(job)) is not None}
@@ -787,7 +797,7 @@ class SessionJobs:
             if attempt["state"] != "succeeded":
                 taken = attempt | {"train_entry": ref.model_dump(mode="json")}
             elif custody.held_beside:
-                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
+                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": HeldBesideResult().model_dump(mode="json")}}
             else:
                 taken = attempt
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)

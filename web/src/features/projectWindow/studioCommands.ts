@@ -124,6 +124,7 @@ const records = {
   openRun: { glyph: 'SquareArrowOutUpRight', selection: true, menu: 'Run' },
   promoteSideRun: { selection: true, menu: 'Run' },
   dismissSideRun: { selection: true, menu: 'Run' },
+  dismissAllRuns: { menu: 'Run' },
   recomputeResult: { selection: true, menu: 'Run' },
   newStep: { selection: true, menu: 'Plan' },
   newSweep: { selection: true, menu: 'Plan' },

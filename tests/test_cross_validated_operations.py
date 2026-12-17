@@ -160,7 +160,7 @@ def test_a_product_job_claims_its_gram_term_and_is_cut_along_a_mapped_dimension(
         "unit": "replicate", "over": "coordinate",
     })
     step = JobStep(request, operation, {"dataset": (published_member(store, data),)}, {"product": True})
-    _, whole = made_output(store, run_job(store, [step], "whole", scratch=no_scratch)[request.id])
+    _, whole = made_output(store, run_job(store, [step], scratch=no_scratch)[request.id])
     claims, cut_along = [], []
     take = light_worker._take
 
@@ -174,7 +174,7 @@ def test_a_product_job_claims_its_gram_term_and_is_cut_along_a_mapped_dimension(
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", granting)
-    _, cut = made_output(store, run_job(store, [step], "cut", scratch=no_scratch)[request.id])
+    _, cut = made_output(store, run_job(store, [step], scratch=no_scratch)[request.id])
     gram = (2 * units) ** 2 * times * 8
     inputs_and_output = (2 * units * coordinates + 2 * 2) * times * 8
     ((need, least),) = claims

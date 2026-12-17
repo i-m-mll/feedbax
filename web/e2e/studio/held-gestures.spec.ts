@@ -279,11 +279,11 @@ test('Stop pressed before its step is checked stops the run once, when the check
   expect(stops).toEqual([expect.objectContaining({ job_ids: [job] })]);
 });
 
-// Catches: Open Run dropped or disabled on a side run whose attempt the window has yet to receive, and a Resume that
-// waits for it, though the attempt's id is known. The backend starts again, so that the attempt, stopped and dismissed,
-// is one of the earlier jobs; the page holds their frames back. Catches too: an Open Run that waits for good, or does
-// nothing unsaid, once the attempt's read has failed, which the page makes of the frame it held.
-test('Open Run on a side run whose attempt is still to come opens it once it comes or says it cannot be read, and Resume does not wait', { tag: '@jobs' }, async ({ page, request, studio }) => {
+// Catches: Open Run dropped, disabled or held on a side run whose attempt Activity does not list, and a Resume that
+// waits for it, though the side runs' listing gives the attempt. The backend starts again and the attempt is dismissed,
+// so the window holds no row of it. Catches too: an Open Run that does nothing unsaid once the attempt cannot be read,
+// which the page makes by taking the attempts out of the listing.
+test('Open Run on a side run whose attempt Activity does not list opens it or says it cannot be read, and Resume does not wait', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '100000'));
   const plan = await trainPlan(request, projectPath, snapshot.revision);
   const launched = await request.post(`${projectPath}/side-runs`, { data: {
@@ -296,26 +296,6 @@ test('Open Run on a side run whose attempt is still to come opens it once it com
   await expect.poll(async () => (await listed()).status, { timeout: jobTimeout }).toBe('stopped');
   expect((await request.post(`/api/jobs/${job}/seen`)).status()).toBe(200);
 
-  await page.addInitScript(() => {
-    const listen = EventSource.prototype.addEventListener;
-    const held: ((fails: boolean) => void)[] = [];
-    let holding = true;
-    EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListener, ...rest: unknown[]) {
-      const heard = type !== 'earlier_jobs' ? listener : (event: Event) => {
-        if (!holding || !(event instanceof MessageEvent)) { listener.call(this, event); return; }
-        held.push((fails) => {
-          const read = JSON.parse(event.data);
-          const unreadable = read.jobs.map(({ project_id, job_id, label }: Record<string, string>) => ({ project_id, job_id, label, reason: 'OSError()' }));
-          const data = fails ? JSON.stringify({ ...read, jobs: [], unreadable }) : event.data;
-          listener.call(this, new MessageEvent(event.type, { data, lastEventId: event.lastEventId }));
-        });
-      };
-      (listen as (...args: unknown[]) => void).call(this, type, heard, ...rest);
-    } as typeof listen;
-    const release = (fails: boolean) => () => { holding = false; for (const tell of held.splice(0)) tell(fails); };
-    window.addEventListener('release-earlier-jobs', release(false));
-    window.addEventListener('fail-earlier-jobs', release(true));
-  });
   const resumed: string[] = [];
   await page.route((url) => url.pathname.endsWith('/resume'), async (route) => {
     resumed.push(new URL(route.request().url()).pathname);
@@ -324,7 +304,7 @@ test('Open Run on a side run whose attempt is still to come opens it once it com
   const results = tab(page, 'results');
   const line = page.getByRole('list', { name: studioName('sideRuns'), exact: true }).getByRole('button').first();
   /** Opens the window on a backend that has read no job, and selects the side run. */
-  const awaiting = async () => {
+  const opened = async () => {
     await page.goto('about:blank');
     await studio.stopBackend();
     await studio.startBackend();
@@ -334,21 +314,19 @@ test('Open Run on a side run whose attempt is still to come opens it once it com
     await line.click();
     await expect(results).toHaveAttribute('aria-selected', 'false');
   };
-  const openRun = async (then: 'release-earlier-jobs' | 'fail-earlier-jobs') => {
-    await palette(page, 'openRun');
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    await expect(results).toHaveAttribute('aria-selected', 'false');
-    await page.evaluate((event) => window.dispatchEvent(new Event(event)), then);
-  };
-  await awaiting();
+  await opened();
   await palette(page, 'resume');
   await expect.poll(() => resumed).toEqual([`${projectPath}/jobs/${job}/resume`]);
-
-  await openRun('release-earlier-jobs');
+  await palette(page, 'openRun');
   await expect(results).toHaveAttribute('aria-selected', 'true');
 
-  await awaiting();
-  await openRun('fail-earlier-jobs');
+  await page.route((url) => url.pathname.endsWith('/side-runs'), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as StudioSideRuns;
+    await route.fulfill({ response, json: { ...body, side_runs: body.side_runs.map(({ attempts: _, ...run }) => run) } });
+  });
+  await opened();
+  await palette(page, 'openRun');
   await expect(line).toHaveAccessibleDescription(studioReason('unreadable', 'earlier'));
   await expect(results).toHaveAttribute('aria-selected', 'false');
 });

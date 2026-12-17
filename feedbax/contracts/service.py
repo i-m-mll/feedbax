@@ -5,9 +5,9 @@ lines of a ticket stream, and a represented project's declaration. The shell's R
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal, TypedDict, get_args
+from typing import Annotated, Literal, Self, TypedDict, get_args
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
@@ -22,10 +22,15 @@ class HostSource(TypedDict):
 type TicketFault = Literal[
     "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
     "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
+    "refused",
 ]
-"""The refusal codes a ticket stream's ``refused`` line states as its fault; any other refusal is stated as
-``not_found``."""
-TICKET_CODES = frozenset(get_args(TicketFault.__value__))
+"""What a ticket stream's ``refused`` line states as its fault: the code of a refusal the shell formats from its
+template, or ``refused`` for any other refusal, which the line states by its ``text``."""
+SHOWN_FAULT = "refused"
+SHOWN_TEMPLATE = "{text}"
+"""The template of `SHOWN_FAULT`: the line's ``text``, as the process that refused wrote it."""
+TICKET_CODES = frozenset(get_args(TicketFault.__value__)) - {SHOWN_FAULT}
+"""The refusal codes a ticket stream's ``refused`` line states as themselves."""
 
 type Inode = Annotated[int, Field(ge=0)]
 
@@ -97,12 +102,21 @@ class ProjectTicketReady(TicketReady):
 
 
 class TicketRefused(StrictModel):
-    """Why the ticket was refused: its refusal's code as the fault, and the refusal's other members."""
+    """Why the ticket was refused. For a refusal in `TICKET_CODES`, its code as the fault and its other members; for any
+    other, ``refused`` as the fault, its sentence as ``text``, and its code and other members."""
 
     model_config = ConfigDict(extra="allow")
 
     state: Literal["refused"] = "refused"
     fault: TicketFault
+    text: str | None = None
+    """For ``refused`` alone: the refusal's sentence."""
+
+    @model_validator(mode="after")
+    def _text_with_refused_alone(self) -> Self:
+        if (self.fault == SHOWN_FAULT) != (self.text is not None):
+            raise ValueError("a refused line has text exactly when its fault is refused")
+        return self
 
 
 class RepresentedProject(StrictModel):

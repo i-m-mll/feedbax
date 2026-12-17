@@ -24,7 +24,7 @@ import psutil
 import pytest
 
 from feedbax.contracts.refusal import Refused
-from feedbax.contracts.jobs import StudioActivityJob
+from feedbax.contracts.jobs import DependencyEnded, JobOutcome, StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, HostDefect, Job, Launch
 from tests.support import minimal_worker
 from tests.support.application_registry import new_application_registry_bundle
@@ -67,7 +67,7 @@ print("live", flush=True)
 {held_until_released(release)}print("completed", flush=True)
 """
     main = run_job("main", source)
-    alias = run_job("alias", source, request=main.request)
+    alias = run_job("alias", source, request=next(iter(main.requests)))
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(admit, local_host, "same-token", main)
         second = pool.submit(admit, local_host, "same-token", main)
@@ -152,11 +152,11 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     admit(local_host, "published-again", same, different)
     assert wait_until(lambda: job_row(local_host, same.id, "succeeded"))
     failed = wait_until(lambda: job_row(local_host, different.id, "failed"))
-    assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
+    assert set(failed["outcome"]["error"]) == {"defect"}
 
 
 @pytest.mark.parametrize("removed", ["cwd", "interpreter"])
-def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(private_inline_host, tmp_path, removed):
+def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_name_its_request(private_inline_host, tmp_path, removed):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     interpreter = tmp_path / "python-gone"
@@ -174,7 +174,8 @@ def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_t
     assert failed["outcome"]["error"]["path"] == (str(checkout) if removed == "cwd" else str(interpreter))
     blocked = wait_until(lambda: job_row(private_inline_host, dependent.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_ended"
-    assert blocked["outcome"]["error"]["prerequisite"] == queued.id
+    (request,) = queued.requests
+    assert JobOutcome.model_validate(blocked["outcome"]).error == DependencyEnded(prerequisite=request)
 
 
 @pytest.mark.real_process("Real job workers must release a dependent only on the completion of the attempt its edge names.")
@@ -183,7 +184,7 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
     """Exercise real daemon scheduling with controlled worker events."""
     deliveries = tmp_path / "deliveries"
     launch = minimal_worker.launch(tmp_path)
-    prefix = Job("prefix", "project", "prefix-request", launch)
+    prefix = Job("prefix", "project", {"prefix-request": "kept"}, launch)
     successor = run_job(
         "successor",
         f"from pathlib import Path; Path({str(deliveries)!r}).open('a').write('started\\n')",
@@ -199,7 +200,7 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
         assert wait_until(lambda: job_row(local_host, prefix.id, "stopped"))["checkpoint"]
         blocked = wait_until(lambda: job_row(local_host, successor.id, "blocked"))
         assert blocked["outcome"]["error"]["code"] == "dependency_ended"
-        continued = Job("continued", prefix.project, prefix.request, launch, continues=prefix.id)
+        continued = Job("continued", prefix.project, prefix.requests, launch, continues=prefix.id)
         admit(local_host, "continuation", continued)
         minimal_worker.release(tmp_path, continued.id)
         wait_until(lambda: job_row(local_host, continued.id, "succeeded"))
@@ -216,14 +217,14 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
 @pytest.mark.real_process("A real warm worker must report a checkpoint stop and a typed error.")
 def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp_path):
     local_host.warm(minimal_worker.launch(tmp_path))
-    first = Job("first", "project", "request", minimal_worker.launch(tmp_path))
+    first = Job("first", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     admit(local_host, "stop", first)
     wait_until(lambda: job_row(local_host, first.id, "running"))
     assert local_host.stop([first.id], "checkpoint")[0]["state"] == "stopping"
     stopped = wait_until(lambda: job_row(local_host, first.id, "stopped"))
     assert stopped["checkpoint"] == minimal_worker.CHECKPOINT
-    continued = Job("continued", "project", "request", minimal_worker.launch(tmp_path, fail=True), continues=first.id)
-    independent = Job("independent", "project", "request", minimal_worker.launch(tmp_path))
+    continued = Job("continued", "project", {"request": "kept"}, minimal_worker.launch(tmp_path, fail=True), continues=first.id)
+    independent = Job("independent", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     admit(local_host, "rerun", independent)
     wait_until(lambda: job_row(local_host, independent.id, "running"))
     with pytest.raises(Refused) as refusal:
@@ -234,7 +235,7 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     admit(local_host, "resume", continued)
     failed = wait_until(lambda: job_row(local_host, continued.id, "failed"))
     assert failed["continues"] == first.id
-    assert failed["outcome"]["error"]["code"] == "update_failed"
+    assert set(failed["outcome"]["error"]) == {"defect"}
 
 
 @pytest.mark.real_process("A Resume must retire only the attempt it continues, with attempts run by real workers.")
@@ -270,7 +271,7 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     )
     run = ResumedRun(
         project=job.project, key=ModelProductKey(variant="base", step="train", row="run"),
-        request=job.request, store=tmp_path, project_root=tmp_path,
+        request=next(iter(job.requests)), store=tmp_path, project_root=tmp_path,
         data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
@@ -283,13 +284,13 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
 
     def eligible():
         return {
-            row.job_id for row in service.activity_snapshot().rows
+            row.job_id for row in service.activity(None).rows
             if isinstance(row, StudioActivityJob) and "resume" in row.allowed_actions
         }
 
     stop(job.id)
     assert eligible() == {job.id}
-    cursor = service.activity_snapshot().cursor
+    cursor = service.activity(None).cursor
     successor = service.resume(run, job.id, "resume", guards=())
     assert successor.continues == job.id
     assert service.resume(run, job.id, "resume", guards=()).job_id == successor.job_id
@@ -351,16 +352,16 @@ Path({str(child_pid)!r}).write_text(str(os.getpid()))
 def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_host, tmp_path, monkeypatch):
     from feedbax.host.store import Store
 
-    job = Job("attempt", "project", "request", minimal_worker.launch(tmp_path))
+    job = Job("attempt", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     finished = Store.finished
     died = []
 
-    def die_once(self, row, outcome):
+    def die_once(self, row, outcome, **settled):
         if row["id"] == job.id and not died:
             died.append(row["id"])
             # The Host ends here, before the terminal is committed, as a Host process killed here would.
             raise asyncio.CancelledError
-        return finished(self, row, outcome)
+        return finished(self, row, outcome, **settled)
 
     monkeypatch.setattr(Store, "finished", die_once)
     admit(local_host, "attempt", job)
@@ -415,9 +416,9 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
     monkeypatch.setattr(Host, "_observe", failing)
     admit(local_host, "defect", broken, other)
     failed = ended(local_host, broken.id)
-    assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
+    assert failed["state"] == "failed" and set(failed["outcome"]["error"]) == {"defect"}, failed
     assert any(
-        record.exc_info and record.getMessage().split()[1] in failed["outcome"]["error"]["message"]
+        record.exc_info and record.getMessage().split()[1] == failed["outcome"]["error"]["defect"]
         and str(record.exc_info[1]) == "observing failed"
         for record in caplog.records
     )
@@ -428,7 +429,7 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
 @pytest.mark.real_process("A job must succeed in a real worker before admission rechecks it against an earlier snapshot.")
 def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
-    followup = run_job("followup", "", request=first.request)
+    followup = run_job("followup", "", request=next(iter(first.requests)))
     initial_cursor = local_host.jobs_snapshot()["cursor"]
     admit(local_host, "first", first)
     wait_until(lambda: job_row(local_host, first.id, "succeeded"))

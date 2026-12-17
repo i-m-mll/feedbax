@@ -276,14 +276,15 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
         decoded, request = stored(request_id)
         outputs, provider = light_jobs.validate_light_request(decoded, registry=bundle)
         with jax.enable_x64(True):
-            products = computed(store, decoded, bindings, request_id, outputs, provider)
+            products = computed(store, decoded, bindings, outputs, provider)
         published = light_jobs.publish_light_success(
             light_jobs.LightDelivery(
-                project_id="test", manifest_root=store.root, request=request,
-                declaration=light_jobs.AdmittedDeclaration.of(provider),
-                produces=dict.fromkeys(products, True),
-            ).model_dump(mode="json"),
-            request_id, request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
+                project_id="test", manifest_root=store.root,
+                operations=(light_jobs.LightOperation(
+                    request=request, declaration=light_jobs.AdmittedDeclaration.of(provider), produces=dict.fromkeys(products, True),
+                ),),
+            ),
+            request.id, request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=asdict(provider.source),
         )
         return products, published

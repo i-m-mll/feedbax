@@ -96,6 +96,8 @@ impl fmt::Display for Fault {
                 formatter,
                 "The project must lock Studio’s Feedbax project at {project}"
             ),
+            // Any other refusal, which the shell shows as the process that refused wrote it.
+            (TicketFault::Refused, _) => formatter.write_str(refused.text.as_deref().unwrap_or_default()),
             (fault, _) => formatter.write_str(&filled(fault.template(), &refused.members)),
         }
     }

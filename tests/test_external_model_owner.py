@@ -118,7 +118,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     evaluated = run_to_success(evaluate.key)
     assert not evaluated["edges"]
     (admitted,) = host.jobs(job_id=evaluated["id"], include_launch=True)
-    assert admitted["launch"]["payload"]["canonical_request"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
+    assert admitted["launch"]["payload"]["canonical_request"]["terminal"]["receipt"] == trained["answer"]["receipt"]
     result = jobs.read_evaluation_result(
         store=reviewed.store_path, job_id=evaluated["id"],
     )

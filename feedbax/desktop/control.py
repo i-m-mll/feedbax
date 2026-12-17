@@ -18,7 +18,7 @@ from pydantic import TypeAdapter
 from feedbax import process_state
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, ServiceFailed
-from feedbax.contracts.service import TicketRefused
+from feedbax.contracts.service import SHOWN_FAULT, TICKET_CODES, TicketRefused
 from feedbax.desktop.release import AppPaths
 from feedbax.web.operations import CONTROL_ROOT
 
@@ -37,15 +37,25 @@ _REFUSAL = TypeAdapter(AnyRefusal)
 
 
 def ticket_state(refused: Refused) -> dict:
-    """The ``refused`` line of a ticket stream: the refusal's code as the fault, and its other members."""
-    (refusal,) = refused.refusals
-    return TicketRefused(fault=refusal.code, **refusal.model_dump(mode="json", exclude={"code"})).model_dump(mode="json")
+    """The ``refused`` line of a ticket stream. A refusal in `TICKET_CODES` is stated by its code as the fault and its
+    other members, which the shell formats from the code's template; any other is stated as ``refused``, with its
+    sentence as the ``text`` the shell shows, and its code and other members for a Python client."""
+    first = refused.refusals[0]
+    if first.code in TICKET_CODES:
+        (refusal,) = refused.refusals
+        line = TicketRefused(fault=refusal.code, **refusal.model_dump(mode="json", exclude={"code"}))
+    else:
+        line = TicketRefused(fault=SHOWN_FAULT, text=str(refused), **first.model_dump(mode="json"))
+    return line.model_dump(mode="json", exclude=set() if line.text is not None else {"text"})
 
 
 def ticket_refused(state: dict) -> Refused:
     """The refusal a ``refused`` line states."""
-    members = {name: value for name, value in state.items() if name not in ("state", "fault")}
-    return Refused(_REFUSAL.validate_python({"code": state["fault"]} | members))
+    line = TicketRefused.model_validate(state)
+    members = line.model_extra or {}
+    if line.fault == SHOWN_FAULT:
+        return Refused(_REFUSAL.validate_python(members))
+    return Refused(_REFUSAL.validate_python({"code": line.fault} | members))
 
 
 @dataclass(frozen=True)

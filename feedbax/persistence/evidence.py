@@ -310,6 +310,12 @@ def stage_evidence(
     return ref
 
 
+def require_attempt_evidence(store: ImmutableArtifactBlobProvider, attempt: str, ref: ContentObjectRef) -> None:
+    """Require the execution evidence ``ref`` to be ``attempt``'s."""
+    if _stored_evidence(store, ref).attempt != attempt:
+        raise ValueError("Execution evidence belongs to a different attempt.")
+
+
 def read_staged_evidence(
     store: ImmutableArtifactBlobProvider, attempt: str, ref: ContentObjectRef, *, scope: str | None = None,
 ) -> ReceiptEvidence:

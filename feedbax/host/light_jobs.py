@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -53,7 +53,6 @@ from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
 if TYPE_CHECKING:
@@ -86,26 +85,42 @@ class AdmittedDeclaration(StrictModel):
             )
 
 
-class LightDelivery(StrictModel):
-    project_id: str
-    manifest_root: Path
+class LightOperation(StrictModel):
+    """One operation of a light job: the request it answers, with what its worker needs to compute it."""
+
     request: RequestObject
-    retained: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
     declaration: AdmittedDeclaration | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The admitted operation or synthesis method; a Figure or Report delivery has none."""
+    """The admitted operation or synthesis method; a Figure or Report has none."""
     input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current printed names by dataset role, for reader diagnostics."""
-    checkpoints: tuple[BoundMember, ...] = Field(default=(), exclude_if=lambda value: not value)
-    """The exact checkpoint input's saved updates in requested order, bound by admission through the outputs resolver;
-    empty when the input waits on an edge, or the request has none."""
-    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
-    """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     items: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The items each input member reads of an output whose items its reader names, by role and member key."""
     produces: dict[str, bool | None]
-    """Each output the run makes, and whether the Store keeps it; one not kept the worker writes to its scratch and
-    the Host holds."""
+    """Each output the operation makes, and whether the Store keeps it; one not kept the worker writes to its scratch
+    and the Host holds."""
+
+
+class LightDelivery(StrictModel):
+    """A light job's launch payload: its Store and the inputs it reads from outside the job, and its operations."""
+
+    project_id: str
+    manifest_root: Path
+    retained: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    excluded: dict[RequestId, ExcludedProduct] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    checkpoints: tuple[BoundMember, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The exact checkpoint input's saved updates in requested order, bound by admission through the outputs resolver;
+    empty when the input waits on an edge, or the job reads none."""
+    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
+    operations: tuple[LightOperation, ...] = Field(min_length=1)
+    """The operations the job runs, one for each request it answers."""
+
+    def operation(self, request: RequestId) -> LightOperation:
+        """The operation that answers ``request``."""
+        for operation in self.operations:
+            if operation.request.id == request:
+                return operation
+        raise ValueError(f"The light job does not answer {request}.")
 
     @field_validator("manifest_root")
     @classmethod
@@ -126,7 +141,6 @@ def checkpoint_input(inputs: JobInputs) -> tuple[tuple[BoundMember, ...], Evalua
             raise ValueError("A light job's model input is its exact checkpoint input.")
 
 
-_PRODUCTS = TypeAdapter(Products)
 _PROVIDER = TypeAdapter(DistributionSource)
 
 
@@ -370,19 +384,6 @@ def report_artifacts(
     return documents, assets
 
 
-def staged_product(product: ReceiptProduct) -> ContentObjectRef | ContentTreeRef:
-    """What a worker stages in the Store for `product` until its receipt names it: its content, or the descriptor
-    object of a product the Store does not keep."""
-    if isinstance(product, NotKeptProduct):
-        return product.descriptor_object
-    return success_content_ref(product.content)
-
-
-def draft_products(products: object) -> Products:
-    """The products of a light worker's result, as its event carries them."""
-    return _PRODUCTS.validate_python(products)
-
-
 def _verify_dataset_output(
     store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
     carried: Dataset | None = None,
@@ -428,7 +429,7 @@ def _verify_dataset_output(
         verify_dataset(dataset, port, check_dtypes=True)
 
 
-def _verify_staged_product(
+def _verify_product(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
     bindings: Bindings,
@@ -515,11 +516,11 @@ def _verify_operation_output(
 
 
 def publish_light_success(
-    payload: Mapping[str, object],
-    job_id: str,
-    request_id: str,
+    delivery: LightDelivery,
+    request_id: RequestId,
+    attempt: str,
     inputs: JobInputs,
-    products: object,
+    products: Products,
     *,
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
@@ -527,20 +528,19 @@ def publish_light_success(
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> PublishedSuccess:
-    """Bind the delivered ``inputs`` independently and commit the Host-accepted attempt.
+    """Check ``products``, which a light job made for ``request_id``, against that request and the delivered
+    ``inputs``, and commit its receipt as ``attempt``'s; the caller holds the Store's lock.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 
-    delivery = LightDelivery.model_validate(payload)
-    if delivery.request.id != request_id:
-        raise ValueError("Light delivery differs from the Host request ID")
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
-    result = _PRODUCTS.validate_python(products)
+    step = delivery.operation(request_id)
+    result = products
     with store._exclusive_lock():
         view = SuccessView(store)
-        request = view.read_request(delivery.request)
-        declaration = delivery.declaration
+        request = view.read_request(step.request)
+        declaration = step.declaration
         definition = declaration.definition if declaration is not None else None
         order = validate_light_requirements(request, definition)
         if (declaration is None) != (provider is None):
@@ -551,27 +551,24 @@ def publish_light_success(
         if result.keys() != set(order) or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
             raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(order)!r}.")
         ordered = tuple(result[name][0] for name in order)
-        if delivery.produces.keys() != {product.name for product in ordered} or any(
-            custody(delivery.produces, product.name) is not (Custody.NOT_KEPT if isinstance(product, NotKeptProduct) else Custody.KEPT)
+        if step.produces.keys() != {product.name for product in ordered} or any(
+            custody(step.produces, product.name) is not (Custody.NOT_KEPT if isinstance(product, NotKeptProduct) else Custody.KEPT)
             for product in ordered
         ):
             raise ValueError("The products' custody differs from what the delivery produces.")
         checkpoints, closure = checkpoint_input(inputs)
         _, bindings, excluded = bind_managed_inputs(
-            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
-            items=delivery.items,
+            view, step.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
+            items=step.items,
         )
-        if view.attempt_ref(job_id) is None:
-            staged = staged_outputs(store, job_id)
-            if any(staged_product(product) not in staged for product in ordered):
-                raise ValueError("Managed product differs from the exact staged attempt output")
+        if view.attempt_ref(attempt) is None:
             for product in ordered:
-                _verify_staged_product(
+                _verify_product(
                     store, request, bindings, product, definition,
                     scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                 )
         return view.publish_bound(
-            delivery.request, attempt=job_id, products=result, bindings=bindings,
+            step.request, attempt=attempt, products=result, bindings=bindings,
             provider=provider_trace, target=target,
             execution_evidence=execution_evidence, excluded=excluded,
         )

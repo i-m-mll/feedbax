@@ -332,7 +332,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
         assert {"queued", "accepted", "binding", "terminal"} <= kinds
 
-        receipt = JobReceipt.model_validate(canonical_outcome["receipt"])
+        receipt = JobReceipt.model_validate(completion["receipt"])
         assert finished.successful_receipt == receipt
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store)
         raw = path.read_bytes()

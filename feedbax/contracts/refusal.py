@@ -8,10 +8,11 @@ label where Python prints its key.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from types import NoneType, UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin
@@ -87,11 +88,13 @@ class Place(StrictModel):
         known = self.model_dump(exclude_none=True)
         return Place.model_validate(outer.model_dump(exclude_none=True) | known) if known else outer
 
-    def key(self) -> str:
-        """The place as ``feedbax`` prints it: ``step@row [variant]``, the path, ``part:pointer`` in its document,
-        ``file/pointer``, ``[start:end]``."""
+    def key(self, namer: RunNamer | None = None) -> str:
+        """The place as ``feedbax`` prints it: its run as ``namer`` names it, else ``step@row [variant]``, the path,
+        ``part:pointer`` in its document, ``file/pointer``, ``[start:end]``."""
         pieces = []
-        if self.step is not None:
+        if self.step is not None and self.row is not None and namer is not None:
+            pieces.append(namer(Place(variant=self.variant, step=self.step, row=self.row)))
+        elif self.step is not None:
             run = self.step if self.row is None else f"{self.step}@{self.row}"
             pieces.append(run if self.variant is None else f"{run} [{self.variant}]")
         elif self.variant is not None:
@@ -109,6 +112,10 @@ class Place(StrictModel):
             pieces.append(f"[{self.span.start}:{self.span.end}]")
         return " ".join(pieces)
 
+
+type RunNamer = Callable[[Place], str]
+"""A run's name, from a place that holds only its run (variant, step and row), as the person reading a refusal names
+it. A refusal stores a run's key; the boundary that prints it for a person supplies the namer."""
 
 _NOWHERE = Place()
 _SLOT = re.compile(r"\{([^{}]*)\}")
@@ -206,7 +213,7 @@ class Refusal(StrictModel):
         schema = handler(core_schema)
         definition = handler.resolve_ref_schema(schema)
         if cls is Refusal:
-            codes = {code: _referenced(record, handler) for code, record in _DECLARED.items()}
+            codes = {code: _referenced(record, handler) for code, record in declared_refusals().items()}
             definition.clear()
             definition.update({
                 "oneOf": list(codes.values()),
@@ -220,28 +227,29 @@ class Refusal(StrictModel):
         """This refusal, its place completed with what ``outer`` knows."""
         return self.model_copy(update={"at": self.at.within(outer)})
 
-    def text(self) -> str:
-        """The refusal's text as ``feedbax`` prints it: each place and run as its key, a literal as itself."""
-        return _SLOT.sub(lambda match: _printed(self.slots[match[1]], getattr(self, match[1])), self.template)
+    def text(self, namer: RunNamer | None = None) -> str:
+        """The refusal's text as ``feedbax`` prints it: each run as ``namer`` names it, else as its key, which is right
+        for a log alone; each other place as its key, a literal as itself."""
+        return _SLOT.sub(lambda match: _printed(self.slots[match[1]], getattr(self, match[1]), namer), self.template)
 
-    def line(self) -> str:
-        """The refusal as one printed line: its place's key, then its text."""
-        place = self.at.key()
-        return f"{place}: {self.text()}" if place else self.text()
+    def line(self, namer: RunNamer | None = None) -> str:
+        """The refusal as one printed line: its place's key, then its text, each run named by ``namer``."""
+        place = self.at.key(namer)
+        return f"{place}: {self.text(namer)}" if place else self.text(namer)
 
 
-def _printed(kind: SlotKind, value: Any) -> str:
+def _printed(kind: SlotKind, value: Any, namer: RunNamer | None = None) -> str:
     if isinstance(value, tuple):
-        return ", ".join(_printed(kind, item) for item in value)
+        return ", ".join(_printed(kind, item, namer) for item in value)
     match kind:
         case "authored":
             return f"“{value}”"
         case "record":
             raise TypeError("A refusal's text does not name a record parameter")
         case "place":
-            return value.key()
+            return value.key(namer)
         case "run":
-            return Place(variant=value.variant, step=value.step, row=value.row).key()
+            return Place(variant=value.variant, step=value.step, row=value.row).key(namer)
         case "number":
             return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
         case "bytes":
@@ -422,9 +430,21 @@ def invalid_values(error: ValidationError, at: Place = _NOWHERE) -> tuple[Refusa
     return tuple(refusals)
 
 
+DECLARING_MODULES = (
+    "feedbax.contracts.dataset",
+    "feedbax.contracts.jobs",
+    "feedbax.contracts.project_resolution",
+    "feedbax.contracts.studio_project",
+)
+"""The modules besides this one that declare refusals. Every declaring module is in ``feedbax.contracts``."""
+
+
 def declared_refusals() -> Mapping[str, type[Refusal]]:
-    """Each declared code's record class."""
-    return _DECLARED
+    """Each declared code's record class, in the order of the codes. The modules that declare codes are imported
+    here, so the answer does not depend on what the caller has imported."""
+    for module in DECLARING_MODULES:
+        importlib.import_module(module)
+    return dict(sorted(_DECLARED.items()))
 
 
 class MissingStep(Refusal, code="missing_step", text="{detail}"):
@@ -743,10 +763,11 @@ class RunsUnconfirmed(Refusal, code="runs_unconfirmed", text="Confirm the long r
     reasons: tuple[LongReason, ...]
     """Why each of ``runs`` is long, in their order."""
 
-    def line(self) -> str:
+    def line(self, namer: RunNamer | None = None) -> str:
         """The refusal, with each run and its reason on a line of its own."""
-        return "\n".join((f"{self.at.key()}: Confirm the long runs to start them.", *(
-            f"  {_printed('run', run)}: {reason.text()}" for run, reason in zip(self.runs, self.reasons, strict=True)
+        return "\n".join((f"{self.at.key(namer)}: Confirm the long runs to start them.", *(
+            f"  {_printed('run', run, namer)}: {reason.text()}"
+            for run, reason in zip(self.runs, self.reasons, strict=True)
         )))
 
 
@@ -872,6 +893,10 @@ class NotATrainRun(Refusal, code="not_a_train_run", text="{run} is not a Train r
 
 
 class NoAttemptToResume(Refusal, code="no_attempt_to_resume", text="{run} has no Train attempt to resume."):
+    run: ModelProductKey
+
+
+class NothingToStop(Refusal, code="nothing_to_stop", text="{run} has no live attempt to stop.", kind="conflict"):
     run: ModelProductKey
 
 
@@ -1189,9 +1214,9 @@ class NoSpace(
     outputs: tuple[KeptOutput, ...] = Field(default=(), exclude_if=lambda value: not value)
     """When the Store's volume is short, what the submission keeps that only runs of other steps read."""
 
-    def line(self) -> str:
+    def line(self, namer: RunNamer | None = None) -> str:
         """The refusal, then each of ``outputs`` on a line of its own, as ``feedbax result stop-keeping`` takes it."""
-        return "\n".join((super().line(), *(
+        return "\n".join((super().line(namer), *(
             f"  {output.at.step}/{output.at.part.element} ({_byte_text(output.size)})"
             if isinstance(output.at.part, StudioAnalysisPlace)
             else f"  {output.at.step} --output {output.output} ({_byte_text(output.size)})"

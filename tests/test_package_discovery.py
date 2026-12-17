@@ -1,6 +1,6 @@
 """Exercise installed declarations through the Studio backend and managed worker."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 import os
@@ -21,7 +21,7 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, publish_light_success
+from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOperation, publish_light_success
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
@@ -135,8 +135,10 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
     delivery = LightDelivery(
-        project_id="fixture", manifest_root=store.root, request=request, declaration=declaration,
-        produces=dict.fromkeys(declaration.definition.outputs, True),
+        project_id="fixture", manifest_root=store.root,
+        operations=(LightOperation(
+            request=request, declaration=declaration, produces=dict.fromkeys(declaration.definition.outputs, True),
+        ),),
     )
     payload = tmp_path / "delivery.json"
     payload.write_text(delivery.model_dump_json())
@@ -152,6 +154,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
             [sys.executable, "-c", "from feedbax.host.light_worker import main; raise SystemExit(main([]))"],
             env=_child_environment(installed_site) | {
                 "FEEDBAX_HOST_JOB_ID": "test-attempt",
+                "FEEDBAX_HOST_REQUESTS": json.dumps({request.id: {"custody": "kept", "attempt": "test-attempt"}}),
                 "FEEDBAX_HOST_EVENT_LOG": str(log),
                 "FEEDBAX_HOST_INPUT": str(payload),
                 "FEEDBAX_HOST_STOP_FILE": str(tmp_path / "stop"),
@@ -165,10 +168,10 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         )
 
     def publish(provider):
-        result = _result(log)
+        """Publish the worker's products again as another attempt, stating ``provider``."""
+        products = SuccessView(store).read_attempt("test-attempt").receipt.products
         return publish_light_success(
-            delivery.model_dump(mode="json"), "test-attempt", request.id,
-            delivered({"kind": "light", "model": None, "origins": origins}), result["requests"][request.id]["products"],
+            delivery, request.id, "other-attempt", delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=provider,
         )
 
@@ -182,24 +185,22 @@ def _result(log):
 
 
 @pytest.mark.real_process("A real managed worker process must run the installed operation.")
-def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_its_provider(
+def test_managed_worker_runs_the_installed_operation_and_commits_only_its_provider(
     installed_site, monkeypatch, tmp_path,
 ):
-    """Caught: the Host committing a result whose provider is not the one the job was admitted with."""
+    """Caught: a result committed with a provider that is not the one the job was admitted with."""
     monkeypatch.syspath_prepend(str(installed_site))
     store, run_worker, publish, log = _shift_delivery(installed_site, tmp_path)
     worker = run_worker()
     assert worker.returncode == 0, worker.stderr
-    result = _result(log)
-    assert result["outcome"] == "succeeded"
-    (answered,) = result["requests"].values()
+    assert _result(log)["outcome"] == "succeeded"
+    receipt = SuccessView(store).read_attempt("test-attempt").receipt
+    admitted = asdict(receipt.provider)
     with pytest.raises(ValueError):
-        publish(answered["provider"] | {"version": "9.9.9"})
+        publish(admitted | {"version": "9.9.9"})
     with pytest.raises(ValueError):
         publish(None)
-    assert SuccessView(store).attempt_ref("test-attempt") is None
-    publish(answered["provider"])
-    receipt = SuccessView(store).read_attempt("test-attempt").receipt
+    assert SuccessView(store).attempt_ref("other-attempt") is None
     provider = receipt.provider
     assert provider is not None
     assert (provider.package, provider.distribution, provider.version) == (

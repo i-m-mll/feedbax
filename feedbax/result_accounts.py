@@ -953,23 +953,19 @@ class ResultView(SuccessView):
     def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | Unread:
         """Read the standing of the result a succeeded Host job published, or say how a retirement removed it or why it
         is not that job's result. A removed result's receipt is not read."""
-        if self.attempt_ref(job["id"]) is None and (removed := self.removal(job["id"])) is not None:
+        if self.attempt_ref(job["attempt"]) is None and (removed := self.removal(job["attempt"])) is not None:
             return removed
         kind = job["request"].partition(":")[0]
         try:
-            outcome = job["outcome"]
-            ref = ContentObjectRef.model_validate(outcome["store_success"])
+            ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
             standing = self.standing(job["request"], ref)
             if isinstance(standing, UNREAD):
                 return standing
-            if standing.success.attempt != job["id"]:
+            if standing.success.attempt != job["attempt"]:
                 raise ValueError("its receipt names another attempt.")
             if kind == "train":
                 return standing
-            if (
-                JobReceipt.model_validate(outcome["receipt"]) != standing.receipt
-                or standing.success.target != attempt_target(job["data"].get("target"))
-            ):
+            if standing.success.target != attempt_target(job["data"].get("target")):
                 label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
                 return f"The {label} receipt is missing or has changed."
         except (TypeError, ValueError, KeyError) as error:

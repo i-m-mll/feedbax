@@ -3,8 +3,10 @@ release, the order of ready jobs and the readers of a request read it, and a job
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +16,7 @@ from feedbax.host.bindings import bindings, forget_superseded, record_reads
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 from feedbax.host.store import Store
 from tests.support.job_inputs_table import EXCLUDED, OTHER, OWN, ROWS, Row, evaluate_request, payload_of
+from tests.support.host_rows import job_rows
 
 
 def _reader(row: Row) -> tuple[str, dict]:
@@ -37,8 +40,7 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
     launch["payload"]["manifest_root"] = str(tmp_path / "results")
 
     def job(job_id: str, request: str, launch: dict, state: str) -> None:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             (job_id, "p", "store", request, json.dumps(launch), "light", "{}", state),
         )
 
@@ -48,8 +50,8 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
         job("reader", request, launch, "queued")
         for edge in encode(row.kind, row.inputs).edges:
             store.db.execute(
-                "INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding) VALUES (?,?,'',1,?,?)",
-                ("reader", edge.parent, edge.completion, json.dumps(edge.binding) if edge.binding is not None else None),
+                "INSERT INTO edges(job, parent, request, publication, satisfied, authenticated_completion, binding) VALUES (?,?,?,'',1,?,?)",
+                ("reader", edge.parent, edge.producer, edge.completion, json.dumps(edge.binding) if edge.binding is not None else None),
             )
         record_reads(store.db, "reader", request, launch)
     excluded = {producer for producer, origin in row.origins.items() if isinstance(origin, ExcludedProduct)}
@@ -67,12 +69,11 @@ def _attempt(store: Store, job_id: str) -> None:
     """Admit a queued attempt of the reader request, as admission records it."""
     request = {"id": READER, "object": ["a" * 64, 10], "documents": []}
     with store.db:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
-            (job_id, "p", "store", READER, json.dumps({"warm_entrypoint": "x", "payload": {"request": request}}), "compute", "{}", "queued"),
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            (job_id, "p", "store", READER, json.dumps({"warm_entrypoint": "x", "payload": {"operations": [{"request": request, "produces": {}}]}}), "compute", "{}", "queued"),
         )
         store.db.execute("INSERT INTO job_reads(job, request, store_id) VALUES (?, 'producer-request', 'store')", (job_id,))
-        forget_superseded(store.db, "store", READER)
+        forget_superseded(store.db, job_id)
 
 
 def _readers(store: Store) -> set[str]:
@@ -105,7 +106,7 @@ def test_a_later_attempt_or_a_dismissal_ends_the_reads_of_an_attempt_that_ended(
     with store.db:
         store.finished(store.get("second"), {"outcome": "failed"})
     assert _readers(store) == {"second"}
-    store.record_put("activity/seen/second", {})
+    store.see(["second"])
     assert _readers(store) == set()
     _attempt(store, "third")
     with store.db:
@@ -121,13 +122,12 @@ def test_a_failed_reader_of_an_exclusion_alone_holds_what_the_exclusion_names(tm
     request, launch = "analyze:" + "e" * 64, {
         "warm_entrypoint": LIGHT_ENTRYPOINT,
         "payload": {
-            "request": {"id": "analyze:" + "e" * 64, "object": ["e" * 64, 3], "documents": []},
+            "operations": [{"request": {"id": "analyze:" + "e" * 64, "object": ["e" * 64, 3], "documents": []}, "produces": {}}],
             "manifest_root": str(tmp_path / "results"),
         } | encode("light", JobInputs("light", None, {OTHER: Excluded(OTHER, EXCLUDED)})).fields,
     }
     with store.db:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             ("reader", "p", "store", request, json.dumps(launch), "light", "{}", "queued"),
         )
         record_reads(store.db, "reader", request, launch)
@@ -136,3 +136,47 @@ def test_a_failed_reader_of_an_exclusion_alone_holds_what_the_exclusion_names(tm
     assert held.job == "reader"
     assert EXCLUDED.cause.train in held.receipts
     assert EXCLUDED.request.object.sha256 in {item.object.sha256 for item in held.requests}
+
+
+PRODUCER_REQUEST = "analyze:" + "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("reads", "released"),
+    [((("kept",),), False), ((("loose",),), True), ((("kept",), None), True), ((), False)],
+    ids=["one reader of the kept output", "one reader of the released output", "a reader of all", "no reader"],
+)
+def test_a_reservation_is_released_by_what_its_readers_read(tmp_path, monkeypatch, reads, released):
+    """Caught: a reserved producer of two outputs runs again for an output it no longer has that no reader reads
+    ([issue:ac1bcff]), or is reused although a reader reads that output or does not say which it reads."""
+    from feedbax.host import deferred_reuse
+
+    store = Store(tmp_path / "host.sqlite")
+    operation = {"request": {"id": PRODUCER_REQUEST, "object": ["a" * 64, 3], "documents": []}}
+    producer = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
+        "manifest_root": str(tmp_path / "results"), "operations": [operation | {"produces": {"kept": True, "loose": False}}],
+    }}
+    insert = "INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)"
+    with store.db:
+        job_rows(store.db).execute(insert, ("producer", "p", "store", PRODUCER_REQUEST, json.dumps(producer), "light", "{}", "queued"))
+        for n, items in enumerate(reads):
+            request = "analyze:" + f"{n + 1:064x}"
+            launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"manifest_root": str(tmp_path / "results"), "operations": [
+                {"request": {"id": request, "object": ["b" * 64, 3], "documents": []}, "produces": {"out": True}},
+            ]}}
+            job_rows(store.db).execute(insert, (f"reader-{n}", "p", "store", request, json.dumps(launch), "light", "{}", "queued"))
+            store.db.execute(
+                "INSERT INTO edges(job, parent, request, publication, satisfied) VALUES (?, 'producer', ?, '', 0)",
+                (f"reader-{n}", PRODUCER_REQUEST),
+            )
+            edge = {"job_id": "producer", "request": PRODUCER_REQUEST, "items": items}
+            record_reads(store.db, f"reader-{n}", request, launch, [edge])
+
+    @dataclass(frozen=True)
+    class Item:
+        product: SimpleNamespace
+        state: str
+
+    reading = SimpleNamespace(items=lambda: iter([Item(SimpleNamespace(name="kept"), "kept"), Item(SimpleNamespace(name="loose"), "not_kept")]))
+    monkeypatch.setattr(deferred_reuse, "read_result", lambda *args: reading)
+    assert store.deferred._released(store.get("producer"), SimpleNamespace(ref=None), None) is released

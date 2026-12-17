@@ -31,6 +31,7 @@ from tests.support.saved_project import save_project
 from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards, resume
+from tests.support.host_rows import job_rows
 
 
 @pytest.mark.real_process(
@@ -197,7 +198,7 @@ _Events.append = append
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {row.job_id: row for row in jobs.activity_snapshot().rows}[evaluation].placement == "live"
+    assert {row.job_id: row for row in jobs.activity(plan.project_id).rows}[evaluation].placement == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)
@@ -222,9 +223,10 @@ _Events.append = append
     assert [checkpoint["pointer"]["run_id"] for checkpoint in bound["held"]["checkpoints"]] == [
         producer, producer, producer, resumed.job_id,
     ]
-    assert [point["checkpoint"]["completed_updates"] for point in points(evaluation)] == [2, 4, 8]
-    assert bound["live_evaluation_points"] == points(evaluation)
-    assert points(ordinary) == []
+    accepted_points = bound["live_evaluation_points"]
+    assert [point["checkpoint"]["completed_updates"] for point in accepted_points] == [2, 4, 8]
+    # The Host keeps a live Evaluate's points only while it is queued; its binding holds them after.
+    assert points(evaluation) == points(ordinary) == []
 
     delegated = [
         event["data"] for event in host.events(stream_start(host), projects=(plan.project_id,))["events"]
@@ -263,7 +265,6 @@ _Events.append = append
     assert isinstance(prefix, EvaluatePrefix)
     assert [output.slot for output in prefix.outputs] == [f"/{update}/block/trial:0-28" for update in (2, 4, 6, 8)]
     assert second_evidence.trace.computation.prefix == prefix
-    accepted_points = points(evaluation)
     assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
         point["result"]["evidence"] for point in accepted_points
     ]
@@ -308,13 +309,12 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
             ("sibling", "train:request", resume_launch, "queued", "parent", None),
             ("evaluate", "evaluate:request", evaluate_launch, "queued", None, None),
         ):
-            store.db.execute(
-                """INSERT INTO jobs(id,project,request,launch,slot,data,state,continues,checkpoint,delivery)
+            job_rows(store.db).execute("""INSERT INTO job_rows(id,project,request,launch,slot,data,state,continues,checkpoint,delivery)
                    VALUES (?, 'project', ?, ?, 'compute', ?, ?, ?, ?, ?)""",
                 (job, request, dump(launch), dump({"placement": "live"} if job == "evaluate" else {}),
                  state, parent, dump(pointer) if pointer else None, int(state != "queued")),
             )
-        store.db.execute("INSERT INTO edges(job,parent,publication,authenticated_completion) VALUES ('evaluate','parent','',1)")
+        store.db.execute("INSERT INTO edges(job,parent,request,publication,authenticated_completion) VALUES ('evaluate','parent','train:request','',1)")
         store.db.executemany("INSERT INTO live_evaluations VALUES ('evaluate',?,1)", [("parent",), ("resumed",)])
 
     assert choose_evaluation(store.db, store.get("sibling")) is None
@@ -326,7 +326,7 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     store.resolve_completions()
     attempt = store.get("evaluate")
     assert attempt["state"] == "interrupted"
-    assert json.loads(attempt["outcome"])["error"]["code"] == "input_unavailable"
+    assert json.loads(attempt["outcome"])["error"]["code"] == "checkpoints_not_saved"
 
     with store.db:
         store.db.execute("UPDATE jobs SET checkpoint=? WHERE id='resumed'", (dump(checkpoint),))

@@ -13,7 +13,9 @@ from typing import Any
 from feedbax._secure_fs import SecurePathRigor, directory_chain, open_existing_file, recheck_directory_chain
 from feedbax.contracts import outputs
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
-from feedbax.contracts.jobs import JobReceipt, JobStatus
+from pydantic import TypeAdapter
+
+from feedbax.contracts.jobs import JobFailure, JobReceipt, JobStatus, failure_text
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
     canonical_manifest_path,
@@ -26,6 +28,9 @@ from feedbax.host.protocol import HostCursor
 from feedbax.persistence.outputs import Updates, checkpoint_read, launch_checkpoint, series_gaps
 from feedbax.persistence.store_format import StoreFormatError
 from feedbax.result_accounts import ResultNotKnown, ResultRemoved, ResultView, Unread
+
+
+_FAILURE: TypeAdapter[JobFailure] = TypeAdapter(JobFailure)
 
 
 def host_cursor(cursor: HostCursor) -> Cursor:
@@ -95,9 +100,10 @@ def result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved
 def verified_training_receipt(
     job: dict[str, Any], view: ResultView,
 ) -> tuple[JobReceipt, tuple[str, ...]] | None:
-    """Authenticate the successful manifest named by this exact Host attempt, and name its numeric summary metrics."""
+    """Authenticate the successful manifest the completion of this exact Host attempt names, and name its numeric
+    summary metrics."""
     try:
-        receipt = JobReceipt.model_validate((job.get("outcome") or {}).get("receipt"))
+        receipt = JobReceipt.model_validate(((job.get("outcome") or {}).get("completion") or {}).get("receipt"))
         job_id = job["id"]
         if receipt.manifest_id != training_run_manifest_id(job_id):
             return None
@@ -163,7 +169,9 @@ def job_status(
     removed it, which removal holds an object of it, or why it cannot be read."""
     state = job["state"]
     outcome = job.get("outcome") or {}
-    reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
+    reason = outcome.get("reason") or (
+        failure_text(_FAILURE.validate_python(outcome["error"])) if outcome.get("error") else None
+    )
     kind = job["request"].partition(":")[0]
     evaluate = kind == "evaluate"
     if state == "succeeded" and result is not True:

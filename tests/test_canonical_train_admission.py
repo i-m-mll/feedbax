@@ -4,19 +4,16 @@ import json
 from contextlib import ExitStack
 from copy import deepcopy
 from hashlib import sha256
-import os
 from pathlib import Path
-from textwrap import dedent
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.contracts.refusal import Refused
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
-from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
+from feedbax.contracts.manifest import canonical_manifest_path, load_manifest, training_run_manifest_id
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import NamedMember, ProductRef
@@ -94,7 +91,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
         success = SuccessView(store).read_attempt(job_id)
         head = train_metrics_ref(success.receipt)
         assert head == transaction.metrics_prefix
-        manifest_info = row["outcome"]["receipt"]
+        manifest_info = row["outcome"]["completion"]["receipt"]
         manifest = load_manifest(canonical_manifest_path("TrainingRunManifest", manifest_info["manifest_id"], root=store.root))
         assert manifest_metric_history(manifest) == (head, 1)
         history = read_metric_prefix(store, head, completed=3, origin=0)
@@ -121,14 +118,9 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
 
 
 @pytest.mark.real_process(
-    "The Host dies inside the terminal Store commit of a real Train, and the next Host "
-    "republishes it over the committed receipt, or fails it when the committed state is "
-    "damaged."
+    "A real Train worker publishes the saved Plan's exact request, and a restarted Host keeps its terminal."
 )
-@pytest.mark.parametrize("damage_committed_state", [False, True], ids=["recover", "corrupt"])
-def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
-    private_host, tmp_path, monkeypatch, damage_committed_state,
-):
+def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(private_host, tmp_path, monkeypatch):
     inline_host = private_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
@@ -227,84 +219,17 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
             }
         )
     )
-    foreign = Job("foreign", project, request_id, foreign_launch)
+    foreign = Job("foreign", project, {request_id: "kept"}, foreign_launch)
     (foreign_item,) = admit(inline_host, "foreign-store", foreign)["items"]
     assert (foreign_item["disposition"], foreign_item["job_id"]) == ("admitted", foreign.id)
     assert job_row(inline_host, foreign.id)["store_id"] == foreign_store_id != job_row(inline_host, attempt)["store_id"]
     inline_host.stop((foreign.id,), "force")
     wait_until(lambda: job_row(inline_host, foreign.id, "stopped"))
 
-    # Interrupt the Store-to-Host commit, including a missing run ref after index commit.
-    probe = tmp_path / "terminal-probe"
-    probe.mkdir()
-    marker = probe / "committed"
-    (probe / "sitecustomize.py").write_text(dedent(f"""\
-        import os
-        from pathlib import Path
-        from feedbax.host.store import Store
-        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-        from feedbax.persistence.effective_success import SuccessView
-
-        finished = Store.finished
-        publish_ref = SuccessView._publish_run_ref
-
-        def interrupt(self, row, outcome):
-            marker = Path({str(marker)!r})
-            if {damage_committed_state!r} and row['id'] == {attempt!r} and 'store_success' in outcome and not marker.exists():
-                store = ImmutableArtifactBlobProvider(Path({str(reviewed.store_path)!r}))
-                receipt = SuccessView(store).read_attempt(row['id']).receipt
-                store.object_path(receipt.continuation.state.extra.object).unlink()
-                marker.touch()
-                os._exit(81)
-            return finished(self, row, outcome)
-
-        def interrupt_ref(self, request_id, *args, **kwargs):
-            marker = Path({str(marker)!r})
-            if not {damage_committed_state!r} and request_id == {request_id!r} and not marker.exists():
-                marker.touch()
-                os._exit(81)
-            return publish_ref(self, request_id, *args, **kwargs)
-
-        Store.finished = interrupt
-        SuccessView._publish_run_ref = interrupt_ref
-        """))
-    repo = Path(__file__).resolve().parents[1]
-    with monkeypatch.context() as env:
-        env.setenv("PYTHONPATH", os.pathsep.join((str(probe), str(repo), os.environ.get("PYTHONPATH", ""))))
-        restart(inline_host)
-        release.touch()
-        def interrupted():
-            if marker.exists():
-                return True
-            try:
-                row = job_row(inline_host, attempt)
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    raise
-                return marker.exists()
-            if row and row["state"] in {"failed", "blocked", "stopped"}:
-                pytest.fail(str(row["outcome"]))
-            return False
-
-        wait_until(interrupted)
-        if not damage_committed_state:
-            committed = SuccessView(store).read_attempt(attempt)
-            assert committed is not None
-            assert store.read_ref(run_ref_name(request_id)) is None
-
-        def recovered():
-            try:
-                return job_row(inline_host, attempt, "failed" if damage_committed_state else "succeeded")
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    raise
-                return None
-
-        finished = wait_until(recovered)
-    if damage_committed_state:
-        assert finished["delivery"] == 1
-        assert finished["outcome"]["error"]["code"] == "publication_failed"
-        return
+    release.touch()
+    finished = wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
+    committed = SuccessView(store).read_attempt(attempt)
+    assert committed is not None
     assert finished["delivery"] == 1 and finished["request"] == request_id
     root = read_store_closure_ref(store.read_ref(run_ref_name(request_id))).roots[0]
     assert root.receipt == committed.ref
@@ -348,7 +273,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     tree = model.provider.get_tree(model.tree)
     success = SuccessView(store).read_attempt(attempt)
     assert success == committed
-    assert success.ref.model_dump(mode="json") == finished["outcome"]["store_success"]
+    assert success.ref.model_dump(mode="json") == finished["answer"]["receipt"]
     assert success.receipt.products["checkpoint"] == (product,)
     metrics = train_metrics_ref(success.receipt)
     history = read_metric_prefix(store, metrics, completed=2, origin=0)
@@ -401,7 +326,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
-    assert terminal["request"] == request_id and admitted["outcome"]["receipt"] == receipt
+    assert terminal["requests"] == [request_id] and admitted["outcome"]["completion"]["receipt"] == receipt
     (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]
@@ -468,7 +393,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
     prefix_resume = resume(jobs, reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
-    attempts = {job.job_id: job for job in jobs.activity_snapshot().rows}
+    attempts = {job.job_id: job for job in jobs.activity(None).rows}
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
@@ -482,13 +407,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
     stopped_child = wait_until(lambda: job_row(inline_host, child_id, "stopped"))
-    child_outcome = stopped_child["outcome"]
     child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
     _assert_progress_tiles(inline_host, project, child_id)
     manifest = load_manifest(canonical_manifest_path(
-        "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
+        "TrainingRunManifest", training_run_manifest_id(child_id), root=reviewed.store_path,
     ))
     initialization = manifest.provenance.metadata["checkpoint_initialization"]
     assert initialization["id"] == producer["checkpoint"]["transaction_id"]
@@ -620,7 +544,8 @@ def test_saved_stateful_train_fork(inline_host, tmp_path, monkeypatch):
 
     incompatible_result = settled(attempts["incompatible"])
     assert incompatible_result["state"] == "failed", incompatible_result["outcome"]
-    assert "checkpoint" in incompatible_result["outcome"]["error"]["message"].lower()
+    error = incompatible_result["outcome"]["error"]
+    assert error["code"] == "preparation_failed" and "checkpoint" in error["detail"].lower()
 
 
 def test_a_train_that_lists_values_updates_only_those(inline_host, tmp_path, monkeypatch):

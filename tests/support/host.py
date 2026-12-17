@@ -56,6 +56,7 @@ from scripts.full_suite import PROCESS_MARKS
 from feedbax.process_state import Launched
 from tests.support.hang import HANG_SECONDS
 from tests.support.reach import reached
+from tests.support.thread_failures import raise_if_thread_died
 
 
 def no_guards(_project: str, _step: str) -> tuple:
@@ -246,7 +247,8 @@ def wait_until(read: Callable[[], T]) -> T:
 
     Between evaluations it long-polls the Host's events, so it waits at most `_LISTEN_SECONDS` for a change
     the Host does not record (a file a worker writes); without a Host it evaluates every `_STEP_SECONDS`.
-    It fails after `HANG_SECONDS` with the states of the Host's live jobs.
+    It fails after `HANG_SECONDS` with the states of the Host's live jobs, and at once, with the traceback, when a
+    thread of the process dies (`tests/support/thread_failures.py`).
     """
     listening = _listening
     deadline = time.monotonic() + HANG_SECONDS
@@ -254,9 +256,11 @@ def wait_until(read: Callable[[], T]) -> T:
     while True:
         if listening is not None and cursor is None:
             cursor = _head(listening)
+        raise_if_thread_died()
         value = read()
         if value:
             return value
+        raise_if_thread_died()
         if time.monotonic() >= deadline:
             raise AssertionError(
                 f"The expected state did not arrive within {HANG_SECONDS} s. {_live_jobs(listening)}"
@@ -280,6 +284,7 @@ async def wait_until_async(read: Callable[[], T]) -> T:
     """
     deadline = time.monotonic() + HANG_SECONDS
     while not (value := read()):
+        raise_if_thread_died()
         if time.monotonic() >= deadline:
             raise AssertionError(f"The expected state did not arrive within {HANG_SECONDS} s.")
         await asyncio.sleep(_STEP_SECONDS)
@@ -366,7 +371,7 @@ def run_job(name, source, *, project=None, request=None, edges=(), slot="compute
     return Job(
         f"{_namespace}{name}",
         project or f"{_namespace}project",
-        request or name,
+        {request or name: "kept"},
         Launch((sys.executable, "-c", source)),
         edges=edges,
         slot=slot,
@@ -878,3 +883,9 @@ def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[pytest.C
             report.outcome = "failed"
             report.longrepr = "\n".join(refusals)
     return report
+
+
+def request_of(job: Job) -> str:
+    """The one request ``job`` answers."""
+    (request,) = job.requests
+    return request

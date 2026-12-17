@@ -437,14 +437,48 @@ class BindingSource(Protocol):
 def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> tuple[tuple[JobBinding, ...], tuple[str, ...]]:
     """The Host's jobs of ``store`` that may still run, which every removal treats as roots; or why the Host could not
     say, which refuses it. A job may still run when it is live, or ended without success with reads in `job_reads`,
-    and was admitted under the Store's current rule for request ids: a job from before a conversion of the Store
-    (`feedbax.host.conversions`) is history and holds nothing."""
+    and was admitted under the Store's current rule for request ids."""
     if (store_id := store.read_store_id()) is None:
         return (), ()
     try:
         return tuple(host.bindings(store_id, str(store.root))), ()
     except Refused as error:
         return (), (f"Host job bindings unavailable: {error}",)
+
+
+class HostRecord(Protocol):
+    def ended_attempts(self, store_id: str) -> Sequence[tuple[str, int, Sequence[tuple[str, bool]]]]: ...
+
+    def forget(self, store_id: str, attempts: Sequence[str], aged: Sequence[str] = ()) -> object: ...
+
+
+def forget_on_host(
+    host: HostRecord, store: ImmutableArtifactBlobProvider, removed: Iterable[str], *,
+    keep: Days | None = None, now: datetime | None = None,
+) -> None:
+    """Name to the Host the attempts whose results left ``store``, so that it forgets their jobs: ``removed``, and for
+    a collection, which passes its ``keep`` period, also each attempt of an ended, seen job whose result the Store no
+    longer has; and, as aged, each that made no result and whose job ended ``keep`` ago. The Host keeps the jobs it
+    must (`feedbax.host.store.Store.forget`). A Host that does not answer is told by the next collection."""
+    if (store_id := store.read_store_id()) is None:
+        return
+    named = dict.fromkeys(removed)
+    aged: dict[str, None] = {}
+    try:
+        if keep is not None:
+            now = datetime.now(UTC) if now is None else now
+            committed = CommittedResults(store)
+            for _, ended_ms, attempts in host.ended_attempts(store_id):
+                ended = datetime.fromtimestamp(ended_ms / 1000, UTC)
+                for attempt, made in attempts:
+                    if made and committed.attempt_ref(attempt) is None:
+                        named[attempt] = None
+                    elif not made and attempt not in named and due(ended, keep, now):
+                        aged[attempt] = None
+        if named or aged:
+            host.forget(store_id, list(named), list(aged))
+    except Refused:
+        return
 
 
 # The plan
