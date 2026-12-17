@@ -1874,11 +1874,8 @@ def _validate_files(
 ):
     """Calculate each store's reach on the authored definitions before preparing its files."""
     regions = folders.regions
-    # Which steps read what a store changes is read from the plan of every step.
-    saved = folders.read_plan(
-        settled.project_id, revision=body.revision, source_runs=None,
-        steps=folders.step_addresses(settled.project_id, revision=body.revision),
-    )
+    plans = folders.revision_plan(settled.project_id, body.revision)
+    saved = plans.read(None, steps={(run.variant, run.step) for run in selected})
     before = saved.plan.with_definitions(selected)
     if any((row := before.row(run)) is None or not STEP_KINDS[row.kind].trial_documents for run in selected):
         raise ProjectFolderInvalid("The selected runs no longer belong to this edit.")
@@ -1887,11 +1884,12 @@ def _validate_files(
         if not stored.files and not stored.created:
             return EditStore(kind, label, source, frozenset(), (stored, project, before))
         authored = preview_stored(project, stored)
-        candidate = folders.candidate(saved, authored)
+        candidate = folders.candidate(saved, authored, lambda steps: plans.read(None, steps=steps))
         reached = candidate.reach()
         after = candidate.plan(candidate.steps | {(key.variant, key.step)}, source_runs={key, *reached})
+        held = candidate.saved(candidate.steps)
         runs = frozenset(
-            run for run in reached if STEP_KINDS[(before.row(run) or after.row(run)).kind].trial_documents
+            run for run in reached if STEP_KINDS[(held.row(run) or after.row(run)).kind].trial_documents
         )
         value = stored, authored, after
         if kind == "all_readers":

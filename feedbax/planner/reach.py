@@ -2,14 +2,17 @@
 or the documents they read themselves, and whose signature differs between the saved plan and the plan the edited
 project would have.
 
-Only the steps that read a changed member, by the saved plan's read edges, are compiled and compared. A row that reads
-a changed member only through the run it reads is not reached: its own authored content is unchanged.
+Only the steps whose documents name a changed member (`naming_steps`) are compiled and compared; nothing is compiled to
+find them. A row that reads a changed member only through the run it reads is not reached: its own authored content is
+unchanged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -19,7 +22,7 @@ from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.project_storage import stored_keyed_collection
 from feedbax.contracts.project_sweep import SetAxis
 from feedbax.contracts.stored_model import model_member_order
-from feedbax.planner.project_plan import EVERY, AuthoredKind, PlannedRun, ProjectPlan, SelectedRunDefinition
+from feedbax.planner.project_plan import AuthoredKind, PlannedRun, ProjectPlan, SelectedRunDefinition
 
 type StepAt = tuple[str, str]
 
@@ -43,13 +46,81 @@ def changed_members(before: Project, after: Project) -> Iterator[tuple[AuthoredK
     yield from (("step", name) for name in _changed(before.steps, after.steps))
 
 
-def authored_readers(plan: ProjectPlan, variant: str, kind: AuthoredKind, name: str) -> Iterator[StepAt]:
-    """The steps of ``variant`` that ``plan`` holds whose compile read the document or step ``name``, or every member
-    of its kind."""
-    for read in (name, EVERY):
-        for at in plan.edges.authored.get((variant, kind, read), ()):
-            if (part := plan.parts.get(at)) is not None and (kind, read) in part.reads.authored:
-                yield at
+def _named(value: object, keys: Collection[str]) -> Iterator[str]:
+    """The members a stored value names by one of ``keys``."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in keys and isinstance(item, str):
+                yield item
+            else:
+                yield from _named(item, keys)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _named(item, keys)
+
+
+_DOCUMENT_KEYS = ("document", "set")
+"""The keys by which a stored value names a document: a reference to one, and a Set used across runs or in trials."""
+
+
+def _stored(project: Project, kind: AuthoredKind, name: str) -> dict | None:
+    member = (project.documents if kind == "document" else project.steps).get(name)
+    return None if member is None else member.model_dump(mode="json", exclude_unset=True)
+
+
+def naming_steps(project: Project, members: Collection[tuple[AuthoredKind, str]]) -> frozenset[str]:
+    """The steps of ``project`` whose documents name one of ``members``, read from the documents with nothing compiled.
+
+    A step names what its own file and its bases' files name: a changed step among them, a changed document, one based
+    on it, a document that names one (such as a Set it uses across runs or in trials), and one that a step it reads
+    names itself, since a run states the Model of the run it reads. The steps whose compile reads a document
+    are among them."""
+    changed_steps = {name for kind, name in members if kind == "step"}
+    documents = {name for kind, name in members if kind == "document"}
+    found: dict[tuple[str, str], bool] = {}
+
+    def names(kind: Literal["document", "step", "read"], name: str) -> bool:
+        """Whether the document or step ``name``, through its bases and the documents they name, names a changed
+        document; a ``step`` also through the ``read`` steps it names, which do not follow the steps they read."""
+        if (known := found.get((kind, name))) is not None:
+            return known
+        found[kind, name] = False
+        chain = base_chain(project.documents, name) if kind == "document" else step_lineage(project.steps, name)
+        result = any(
+            kind == "document" and member in documents
+            or (value := _stored(project, "document" if kind == "document" else "step", member)) is not None and (
+                any(names("document", other) for other in _named(value, _DOCUMENT_KEYS))
+                or kind == "step" and any(names("read", other) for other in _named(value, ("step",)))
+            )
+            for member in chain or (name,)
+        )
+        found[kind, name] = result
+        return result
+
+    return frozenset(
+        name for name in project.steps
+        if not changed_steps.isdisjoint(step_lineage(project.steps, name)) or documents and names("step", name)
+    )
+
+
+def reading_steps(project: Project, steps: Collection[str]) -> frozenset[str]:
+    """``steps`` and the steps of ``project`` that read one of them, through their bases or their inputs, at any
+    depth: the steps whose requests follow theirs."""
+    readers: dict[str, set[str]] = {}
+    for name in project.steps:
+        lineage = step_lineage(project.steps, name)
+        for read in {*lineage[1:], *(
+            other for member in lineage if (value := _stored(project, "step", member)) is not None
+            for other in _named(value, ("step",))
+        )}:
+            readers.setdefault(read, set()).add(name)
+    reached, pending = set(steps), list(steps)
+    while pending:
+        for reader in readers.get(pending.pop(), ()):
+            if reader not in reached:
+                reached.add(reader)
+                pending.append(reader)
+    return frozenset(reached)
 
 
 @dataclass(frozen=True)
@@ -69,15 +140,12 @@ class Changes:
         })
 
     def steps(self, saved: ProjectPlan, candidate: ProjectPlan) -> frozenset[StepAt]:
-        """The steps that read a changed member, in ``saved``, which holds every step, and the steps only
-        ``candidate`` has."""
+        """The steps, in either plan's variant projects, whose documents name a changed member (`naming_steps`)."""
         steps: set[StepAt] = set()
         for variant, members in self.members.items():
-            after = candidate.variant_projects.get(variant, Project())
-            for kind, name in members:
-                steps.update(authored_readers(saved, variant, kind, name))
-                if kind == "step" and name in after.steps:
-                    steps.add((variant, name))
+            for plan in (saved, candidate):
+                if (project := plan.variant_projects.get(variant)) is not None:
+                    steps.update((variant, name) for name in naming_steps(project, members))
         return frozenset(steps)
 
     def authors(self, plan: ProjectPlan, key: RunKey) -> bool:

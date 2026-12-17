@@ -200,9 +200,6 @@ def project_train_numeric_fields(
         folders = request.app.state.project_folders
         snapshot = folders.read_authored_snapshot(project_id, revision=body.revision)
         plans = folders.revision_plan(project_id, snapshot.revision)
-        if body.edit is not None:
-            # Which steps read what the edit changes is read from the plan of every step.
-            plans.read(steps=plans.steps())
         bundle = request.app.state.bootstrap_state.bundle
         selection = train_selection(
             plans, snapshot.project, step_id, body.run, body.rows, body.axes,

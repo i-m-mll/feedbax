@@ -88,7 +88,7 @@ from feedbax.phases import taken
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt, is_unasked
 from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
-from feedbax.planner.reach import Changes, producer, reached_rows
+from feedbax.planner.reach import Changes, producer, reached_rows, reading_steps
 from feedbax.planner.project_plan import (
     AuthoredRead, CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
     compile_project, compiler_authority, open_compiler, project_variants,
@@ -564,19 +564,26 @@ class SettledProjectPlan:
 class Candidate:
     """The plan an edit of a saved revision would have, compiled a step at a time as asked, and the runs it reaches.
 
-    ``saved`` is the revision's plan of every step: which steps read what the edit changes is read from it. For
-    `reach`, it holds its definitions."""
+    `steps` are the steps whose documents name what the edit changes; nothing outside them and the steps they read
+    compiles, in the candidate or the saved revision."""
 
-    def __init__(self, folders: ProjectFolder, saved: SettledProjectPlan, compiler: _Compiler) -> None:
-        self.saved = saved
-        self._folders = folders
+    def __init__(
+        self, read: Callable[[Collection[StepAt]], SettledProjectPlan], settled: SettledProjectPlan,
+        compiler: _Compiler,
+    ) -> None:
+        self._read = read
         self._compiler = compiler
         with collecting_for_compile(from_nothing=compiler.previous is None):
             compiler.prepare()
         prepared = compiler.snapshot()
-        self.changes = Changes.between(saved.plan, prepared)
-        self.steps = self.changes.steps(saved.plan, prepared)
-        """The steps that read what the edit changes."""
+        self.changes = Changes.between(settled.plan, prepared)
+        self.steps = self.changes.steps(settled.plan, prepared)
+        """The steps whose documents name what the edit changes."""
+        self._projects = (settled.plan, prepared)
+
+    def saved(self, steps: Collection[StepAt]) -> ProjectPlan:
+        """The saved revision's plan of ``steps`` and the steps they read, holding every definition."""
+        return self._read(steps).plan
 
     def plan(self, steps: Collection[StepAt] | None = None, source_runs: Collection[RunKey] = ()) -> ProjectPlan:
         """The candidate's plan of ``steps``, by default `steps`, and the steps they read, with the definitions of
@@ -592,32 +599,25 @@ class Candidate:
             return compiler.snapshot()
 
     def request_steps(self) -> frozenset[StepAt]:
-        """The steps whose requests the edit may change: `steps` and the steps that read theirs."""
-        saved = self.saved.plan
+        """The steps whose requests the edit may change: `steps` and the steps that read theirs, at any depth."""
         steps = set(self.steps)
-        pending = list(steps)
-        while pending:
-            for reader in saved.step_readers(pending.pop()):
-                if reader not in steps:
-                    steps.add(reader)
-                    pending.append(reader)
+        for plan in self._projects:
+            for variant, project in plan.variant_projects.items():
+                named = {name for at_variant, name in self.steps if at_variant == variant}
+                steps.update((variant, name) for name in reading_steps(project, named))
         return frozenset(steps)
 
     def reach(self) -> frozenset[RunKey]:
         """The runs of `steps` that state what the edit changes and whose signature differs, or that one plan has and
         the other has not."""
-        if not self.saved.plan.holds_definitions:
-            raise RuntimeError("A candidate's reach is read from a saved plan that holds its definitions.")
-        compiled = self._compiled(self.steps)
+        saved, compiled = self.saved(self.steps), self._compiled(self.steps)
         rows = [
-            (plan, row.key) for plan in (self.saved.plan, compiled) for at in self.steps
+            (plan, row.key) for plan in (saved, compiled) for at in self.steps
             if (part := plan.parts.get(at)) is not None for row in part.rows
         ]
         # A row's signature holds the Model of the run it reads.
         keys = {key for _, key in rows} | {reading for plan, key in rows if (reading := producer(plan, key)) is not None}
-        return reached_rows(
-            self.saved.plan.with_definitions(keys), compiled.with_definitions(keys), self.steps, self.changes,
-        )
+        return reached_rows(saved.with_definitions(keys), compiled.with_definitions(keys), self.steps, self.changes)
 
 
 @dataclass(frozen=True)
@@ -2234,17 +2234,19 @@ class ProjectFolder:
         order = self.plan_progress(project_id, revision=revision).order
         return frozenset(order if names is None else (at for at in order if at[1] in names))
 
-    def candidate(self, settled: SettledProjectPlan, project: Project) -> Candidate:
+    def candidate(
+        self, settled: SettledProjectPlan, project: Project,
+        read: Callable[[Collection[StepAt]], SettledProjectPlan] | None = None,
+    ) -> Candidate:
         """The plan ``project``, an edit of ``settled``'s revision that is not written, would have. Its compile
-        reuses the revision's compiler work for what the edit leaves unchanged, and compiles a step when asked."""
-        saved = settled if not settled.plan.uncompiled else self.read_plan(
-            settled.project_id, revision=settled.revision, source_runs=None,
-            steps=self.step_addresses(settled.project_id, revision=settled.revision),
-        )
+        reuses the revision's compiler work for what the edit leaves unchanged, and compiles a step when asked.
+        ``read`` reads the revision's plan of some steps holding every definition; by default, from the folder."""
         compiler = open_compiler(
             project, settled.readers, self.registries, self.plan_memo(settled.project_id).work(self.registries),
         )
-        return Candidate(self, saved, compiler)
+        return Candidate(read or (lambda steps: self.read_plan(
+            settled.project_id, revision=settled.revision, source_runs=None, steps=steps,
+        )), settled, compiler)
 
     def sourced_plan(self, settled: SettledProjectPlan, steps: Collection[StepAt]) -> ProjectPlan:
         """``settled``'s plan of ``steps`` and the steps they read, compiled anew with the authored source of each

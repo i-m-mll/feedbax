@@ -11,7 +11,7 @@ from feedbax.contracts.studio_field import TrainFieldRequest
 from feedbax.contracts.studio_scope import StoreKind, StudioStoreChoice
 from feedbax.planner.compile_session import StepAt
 from feedbax.planner.project_plan import ProjectPlan
-from feedbax.project_folder import ProjectFolder, RevisionPlan, SettledProjectPlan
+from feedbax.project_folder import RevisionPlan
 from feedbax.studio.selection import StoredEdit
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_folder import revision_changed
@@ -60,8 +60,7 @@ def selected_edit_runs(plan: ProjectPlan, step: str, scope: StudioRunSelection |
 
 
 def prepared_reach(
-    folders: ProjectFolder, settled: SettledProjectPlan, project: Project, stored: StoredEdit,
-    *, restrict_new_to: frozenset[RunKey] | None = None,
+    plans: RevisionPlan, project: Project, stored: StoredEdit, *, restrict_new_to: frozenset[RunKey] | None = None,
 ) -> frozenset[RunKey]:
     """The saved runs ``stored`` changes. A step it adds runs to is reached whole, or, with ``restrict_new_to``, in
     those of its runs, when they are of the step."""
@@ -69,9 +68,11 @@ def prepared_reach(
 
     if not stored.files and not stored.created:
         return frozenset()
-    candidate = folders.candidate(settled, preview_stored(project, stored))
+    candidate = plans.folders.candidate(
+        plans.read(steps=()), preview_stored(project, stored), lambda steps: plans.read(None, steps=steps),
+    )
     reached = candidate.reach()
-    saved = candidate.saved.plan
+    saved = candidate.saved(candidate.steps)
     new = frozenset(key for key in reached if saved.row(key) is None)
     restricted = restrict_new_to or frozenset()
     scoped = {(key.variant, key.step) for key in restricted}
@@ -94,11 +95,9 @@ def choose_prepared_edit(
         if choice is not None:
             raise revision_changed("project", plans.revision)
         return preferred[3]
-    # Which steps read what a store changes is read from the plan of every step.
-    settled = plans.read(None, steps=plans.steps())
     options = [
         EditStore(kind, label, source, prepared_reach(
-            plans.folders, settled, project, stored, restrict_new_to=selected if copies_selection else None,
+            plans, project, stored, restrict_new_to=selected if copies_selection else None,
         ), stored)
         for kind, label, source, stored in (preferred, *alternatives)
     ]

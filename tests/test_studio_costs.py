@@ -960,10 +960,9 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
             })
             assert narrowed.status_code == 200, narrowed.text
     assert dict(read["CompileSession._step"].inputs) == {}
-    # The edit's store choice then reads the whole plan (`choose_prepared_edit`); each step still compiles once.
-    assert dict(edited["CompileSession._step"].inputs) == dict.fromkeys(
-        (("compare", "other"), ("base", "fit"), ("base", "other")), 1,
-    )
+    # The users are read from every step of the run's variant; the store choice reads only the steps naming what
+    # each store changes, all of them in that variant.
+    assert dict(edited["CompileSession._step"].inputs) == {("compare", "other"): 1}
     choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
     assert choices["selected_readers"]["steps"] == ["fit"]
 

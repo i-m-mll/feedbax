@@ -110,9 +110,8 @@ def model_edit_store(
             raise revision_changed("project", body.revision)
         return model_document_store(folders, project_id, project, body, before, after)
     regions = folders.regions
-    # Which steps read what a store changes is read from the plan of every step.
-    every = folders.step_addresses(project_id, revision=body.revision)
-    settled = folders.read_plan(project_id, revision=body.revision, source_runs=None, steps=every)
+    plans = folders.revision_plan(project_id, body.revision)
+    settled = plans.read(None, steps=plans.steps({body.step, *body.chosen_steps}))
     plan = settled.plan
     selected = _selected(plan, body, body.variant or plan.variants[0])
     if not selected and (body.rows or body.step not in project.steps or body.variant is not None):
@@ -121,7 +120,9 @@ def model_edit_store(
     def reach(stored: StoredEdit) -> frozenset[RunKey]:
         if not (stored.files or stored.created):
             return frozenset()
-        return folders.candidate(settled, preview_stored(project, stored)).reach()
+        return folders.candidate(
+            settled, preview_stored(project, stored), lambda steps: plans.read(None, steps=steps),
+        ).reach()
 
     def only_readers(steps: Collection[str]) -> ModelEditRequest:
         return body.model_copy(update={"chosen_steps": [step for step in sorted(steps) if step != body.step]})

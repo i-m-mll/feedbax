@@ -313,9 +313,8 @@ def refuse_unreached(candidate: Candidate, reach: Collection[RunKey]) -> None:
 
     A run fed by a reached run's product may change its request with it, provided its own definition does not change.
     """
-    plan = candidate.saved.plan
     steps = candidate.request_steps()
-    after = candidate.plan(steps)
+    plan, after = candidate.saved(steps), candidate.plan(steps)
     previous = {run.key: run for at in steps if (part := plan.parts.get(at)) is not None for run in part.runs}
     current = {run.key: run for at in steps if (part := after.parts.get(at)) is not None for run in part.runs}
     changed = {
@@ -1147,11 +1146,12 @@ def train_selection(
             regions=plans.folders.regions,
         )
         if not defer_scope and (stored.files or stored.created):
-            # Which steps read what the edit changes is read from the plan of every step.
-            settled = plans.read(steps=plans.steps())
-            candidate = plans.folders.candidate(settled, preview_stored(project, stored))
+            candidate = plans.folders.candidate(
+                settled, preview_stored(project, stored), lambda steps: plans.read(None, steps=steps),
+            )
             refuse_unreached(candidate, selected or reached_runs(
-                settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
+                plans.read(steps=plans.steps(stored.reached)).plan,
+                {scope.variant} if variant else settled.plan.variants, (), stored.reached,
             ))
         return stored
 
