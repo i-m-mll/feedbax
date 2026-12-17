@@ -14,7 +14,8 @@ from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.studio_authoring import StudioRunSelection, StudioTrainAuthoringRequest
 from feedbax.contracts.studio_field import TrainFieldRequest
 from feedbax.contracts.studio_scope import StoreKind, StudioStoreChoice
-from feedbax.planner.project_plan import ProjectPlan, compile_project
+from feedbax.planner.compile_session import StepAt
+from feedbax.planner.project_plan import ProjectPlan
 from feedbax.project_folder import ProjectFolder, RevisionPlan, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
 from feedbax.project_location import ProjectFolderInvalid
@@ -43,14 +44,24 @@ def preview_plan(
     settled: SettledProjectPlan,
     project: Project,
     *,
+    steps: Collection[StepAt] | None = None,
     source_runs: Collection[RunKey] = (),
     capture_sources: bool = False,
 ) -> ProjectPlan:
-    """Compile an edited project, reusing the saved revision's compiler work for what the edit leaves unchanged."""
-    return compile_project(
-        project, folders.registries, readers=settled.readers, source_runs=source_runs, capture_sources=capture_sources,
-        previous=folders.plan_memo(settled.project_id).work(folders.registries),
+    """Compile an edited project, of ``steps`` and the steps they read or of every step, reusing the saved revision's
+    compiler work for what the edit leaves unchanged."""
+    return folders.candidate_plan(
+        settled, project, steps=steps, source_runs=source_runs, capture_sources=capture_sources,
     )
+
+
+def selection_steps(plans: RevisionPlan, step: str, scope: StudioRunSelection | None) -> frozenset[StepAt]:
+    """The steps `selected_edit_runs` reads the selection of ``step`` from."""
+    if scope is not None and scope.run is not None:
+        variant = scope.run.variant
+    else:
+        variant = plans.read(steps=()).plan.variants[0]
+    return frozenset((variant, name) for name in {step, *(scope.chosen_steps if scope is not None else ())})
 
 
 def selected_edit_runs(plan: ProjectPlan, step: str, scope: StudioRunSelection | None) -> frozenset[RunKey]:
@@ -129,7 +140,10 @@ def prepared_reach(
 
     if not stored.files and not stored.created:
         return frozenset()
-    candidate = preview_plan(folders, settled, preview_stored(project, stored), source_runs=observed)
+    candidate = preview_plan(
+        folders, settled, preview_stored(project, stored), steps={(key.variant, key.step) for key in observed},
+        source_runs=observed,
+    )
     introduced = {(row.key.variant, row.key.step) for row in candidate.rows if before.row(row.key) is None}
     restricted = restrict_new_to or frozenset()
     scoped = {(key.variant, key.step) for key in restricted}
@@ -173,7 +187,6 @@ def choose_prepared_edit(
             raise revision_changed("project", plans.revision)
         return preferred[3]
 
-    settled = plans.read()
     files = [file for _, _, _, writes in (preferred, *alternatives) for file in writes.files]
     documents = {file.address.id for file in files if file.address.kind == "document"}
     steps = reached_steps(project, {file.address.id for file in files if file.address.kind == "step"})
@@ -184,11 +197,16 @@ def choose_prepared_edit(
             if name not in variants and row is not None and row.source in variants
         }:
             variants |= children
+    # Any step can read a document, and every step of a variant reads its patches.
+    read = plans.steps() if documents or variants else plans.steps({*steps, *reader_steps}) | {
+        (key.variant, key.step) for key in selected
+    }
+    settled = plans.read(steps=read)
     observed = selected | {
         row.key for row in settled.plan.rows
         if row.key.step in steps or row.key.step in reader_steps or row.key.variant in variants or documents & row.document_uses
     }
-    before = plans.read(observed).plan
+    before = plans.read(observed, steps=read).plan
     options = []
     for kind, label, source, stored in (preferred, *alternatives):
         reach = prepared_reach(
@@ -209,7 +227,7 @@ def train_edit_store(
 ) -> StoredEdit | list[StudioStoreChoice]:
     if not stored.files and not stored.created and body.store_choice is None:
         return stored
-    plan = plans.read().plan
+    plan = plans.read(steps=selection_steps(plans, step, body)).plan
     selected = selected_edit_runs(plan, step, body)
     if body.run is not None and body.run.variant != plan.variants[0]:
         kind, label = "variant", "Variant"

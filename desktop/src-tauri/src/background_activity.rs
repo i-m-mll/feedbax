@@ -38,7 +38,8 @@ use window_shell_geometry::appkit;
 
 fn should_notify(project: &str, window: Option<&Window>, frontmost: Option<i32>) -> bool {
     !window.is_some_and(|window| {
-        Some(window.pid) == frontmost && window.project.as_deref() == Some(project)
+        frontmost.is_some_and(|pid| u64::try_from(pid) == Ok(window.pid))
+            && window.project.as_deref() == Some(project)
     })
 }
 

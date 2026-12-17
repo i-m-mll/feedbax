@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from feedbax.desktop.release import AppPaths
+from feedbax.desktop.release import RELEASE_SCHEMA, SERVICE_PROTOCOL, AppPaths, Release
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
 
@@ -24,6 +24,25 @@ from tests.support.saved_project import save_project
 def desktop_package(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "desktop"))
     return importlib.import_module("package")
+
+
+def test_a_release_states_the_protocol_the_service_reads_and_another_is_refused_by_the_service(
+    desktop_package, tmp_path,
+):
+    """Caught: a build states a protocol other than the one `release.py` states, or an installed release of another
+    protocol is accepted by the Service."""
+    assert desktop_package.SERVICE_PROTOCOL == SERVICE_PROTOCOL
+    for protocol, accepted in ((SERVICE_PROTOCOL, True), (SERVICE_PROTOCOL + 1, False)):
+        contents = tmp_path / f"release{protocol}"
+        (contents / "Resources").mkdir(parents=True)
+        (contents / "Resources" / "release.json").write_text(json.dumps({
+            "schema": RELEASE_SCHEMA, "service_protocol": protocol, "bundle_id": "org.feedbax.studio",
+        }))
+        if accepted:
+            Release.load(contents)
+        else:
+            with pytest.raises(ValueError, match="service protocol"):
+                Release.load(contents)
 
 
 @pytest.mark.parametrize("fixture", [False, True])

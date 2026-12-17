@@ -2130,6 +2130,27 @@ class ProjectFolder:
             project_id, revision=revision, source_runs=source_runs, steps={at for at in order if at[0] == variant},
         )
 
+    def step_addresses(
+        self, project_id: str, *, revision: str | None, names: Collection[str] | None = None,
+    ) -> frozenset[StepAt]:
+        """Each variant's step of each of ``names``, or every step: what a read of those steps waits for, known before
+        any step compiles."""
+        order = self.plan_progress(project_id, revision=revision).order
+        return frozenset(order if names is None else (at for at in order if at[1] in names))
+
+    def candidate_plan(
+        self, settled: SettledProjectPlan, project: Project, *, steps: Collection[StepAt] | None,
+        source_runs: Collection[RunKey] = (), capture_sources: bool = False,
+    ) -> ProjectPlan:
+        """The plan ``project``, an edit of ``settled``'s revision that is not written, would have: of ``steps`` and
+        the steps they read, or of every step. It reuses the revision's compiler work for what the edit leaves
+        unchanged."""
+        return compile_project(
+            project, self.registries, readers=settled.readers, source_runs=source_runs,
+            capture_sources=capture_sources, previous=self.plan_memo(settled.project_id).work(self.registries),
+            steps=steps,
+        )
+
     def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
         """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
         location = self.locations.named(project_id)
@@ -2739,7 +2760,7 @@ class ProjectFolder:
             supplied, task = {}, None
             model = state.document
             if operation.lower() == "add" and body.rows and body.step is not None:
-                variant = self.read_plan(project_id, revision=body.revision).plan.variants[0]
+                variant = self.read_plan(project_id, revision=body.revision, steps=()).plan.variants[0]
                 run = StudioSavedTrainKey(variant=variant, step=body.step, row=body.rows[0])
                 selection = ModelProjectionRequest(revision=body.revision, document=body.document, run=run)
                 if selected := selected_model_and_task(self, project_id, selection):
@@ -2810,7 +2831,11 @@ class ProjectFolder:
                 moved, sweep_problems = _model_sweep_changes(
                     candidate, body.document, before_draft, after_draft, result.relocations,
                     before_payload=payload, after_payload=next_payload, functions=self.registries.expression_functions,
-                    read_plan=lambda: self.read_plan(project_id, revision=body.revision).plan,
+                    # Any step can read the Model document.
+                    read_plan=lambda: self.read_plan(
+                        project_id, revision=body.revision,
+                        steps=self.step_addresses(project_id, revision=body.revision),
+                    ).plan,
                 )
                 files = merged_files([*files, *moved])
             alone = not stored.created and all(file.address == shown_file for file in files)
@@ -3023,19 +3048,32 @@ class ProjectFolder:
 class RevisionPlan:
     """One request's reads of a saved revision's plan.
 
-    The first read checks the revision and the inputs the plan was compiled from. Later reads add only the definitions
-    they name, so a request that needs several sees one plan. What it writes is checked against the folder again.
+    The first read checks the revision and the inputs the plan was compiled from, and waits for the steps it names and
+    the steps they read. A later read waits only for the steps no earlier read named, and adds the definitions it
+    names, so a request that needs several sees one plan. What it writes is checked against the folder again.
     """
 
     def __init__(self, folders: ProjectFolder, project_id: str, revision: str) -> None:
         self.folders = folders
         self.project_id = project_id
         self.revision = revision
+        self._read: tuple[frozenset[StepAt], SettledProjectPlan] | None = None
+
+    def read(self, source_runs: Iterable[RunKey] = (), *, steps: Collection[StepAt]) -> SettledProjectPlan:
+        """The plan of ``steps`` and the steps they read, with the definitions of ``source_runs``."""
+        wanted = frozenset(steps)
+        if self._read is None or not wanted <= self._read[0]:
+            asked = wanted | (self._read[0] if self._read is not None else frozenset())
+            self._read = asked, self.folders.read_plan(
+                self.project_id, revision=self.revision, source_runs=None, steps=asked,
+            )
+        settled = self._read[1]
+        return replace(settled, plan=settled.plan.with_definitions(source_runs))
 
     @cached_property
-    def _settled(self) -> SettledProjectPlan:
-        return self.folders.read_plan(self.project_id, revision=self.revision, source_runs=None)
+    def _order(self) -> tuple[StepAt, ...]:
+        return self.folders.plan_progress(self.project_id, revision=self.revision).order
 
-    def read(self, source_runs: Iterable[RunKey] = ()) -> SettledProjectPlan:
-        settled = self._settled
-        return replace(settled, plan=settled.plan.with_definitions(source_runs))
+    def steps(self, names: Collection[str] | None = None) -> frozenset[StepAt]:
+        """Each variant's step of each of ``names``, or every step."""
+        return frozenset(self._order if names is None else (at for at in self._order if at[1] in names))

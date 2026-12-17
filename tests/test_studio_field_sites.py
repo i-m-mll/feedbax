@@ -7,10 +7,9 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration
-from feedbax.planner.project_plan import compile_project
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
-from feedbax.web.services import authored_scope, trial_authoring
+from feedbax.web.services import trial_authoring
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.application_registry import application_registries
 
@@ -105,9 +104,11 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
     project_view = trial_authoring._project
     read_sweep_source = trial_authoring._sweep_source
 
+    candidate_plan = project_folder.ProjectFolder.candidate_plan
+
     def counted_compile(*args, **kwargs):
         compiles.append(1)
-        return compile_project(*args, **kwargs)
+        return candidate_plan(*args, **kwargs)
 
     def counted_project(documents, bundle, **kwargs):
         if not kwargs.get("show_objective", True):
@@ -127,7 +128,7 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
         return open_compiler(*args, **kwargs)
 
     monkeypatch.setattr(project_folder, "open_compiler", counted_session)
-    monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
+    monkeypatch.setattr(project_folder.ProjectFolder, "candidate_plan", counted_compile)
     monkeypatch.setattr(trial_authoring, "_project", counted_project)
     monkeypatch.setattr(trial_authoring, "_sweep_source", counted_sweep_source)
     with TestClient(app) as client:

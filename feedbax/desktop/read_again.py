@@ -63,7 +63,7 @@ def read_again(state: State, project_id: str, ended: Callable[[], bool] = lambda
     _LOG.info("Read %d steps of %s again after an update in %.1f s.", steps, project_id, time.monotonic() - started)
 
 
-def used_projects(state: State) -> list[dict]:
+def used_projects(state: State) -> list[UsedProject]:
     """The last use of each project this backend knows to have been used, as the Service records it."""
     projects = []
     for project, used in state.project_uses.last().items():
@@ -71,7 +71,7 @@ def used_projects(state: State) -> list[dict]:
             location = state.project_folders.locations.named(project)
         except (OSError, ValueError, Refused):
             continue
-        projects.append(UsedProject(path=location.path, inode=location.inode, used=used).model_dump(mode="json"))
+        projects.append(UsedProject(path=location.path, inode=location.inode, used=used))
     return projects
 
 

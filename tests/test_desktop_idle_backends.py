@@ -19,7 +19,8 @@ import pytest
 from feedbax._private_json import write_private_json
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
-from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
+from feedbax.desktop.control import Endpoint, _LocalConnection, call_operation
+from feedbax.desktop.remote_control import FOLLOW_PATH
 from feedbax.desktop.connection import open_window
 from feedbax.desktop.last_use import LastUses, UsedProject
 from feedbax.desktop.preferences import plan_after_update
@@ -37,7 +38,7 @@ from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 
-_END_UNUSED = "/_desktop/end-unused"
+_END_UNUSED = "/_desktop/op/endUnused"
 
 
 @pytest.fixture
@@ -138,7 +139,40 @@ def test_each_holder_alone_keeps_a_backend_and_with_none_it_ends_and_refuses_pag
         job[0] = True
         assert backend.end_unused() == {"ended": False, "idle_in": 10}
         job[0] = False
-        assert backend.end_unused() == {"ended": True}
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
+        ended = backend.browser.get("/api/ping")
+        assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
+
+
+def test_a_request_that_begins_while_the_backend_decides_keeps_it_and_one_after_is_refused():
+    """Caught: a request accepted between the last check of use and the setting of ``ended`` is cut off by a backend
+    that then ends."""
+    now = [0.0]
+    asking_used, resume = Event(), Event()
+
+    def used() -> list:
+        asking_used.set()
+        assert resume.wait(HANG_SECONDS)
+        return []
+
+    transport = DesktopTransport(_app(), Endpoint.create(41237), use=Use(10, clock=lambda: now[0]))
+    transport.register_ticket_route(lambda: False)
+    transport.register_end_unused(lambda: False, used)
+    with ExitStack() as stack:
+        backend = _Clients(transport, stack)
+        reply = backend.control.post("/_desktop/ticket", json={"activity": True})
+        backend.exchange(json.loads(reply.text.splitlines()[-1])["ticket"])
+        now[0] = 100
+        answers: list[dict] = []
+        asking = Thread(target=lambda: answers.append(backend.end_unused()))
+        asking.start()
+        assert asking_used.wait(HANG_SECONDS)
+        with backend.page_in_flight(Event()):
+            resume.set()
+            asking.join(HANG_SECONDS)
+            assert answers == [{"ended": False, "idle_in": 10}]
+        now[0] = 200
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
         ended = backend.browser.get("/api/ping")
         assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
 
@@ -194,9 +228,9 @@ class _Stubbed:
                 "generation": transport.endpoint.generation, "source": {"package": "", "sha256": "current"},
             }
 
-        def control(path, action, *, body, timeout):
-            assert action == "end-unused"
-            return {"projects": []} | end_unused(self, path)
+        def control(path, id, request=None, *, timeout):
+            assert id == "endUnused"
+            return {"projects": [], "idle_in": 0} | end_unused(self, path)
 
         monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
             environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
@@ -204,7 +238,7 @@ class _Stubbed:
         monkeypatch.setattr(backends, "require_matching_host", lambda host, expected: None)
         monkeypatch.setattr(backends, "BackendProcess", Process)
         monkeypatch.setattr(backends, "call_ticket", respond)
-        monkeypatch.setattr(backends, "call_control", control)
+        monkeypatch.setattr(backends, "call_operation", control)
         self.runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
 
     def ticket(self, service: Backends, location: ProjectFolderLocation) -> dict:
@@ -316,7 +350,7 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
         record = BackendRecord.read(next(stubbed.paths.control.glob("b*.json")))
         assert record.remote_runs == stubbed.paths.service_socket
 
-        call = Thread(target=service.remote_runs, args=("GET", "/_desktop/remote-runs/live-sessions", b""))
+        call = Thread(target=service.remote_runs, args=("POST", "/_desktop/op/readLiveSessions", b"{}"))
         call.start()
         assert forwarded.wait(HANG_SECONDS)
         assert stubbed.started[-1] == home
@@ -525,7 +559,7 @@ def _short_period_service(root: Path, period: float, log: Path, *, installed: bo
 
 def _health(paths: AppPaths) -> dict | None:
     try:
-        return call(paths, "health", timeout=HANG_SECONDS)
+        return call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)
     except OSError:
         return None
 
@@ -580,7 +614,7 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
                 wait_until(lambda: not any(process.is_running() for process in ended_processes))
                 # The ended backend's temporary folder goes with it; the open window's backend keeps its own.
                 wait_until(lambda: len(temporary & set((paths.cache / "tmp").glob("b*"))) == 1)
-                assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
+                assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"] == pid
                 command()
                 assert _backend_of(paths, pid, used) != ended
                 assert _backend_of(paths, pid, kept) == kept_backend
@@ -621,7 +655,7 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
             assert _home_backend(paths, pid) is None, "nothing has asked for the home backend"
             stream = _LocalConnection(paths.service_socket, timeout=HANG_SECONDS)
             try:
-                stream.request("GET", REMOTE_RUNS_ROUTE + "/states")
+                stream.request("GET", FOLLOW_PATH)
                 response = stream.getresponse()
                 assert response.status == 200 and json.loads(response.readline())["version"] >= 0
                 home = _home_backend(paths, pid)
@@ -633,7 +667,7 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
                 stream.close()
             wait_until(lambda: not any(process.is_running() for process in held))
             wait_until(lambda: not _home_records(paths))
-            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
+            assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"] == pid
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)
@@ -664,7 +698,7 @@ def test_a_backend_that_only_the_read_after_an_update_used_ends_at_once_and_one_
         transport.spend_ticket(ticket())
         with transport.use.held():
             assert backend.end_unused() == {"ended": False, "idle_in": 10}
-        assert backend.end_unused() == {"ended": True}
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
 
 
 def test_an_update_reads_the_projects_not_yet_read_again_within_the_settings_period_whatever_services_ran_since(tmp_path):

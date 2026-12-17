@@ -23,10 +23,11 @@ from threading import Thread
 from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE
-from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
+from feedbax.desktop.release import AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient
 
 if TYPE_CHECKING:
+    from feedbax.contracts.service import ServiceRuntimeInfo
     from feedbax.desktop.backends import Backends
     from feedbax.desktop.transport import ScriptedWindows
     from feedbax.host.protocol import ShutdownMode
@@ -260,31 +261,33 @@ class _Unused:
                     return
 
 
-def _runtime(service: ServiceRuntime) -> dict[str, object]:
+def _runtime(service: ServiceRuntime) -> ServiceRuntimeInfo:
     """What the Service runs: its interpreter and, for an installed release, the source commit it is checked to load.
     The release's numerical runtime is checked where it is imported, by the home backend at its start."""
-    runtime: dict[str, object] = {"python": str(service.python), "python_version": platform.python_version()}
-    if service.release is not None:
-        from feedbax.revision import assert_feedbax_revision_exact
+    from feedbax.contracts.service import ServiceRuntimeInfo
+    from feedbax.revision import assert_feedbax_revision_exact
 
-        runtime["source_commit"] = assert_feedbax_revision_exact(service.release.document["source_commit"])
-    return runtime
+    return ServiceRuntimeInfo(
+        python=str(service.python), python_version=platform.python_version(),
+        source_commit=None if service.release is None else assert_feedbax_revision_exact(
+            service.release.document["source_commit"],
+        ),
+    )
 
 
 def _register_remote_runs(app, backends: Backends) -> None:
-    """Forward every call of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
-    backend that owns them."""
+    """Forward each operation of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
+    backend that owns them, and the stream of their documents."""
     from collections.abc import AsyncIterator
     from contextlib import ExitStack
 
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import Response, StreamingResponse
 
-    from feedbax.desktop.control import REMOTE_RUNS_ROUTE
+    from feedbax.desktop import remote_control
 
     async def remote_runs(request) -> Response:
-        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-        status, content = await run_in_threadpool(backends.remote_runs, request.method, target, await request.body())
+        status, content = await run_in_threadpool(backends.remote_runs, "POST", request.url.path, await request.body())
         return Response(content, status_code=status, media_type="application/json")
 
     async def remote_runs_states(request) -> Response:
@@ -301,8 +304,9 @@ def _register_remote_runs(app, backends: Backends) -> None:
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
 
-    app.add_route(REMOTE_RUNS_ROUTE + "/states", remote_runs_states, methods=["GET"], include_in_schema=False)
-    app.add_route(REMOTE_RUNS_ROUTE + "/{action:path}", remote_runs, methods=["GET", "POST"], include_in_schema=False)
+    app.add_route(remote_control.FOLLOW_PATH, remote_runs_states, methods=["GET"], include_in_schema=False)
+    for operation in remote_control.operations.values():
+        app.add_route(operation.path, remote_runs, methods=["POST"], include_in_schema=False)
 
 
 async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) -> None:
@@ -313,10 +317,11 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     from fastapi import FastAPI
     from fastapi.exceptions import RequestValidationError
 
-    from feedbax.desktop.activity import BackgroundActivity, register_activity
+    from feedbax.desktop.activity import BackgroundActivity, Presence, mount_activity
     from feedbax.desktop.backends import BACKEND_ENTRY, Backends
     from feedbax.desktop.last_use import LastUses
     from feedbax.desktop.preferences import plan_after_update
+    from feedbax.desktop.service_operations import mount_service
     from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
     from feedbax.project_location import ProjectLocations
@@ -365,23 +370,13 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     unused = None if service.owns_runtime else _Unused(server, windows, transport.use, backends)
     stopping = unused.stopping if unused is not None else lambda: server.should_exit
 
-    @app.get(CONTROL_ROUTE + "/health")
-    async def health():
-        return {
-            "status": "stopping" if stopping() else "ready",
-            "protocol": SERVICE_PROTOCOL,
-            "release": release.digest if release is not None else None,
-            "installed_path": str(release.contents) if release is not None else None,
-            "pid": os.getpid(),
-            "runtime": runtime,
-        }
-
+    mount_service(app, stopping=stopping, backends=backends, release=release, runtime=runtime)
     transport.register_ticket_route(
         stopping, backends=backends, locations=ProjectLocations(paths.web / "projects"), windows=windows,
         outdated=unused.outdated if unused is not None else lambda: False,
     )
     if release is not None:
-        register_activity(app, release.digest, host, activity)
+        mount_activity(app, Presence(release.digest, host, activity))
         _register_remote_runs(app, backends)
     retiring = Retirement(host, service, backends.live_sessions)
     _register_stop(app, server, windows, retiring)
@@ -447,16 +442,13 @@ def main(argv: list[str] | None = None, *, backend_entry: str | None = None) -> 
         service = ServiceRuntime.installed(release)
     paths.configure_studio()
     if args.action == "paths":
-        storage_id = hashlib.sha256(os.fsencode(paths.settings)).digest()[:16]
-        print(json.dumps({
-            "logs": str(paths.logs),
-            "settings": str(paths.settings),
-            "control": str(paths.control),
-            "service_socket": str(paths.service_socket),
-            "projects": str(paths.web / "projects"),
-            "storage_id": list(storage_id),
-            "release": release.digest,
-        }))
+        from feedbax.contracts.service import ServicePaths
+
+        print(ServicePaths(
+            logs=paths.logs, settings=paths.settings, control=paths.control, service_socket=paths.service_socket,
+            projects=paths.web / "projects", storage_id=list(hashlib.sha256(os.fsencode(paths.settings)).digest()[:16]),
+            release=release.digest,
+        ).model_dump_json())
         return
     if args.action == "live-sessions":
         from feedbax.orchestration.session import now_ms

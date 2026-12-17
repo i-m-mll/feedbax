@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 import psutil
 import pytest
 
-from feedbax.desktop.control import call_control
+from feedbax.desktop.control import call_operation
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
@@ -44,7 +44,7 @@ def _backend(service: int) -> list[int]:
 def _ticket(control: Path, folder: Path) -> tuple[Spent, dict]:
     """What the folder's ticket cost the Service and the parent and worker of the backend it started, from the request
     to the answer, and the last state the Service replied. The rules process runs beside them, and no ticket waits for it."""
-    service = call_control(control, "health", timeout=HANG_SECONDS)["pid"]
+    service = call_operation(control, "health", timeout=HANG_SECONDS)["pid"]
     connection = http.client.HTTPConnection("localhost", timeout=HANG_SECONDS)
     connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.sock.settimeout(HANG_SECONDS)
