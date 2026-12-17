@@ -555,3 +555,33 @@ def test_a_profile_whose_worker_failed_to_start_is_started_again_by_a_ready_job_
 
     seen = asyncio.run(starts())
     assert seen == {"warm": [1, 1, 1], "job": [2, 2, 2], "ended": ["failed"], "warmed": [3, 3, 3]}
+
+
+def _jobless_start(path, *, left: int) -> tuple[int, set[str]]:
+    """The SQLite steps a Host's start takes to delete the three submissions that made no job, on a Host that holds
+    ``left`` jobs, each made by a submission of its own; and the tokens left."""
+    store = Store(path)
+    with closing(store.db):
+        with store.db:
+            job_rows(store.db).executemany(
+                "INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES (?, 'p', ?, '{}', 'compute', '{}', 'failed')",
+                [(f"job-{n}", f"evaluate:job-{n}") for n in range(left)],
+            )
+            store.db.execute("UPDATE jobs SET submission = 'made-' || substr(id, 5)")
+            store.db.executemany(
+                "INSERT INTO submissions VALUES (?, ?, ?, ?)",
+                [(f"made-{n}", f"made-{n}", json.dumps({"padding": "x" * 1000}), 1) for n in range(left)]
+                + [(f"none-{n}", f"none-{n}", "{}", 0) for n in range(3)],
+            )
+        steps, deleted = vm_steps(store.db, store.forget_jobless_submissions)
+        assert deleted == 3
+        return steps, {token for (token,) in store.db.execute("SELECT token FROM submissions")}
+
+
+def test_a_hosts_start_deletes_the_submissions_that_made_no_job_whatever_else_it_holds(tmp_path):
+    """Caught: a Host's start that reads every submission or every job to find the ones that made no job, so that each
+    start costs the Host's whole history; or one that deletes a submission whose job the Host still holds."""
+    few = _jobless_start(tmp_path / "few.sqlite3", left=10)
+    many = _jobless_start(tmp_path / "many.sqlite3", left=2000)
+    assert many[1] == {f"made-{n}" for n in range(2000)}
+    assert many[0] <= 1.2 * few[0], (few[0], many[0])

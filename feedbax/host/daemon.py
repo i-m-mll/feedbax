@@ -375,6 +375,7 @@ class Host:
             if ended := store.settle_place(self.root):
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
             settle_custody(store, self.deliveries)
+            store.forget_jobless_submissions()
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
             elif store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] is not None:

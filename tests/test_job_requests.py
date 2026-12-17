@@ -54,7 +54,7 @@ def test_a_job_of_two_requests_records_the_answer_of_one_when_the_other_fails(tm
             "id": "job", "project": "p", "store_id": store.read_store_id(), "slot": "light", "data": {},
             "requests": {ANSWERED: "kept", REFUSED: "kept"},
             "launch": {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"manifest_root": str(store.root)}},
-        })
+        }, None)
         host.db.execute("UPDATE jobs SET state='running', delivery=1, bound_inputs_sha256='bound' WHERE id='job'")
         host.ingest(host.get("job"), "terminal", {
             "outcome": "failed", "error": REFUSAL, "bound_inputs_sha256": "bound",
@@ -128,7 +128,7 @@ def _light_job(host: Store, store: ImmutableArtifactBlobProvider, job: str, requ
     host.insert_queued({
         "id": job, "project": "p", "store_id": store.read_store_id(), "slot": "light", "data": {}, "requests": requests,
         "launch": {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"manifest_root": str(store.root)}},
-    })
+    }, None)
 
 
 def test_a_failed_request_blocks_only_its_own_readers(tmp_path):

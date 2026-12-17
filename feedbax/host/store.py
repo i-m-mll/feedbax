@@ -128,6 +128,7 @@ CREATE TABLE jobs (
     seen_at_ms INTEGER,
     binding_sha256 TEXT,
     bound_inputs_sha256 TEXT,
+    submission TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
         state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
     ) VIRTUAL
@@ -161,9 +162,7 @@ CREATE TABLE events (
 );
 CREATE INDEX project_event_cursor ON events(project, cursor);
 CREATE INDEX job_event_cursor ON events(job, cursor);
-CREATE TABLE submissions (
-    id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL
-);
+{ladder.SUBMISSIONS.strip()}
 CREATE TABLE attempt_addresses (
     project TEXT NOT NULL,
     root TEXT NOT NULL,
@@ -1476,6 +1475,7 @@ class Store:
                 if attempt_target(saved["record"].get("target")) != target:
                     raise MalformedCall("Submission token belongs to a different execution target.")
                 return saved
+            submission = uuid4().hex
             results, aliases, inserted = [], {}, []
             ranked: dict[str, dict] = {}
             considered = set()
@@ -1697,7 +1697,7 @@ class Store:
                             placement = self._place_evaluation(job, followed, selected, live_drivers)
                             job["data"].update(placement=placement["location"], placement_detail=placement)
                         job_id, disposition = job["id"], "admitted"
-                        row = self.insert_queued(job)
+                        row = self.insert_queued(job, submission)
                         if condition is not None:
                             self._passes_condition(row, payload, *condition)
                         if isinstance(ranking, Ranked):
@@ -1733,20 +1733,20 @@ class Store:
                 forget_superseded(self.db, job["id"])
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
-            response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
+            response = {"id": submission, "token": token, "record": record, "items": results}
             self.db.execute(
-                "INSERT INTO submissions VALUES (?,?,?)", (response["id"], token, dump(response))
+                "INSERT INTO submissions VALUES (?,?,?,?)", (submission, token, dump(response), bool(inserted))
             )
             self._record_attempt_addresses(response)
         return response
 
-    def insert_queued(self, job: dict) -> sqlite3.Row:
+    def insert_queued(self, job: dict, submission: str | None) -> sqlite3.Row:
         now = time.time()
         self.db.execute(
-            "INSERT INTO jobs(id, project, store_id, launch, slot, data, submitted_at_ms) VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO jobs(id, project, store_id, launch, slot, data, submitted_at_ms, submission) VALUES (?,?,?,?,?,?,?,?)",
             (
                 job["id"], job["project"], job["store_id"], dump(job["launch"]), job["slot"],
-                dump(job["data"]), int(now * 1000),
+                dump(job["data"]), int(now * 1000), submission,
             ),
         )
         several = len(job["requests"]) > 1
@@ -2100,6 +2100,14 @@ class Store:
         if source is None:
             raise MalformedCall(f"An edge to {edge['job_id']}, which this Host does not hold, must name its request.")
         return sole_request(source)
+
+    def forget_jobless_submissions(self) -> int:
+        """At start: delete each submission that made no job, whose response answered only a second send of its token
+        while the Host that admitted it ran (`ladder.SUBMISSIONS`). The number deleted."""
+        with self.db:
+            return self.db.execute(
+                "DELETE FROM submissions WHERE id IN (SELECT id FROM submissions INDEXED BY submissions_without_job WHERE NOT made_job)"
+            ).rowcount
 
     def submissions(self, *, id: str | None, token: str | None) -> list[dict]:
         rows = self.db.execute(

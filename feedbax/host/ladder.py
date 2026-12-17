@@ -305,7 +305,20 @@ DELETE FROM records WHERE key LIKE 'activity/seen/%' AND substr(key, 15) IN (SEL
 """
 
 
+SUBMISSIONS = """
+CREATE TABLE submissions (
+    id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, response TEXT NOT NULL, made_job INTEGER NOT NULL
+);
+CREATE INDEX submissions_without_job ON submissions(id) WHERE NOT made_job;
+CREATE INDEX jobs_by_submission ON jobs(submission) WHERE submission IS NOT NULL;
+"""
+"""Each admission's response, kept to answer a second send of its token, and each job's `submission`, the admission
+that made it. A submission leaves with the last job it made (`FORGET`), and one that made none at the Host's next
+start, found through `submissions_without_job`."""
+
 FORGET = """
+CREATE TEMP TABLE forgotten_submissions AS SELECT DISTINCT submission AS id FROM jobs
+WHERE id IN (SELECT id FROM temp.forgotten) AND submission IS NOT NULL;
 DELETE FROM job_requests WHERE job IN (SELECT id FROM temp.forgotten);
 DELETE FROM events WHERE job IN (SELECT id FROM temp.forgotten);
 DELETE FROM edges WHERE job IN (SELECT id FROM temp.forgotten) OR parent IN (SELECT id FROM temp.forgotten);
@@ -328,10 +341,14 @@ DELETE FROM address_requests WHERE (project, root, address) IN (
 DROP TABLE temp.forgotten_addresses;
 UPDATE jobs SET continues=NULL WHERE continues IN (SELECT id FROM temp.forgotten);
 DELETE FROM jobs WHERE id IN (SELECT id FROM temp.forgotten);
+DELETE FROM submissions WHERE id IN (
+    SELECT id FROM temp.forgotten_submissions gone WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE submission = gone.id)
+);
+DROP TABLE temp.forgotten_submissions;
 DROP TABLE temp.forgotten;
 """
-"""Delete the jobs `temp.forgotten` lists with every row that names them, and the current request of each of their
-addresses that no other attempt is at; drops the list."""
+"""Delete the jobs `temp.forgotten` lists with every row that names them, the current request of each of their
+addresses that no other attempt is at, and each submission that made them and no job left; drops the list."""
 
 _ATTEMPT_ADDRESSES_BY_JOB = "CREATE INDEX attempt_addresses_by_job ON attempt_addresses(job);"
 
@@ -379,9 +396,18 @@ DELETE FROM events WHERE kind = 'progress' AND job IN (
 """
 
 
+_STEP_19_SUBMISSIONS = f"""
+DROP TABLE submissions;
+ALTER TABLE jobs ADD COLUMN submission TEXT;
+{SUBMISSIONS}
+"""
+
+
 def _step_19(db: sqlite3.Connection) -> None:
     """Delete the rows from before a Store's conversion, which every read hides, with every row that names them, and
-    the record of the conversions the Host settled and the column that marked them, which nothing settles any more; end
+    the record of the conversions the Host settled and the column that marked them, which nothing settles any more;
+    delete every stored submission, whose token an install has spent, and give each job the submission that made it
+    (`SUBMISSIONS`); end
     every job that has not ended, as admitted by an earlier release; then state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
     completions, which nothing read, and the failure of the Host's write of a Train's checkpoints, which the worker
     now writes; record the digest of each delivery's bound inputs; and state what each job answers in `job_requests`,
@@ -398,6 +424,9 @@ def _step_19(db: sqlite3.Connection) -> None:
     Store (`STORE_PROJECTS`) and the seen jobs that name no Store (`UNSTORED_SEEN`)."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
+    # An install waits until no run is active, so every token a stored response answers is spent.
+    (submissions,) = db.execute("SELECT count(*) FROM submissions").fetchone()
+    run_script(db, _STEP_19_SUBMISSIONS)
     unfinished = db.execute(f"SELECT id, project FROM jobs WHERE state IN {_LIVE}").fetchall()
     blocked = end_jobs(db, unfinished, AdmittedByEarlierRelease())
     failures = db.execute(
@@ -449,11 +478,12 @@ def _step_19(db: sqlite3.Connection) -> None:
     ).rowcount
     progress = db.execute(_STEP_19_PROGRESS, (TRAINING_ENTRYPOINT,)).rowcount
     _log.info(
-        "Host database: deleted %d rows from before a conversion and restated %d failures; of the ended jobs that "
+        "Host database: deleted %d rows from before a conversion and %d spent submissions, and restated %d failures; "
+        "of the ended jobs that "
         "named no Store, named the Store of %d, deleted %d that write to none and left %d whose Store cannot be read; "
         "deleted %d addresses with no attempt and %d progress events of ended jobs; ended %d jobs that had not ended and "
         "blocked %d that waited on them.",
-        deleted, len(failures), named, unstored, left, addresses, progress, len(unfinished), blocked,
+        deleted, submissions, len(failures), named, unstored, left, addresses, progress, len(unfinished), blocked,
     )
 
 

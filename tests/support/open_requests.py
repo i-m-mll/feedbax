@@ -73,7 +73,7 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
         db.executemany("INSERT INTO events(job, project, kind, data, time) VALUES (?, ?, 'queued', '{}', 0)", [
             (job, PROJECT) for job, *_ in jobs
         ])
-        db.executemany("INSERT INTO submissions VALUES (?, ?, ?)", [
+        db.executemany("INSERT INTO submissions VALUES (?, ?, ?, 1)", [
             (f"submission-{n}", f"token-{n}", json.dumps({
                 "id": f"submission-{n}", "token": f"token-{n}",
                 "record": {"project": PROJECT, "command": {"store": root}, "runs": {
