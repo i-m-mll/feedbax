@@ -39,7 +39,7 @@ import { sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { inTrainingDocument, trainFieldDocument } from './trainingDocument';
-import type { HeldRun } from './namedRun';
+import type { HeldRun } from '@/features/projectWindow/heldGestures';
 
 interface Props {
   readonly editor: ProjectEditController;

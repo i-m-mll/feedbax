@@ -13,6 +13,7 @@ import { InspectorRow } from '@/components/pipeline/StudioRuns';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectRun, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
+import type { Reads } from '@/features/projectWindow/heldGestures';
 import {
   stepKinds, type JobProgress, type LongReason, type RunsUnconfirmed, type PatchValue, type StudioActivityJob, type StudioJobSubmission, type StudioSavedTrainAttempt,
   type StudioSavedTrainKey, type StudioSavedTrainRow, type StudioSideRun, type StudioUnreadableJob,
@@ -99,21 +100,21 @@ export function sideRunLines({ sideRuns, step, jobs, unreadable = [], earlier = 
 
 /**
  * Run with Changes on `run`, the one selected run, and Promote and Dismiss on `chosen`, the selected side run. Run with
- * Changes waits (`hold`) while the step's compile is pending.
+ * Changes waits for what it `reads` of the step.
  */
-export function sideRunCommands({ step, run, chosen, applies, hold, open, promote, dismiss }: {
+export function sideRunCommands({ step, run, chosen, applies, reads, open, promote, dismiss }: {
   step: PlanStepView | undefined;
   run: PlanRunView | undefined;
   chosen: SideRunLine | undefined;
   applies: boolean;
-  hold?: 'wait' | 'never';
+  reads?: Reads;
   open: (run: PlanRunView) => void;
   promote: (line: SideRunLine) => void;
   dismiss: (line: SideRunLine) => void;
 }) {
   return {
     runWithChanges: step?.kind === 'train' ? bindStudioCommand('runWithChanges', () => { if (run) open(run); }, {
-      enabled: applies && !!run, hold, instance: step.id,
+      enabled: applies && !!run, reads, instance: step.id,
     }) : undefined,
     promoteSideRun: chosen && bindStudioCommand('promoteSideRun', () => promote(chosen), {
       enabled: applies, instance: chosen.sideRun.id,
@@ -229,8 +230,8 @@ export interface SideRunInputs {
   /** The jobs whose read failed. */
   readonly unreadable: readonly StudioUnreadableJob[];
   readonly applies: boolean;
-  /** How Run with Changes waits for the step's compile. */
-  readonly hold?: 'wait' | 'never';
+  /** What Run with Changes reads of the step, for which it waits. */
+  readonly reads?: Reads;
   /** The one selected run, which Run with Changes runs. */
   readonly run: PlanRunView | undefined;
   readonly busy: boolean;
@@ -370,7 +371,7 @@ export function useSideRuns(inputs: SideRunInputs) {
   }
 
   const { runWithChanges, promoteSideRun: promoteCommand, dismissSideRun: dismissCommand } = sideRunCommands({
-    step, run: inputs.run, chosen, applies, hold: inputs.hold,
+    step, run: inputs.run, chosen, applies, reads: inputs.reads,
     open: (run) => setLaunching({ run: savedRunKey(run.id), label: run.label, values: new Map(), note: '' }),
     promote, dismiss,
   });
@@ -394,7 +395,7 @@ export function useSideRuns(inputs: SideRunInputs) {
       bindStudioCommand('openRun', line.unreadable ? () => {
         void perform(async () => { throw new Error(studioReason('unreadable', line.text)); }, refuse(line.sideRun.id));
       } : inputs.openResults, {
-        enabled: line.attempts.length > 0 || line.awaited || line.unreadable, hold: line.awaited ? 'wait' : undefined, instance,
+        enabled: line.attempts.length > 0 || line.awaited || line.unreadable, awaits: line.awaited, instance,
       }),
     ];
   }
@@ -421,7 +422,7 @@ export function useSideRuns(inputs: SideRunInputs) {
     runMenu: (runs: readonly PlanRunView[]) => step?.kind === 'train' && runs.length === 1 ? [bindStudioCommand('runWithChanges', () => {
       inputs.select(selectRun(state, { stepId: step.id, runId: runs[0].id }));
       setLaunching({ run: savedRunKey(runs[0].id), label: runs[0].label, values: new Map(), note: '' });
-    }, { enabled: applies, hold: inputs.hold, instance: runs[0].id })] : [],
+    }, { enabled: applies, reads: inputs.reads, instance: runs[0].id })] : [],
   };
 }
 

@@ -9,7 +9,7 @@ import { Boxes, ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readAnalyzeValues, readStudioAnalyze } from '@/api/studioAnalyze';
-import type { HeldRun } from './namedRun';
+import type { HeldRun } from '@/features/projectWindow/heldGestures';
 import { studioAccessibleName, studioFormat, studioName, studioProblemDetail, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';

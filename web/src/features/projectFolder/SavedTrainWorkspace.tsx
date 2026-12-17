@@ -1,8 +1,8 @@
 import { ProjectStateContext } from '@/project/projectState';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { WindowSelection } from '@/features/pipeline/selectedRuns';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { stepAddressId } from './planSteps';
 import { resultsRead, type EvaluationRow, type ShownPlan } from './shownPlan';
-import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, dismissFailedOpening, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
@@ -51,7 +51,9 @@ import {
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
-import { useHeldGestures } from '@/features/projectWindow/heldGestures';
+import {
+  editedRun, heldRunOf, holdEdit, knownRun, namedRunOf, pendingRun, readsHold, useHeldGestures, whenKnown, type ReadStates, type Reads,
+} from '@/features/projectWindow/heldGestures';
 import { UnreadStatus } from '@/components/ui/StatusMark';
 import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
 import { at, holds } from './model/modelGraph';
@@ -71,7 +73,7 @@ import {
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useMachinesShown, useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
-import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
+import { declarationAddress, memberEdit, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
 import {
@@ -91,7 +93,7 @@ import {
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { analyzeInput, createAnalyze, createReport, isReportViewSource, type ReportViewSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
-import { againBlock, runBlockReason, runExpansion, runHold, runReadiness } from './runReadiness';
+import { againBlock, runBlockReason, runExpansion, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
@@ -100,7 +102,7 @@ import {
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
 import { useStoreCollection } from './storeCollection';
-import type { ProjectEditController } from './projectEditController';
+import type { GestureEdit, ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
 import { axisProblems, bestRankGroups, drawnPlanView, patchedStep, PlanViews, planVariants, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
@@ -304,7 +306,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const plans = useSavedPlan(editor);
   useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);
-  const selection = useProjectWindowSelection(Object.keys(saved.project.steps ?? {})[0] ?? null, plans.inTurn);
+  const selection = useProjectWindowSelection(Object.keys(saved.project.steps ?? {})[0] ?? null);
   /** The failure of the last gesture that has no object of its own to land on. */
   const [commandError, setCommandError] = useState<unknown>();
   /** The last refused gesture, shown on the object it acted on. */
@@ -571,10 +573,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The runs the shown plan names for a step, as last rendered; a held gesture reads them when it runs. */
   const shownRuns = useRef<(id: string) => StudioSavedTrainKey[]>(undefined);
   shownRuns.current = (id) => shown?.window_map?.rows.filter(({ key }) => key.step === id).map(({ key }) => key) ?? [];
-  const { whenCurrent } = plans;
   /** The saved revision's run of `drawn`'s key, once that revision's step is known; an edit made on `drawn` applies to it. */
-  const heldRun = useCallback((drawn: StudioSavedTrainKey) =>
-    runOnceKnown(whenCurrent, (id) => shownRuns.current!(id), drawn), [whenCurrent]);
+  const [heldRun] = useState(() => heldRunOf((id) => shownRuns.current!(id)));
   /** While the selected step is pending in the saved revision's plan, what waits on its run asks for the step first. */
   const awaitedStep = plans.current && step?.pending && variant !== null ? { variant, step: step.id } : undefined;
   const { demand } = plans;
@@ -816,10 +816,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
    * The checks of the statuses Run reads: those of its target steps, compiled or not, and of every step their runs
    * expand to. A Run made before they are checked waits for them, and is dropped only when one's check fails.
    */
+  /** Where each step's reads stand in the saved revision: its compile, and its check in the shown variant. */
+  const readStates: ReadStates = (part, id) => {
+    if (part === 'compiled') return plans.stepCompiled(id) ? 'known' : 'pending';
+    const check = variant === null ? plans.complete ? 'checked' : 'pending' : plans.stepCheck(variant, id);
+    return check === 'checked' ? 'known' : check;
+  };
   const targetSteps = runTarget.kind === 'steps' ? runTarget.stepIds : [runTarget.stepId];
-  const readChecks = variant === null ? [plans.complete ? 'checked' as const : 'pending' as const]
-    : [...new Set([...targetSteps, ...plannedRuns.map(({ step: read }) => read.id)])].map((id) => plans.stepCheck(variant, id));
-  const runChecked = readChecks.every((check) => check === 'checked');
+  const runReads: Reads = { checked: [...new Set([...targetSteps, ...plannedRuns.map(({ step: read }) => read.id)])] };
+  const runHeld = readsHold(readStates, runReads);
+  const runChecked = runHeld === undefined;
   const readiness = shown && runChecked ? runReadiness({
     planned: plannedRuns, rented: remoteMachine, quoted: !!machineQuote,
     unreadyMachine: remoteMachine && !machinePending && !machineReady ? machineLabel(remoteMachine) : undefined,
@@ -1133,7 +1139,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** A window still connecting, at load or after a loss, has not settled; one that cannot reach the service has. */
   const workspaceSettled = connectionKind !== 'connecting' && !busy && !(pending && !snapshot.error) && !snapshot.saving &&
     !plans.waiting && !machinePending && analyze.settled;
-  useHeldGestures(workspaceSettled, !!snapshot.error);
+  useHeldGestures(workspaceSettled, !!snapshot.error, readStates);
   /** The latest attempt of each selected Train run, and of each selected Evaluate run on a machine, as the check states it. */
   const selectedAttempts = state.selection ? [
     ...runRows.map(({ key, attempts }) => ({ run: savedRunId(key), attempt: attempts?.at(-1) })),
@@ -1153,7 +1159,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     unreadable: jobs.data?.unreadable ?? [], applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
-    hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
+    reads: sideRunStep && { checked: [sideRunStep.id] },
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
     confirmLong,
     stop, resume: (jobId, sideRun) => actions.resume({ project_id: saved.project_id, job_id: jobId, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
@@ -1164,22 +1170,36 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     },
   });
 
-  /** Runs a gesture; a refusal lands on the object `refuse` names, and only a service failure reaches the bottom bar. */
+  /**
+   * Runs a gesture's work as the window's edit; a refusal lands on the object `refuse` names, and only a service failure
+   * reaches the bottom bar.
+   */
+  async function edited<T>(work: () => Promise<T>, refuse?: (reason: string) => Refusal | undefined) {
+    setEdits((count) => count + 1);
+    settled();
+    try {
+      return await work();
+    } catch (cause) {
+      failed(cause, refuse);
+      return undefined;
+    } finally {
+      setEdits((count) => count - 1);
+    }
+  }
   /**
    * Runs a gesture's edit once the edits before it have saved, with the project as then saved; the controls that made
    * it stay editable meanwhile.
    */
   async function perform(work: (current: StudioProjectSnapshot) => Promise<void>, refuse?: (reason: string) => Refusal | undefined) {
-    setEdits((count) => count + 1);
-    settled();
-    try {
-      await editor.command(work);
-    } catch (cause) {
-      failed(cause, refuse);
-    } finally {
-      setEdits((count) => count - 1);
-    }
+    await edited(() => editor.command(work), refuse);
   }
+  /** Makes a gesture's edit of the project's files, confirming the runs it removes; answers whether it was made. */
+  function performEdit(edit: GestureEdit, refuse?: (reason: string) => Refusal | undefined) {
+    return edited(() => editor.perform(edit), refuse);
+  }
+  /** Asks whether to remove the runs `files` would remove from the project at `revision`. */
+  const confirmFiles = (files: readonly StudioProjectFilePatch[], revision: string) =>
+    runRemoval.confirm(filesRemoval(saved.project_id, revision, files, editor.signal));
   function settled() {
     setCommandError(undefined);
     setRefusal(undefined);
@@ -1382,10 +1402,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function removeRefusedVariation() {
     if (!graphRepair || !revealed?.problem || !applies) return;
     const { step: stepId, variant: variantId } = revealed.problem.at ?? {};
-    void perform(async (current) => {
-      if (!await runRemoval.confirm((row) => row.key.step === stepId && (!variantId || row.key.variant === variantId))) return;
-      editor.editFiles(studioName('removeVariation'), [graphRepair], { reviewedRevision: current.revision });
-      await editor.flush();
+    void performEdit({
+      name: studioName('removeVariation'), files: [graphRepair],
+      confirm: () => runRemoval.confirm((row) => row.key.step === stepId && (!variantId || row.key.variant === variantId)),
     }, (reason) => ({ kind: 'problem', problem: problemKey(revealed.problem!), reason }));
   }
   function showRun(key: StudioSavedTrainKey, jobId?: string, view: 'runs' | 'results' | 'scene' = 'results') {
@@ -1691,11 +1710,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!step || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches }];
     const dependencies = reads.map((id) => ({ kind: saved.project.steps?.[id] ? 'step' as const : 'document' as const, id }));
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(name, files, { reviewedRevision: current.revision, dependencies });
-      await editor.flush();
-    }, refuseField(field));
+    void performEdit({ name, files, dependencies, confirm: confirmFiles }, refuseField(field));
   }
 
   /** The subject `gesture` asks for: Train steps' checkpoints, or an initial Model document with its Task and Objective. */
@@ -1770,21 +1785,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function startTrain(source: StepReference | LoadedModelReference | null, field: StepField) {
     if (!step || !applies) return;
     const stepId = step.id;
-    void perform(async (current) => {
+    void performEdit({ name: studioName('start'), confirm: confirmFiles, prepare: async (current) => {
       const own = current.project.steps?.[stepId];
-      if (!own) return;
+      if (!own) return undefined;
       const { files } = await prepareTrainStart(current.project_id, stepId, { revision: current.revision, source }, editor.signal);
-      if (!files.length || !await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
       const based = 'step' in own.base ? [own.base.step] : [];
-      editor.editFiles(studioName('start'), files, {
-        reviewedRevision: current.revision,
-        dependencies: [
-          ...[...new Set([...based, ...source && 'step' in source ? [source.step] : []])].map((id) => ({ kind: 'step' as const, id })),
-          ...source && 'kind' in source ? [{ kind: 'document' as const, id: source.source.document }] : [],
-        ],
-      });
-      await editor.flush();
-    }, refuseField(field));
+      return { revision: current.revision, files, dependencies: [
+        ...[...new Set([...based, ...source && 'step' in source ? [source.step] : []])].map((id) => ({ kind: 'step' as const, id })),
+        ...source && 'kind' in source ? [{ kind: 'document' as const, id: source.source.document }] : [],
+      ] };
+    } }, refuseField(field));
   }
 
   function changeTrainStart(gesture: InputGesture) {
@@ -1798,22 +1808,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const dependencies = [...new Set(evaluationSources.map(({ source }) => source.id))]
       .map((id) => ({ kind: 'step' as const, id }));
     const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [patch] }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(name, files, { reviewedRevision: current.revision, dependencies });
-      await editor.flush();
-    }, refuseField(field));
+    void performEdit({ name, files, dependencies, confirm: confirmFiles }, refuseField(field));
   }
 
   /** Saves a change to the selected Synthesize step's method or settings, confirming the runs it removes. */
   function editSynthesis(name: string, patches: ProjectValueEdit[]) {
     if (!step || authored?.kind !== 'synthesize' || !applies) return;
-    const files = [{ address: { kind: 'step' as const, id: step.id }, patches }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(name, files, { reviewedRevision: current.revision });
-      await editor.flush();
-    }, refuseField('method'));
+    void performEdit({ name, files: [{ address: { kind: 'step', id: step.id }, patches }], confirm: confirmFiles }, refuseField('method'));
   }
 
   /**
@@ -1874,13 +1875,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   function removeSweepException(id: string) {
     if (!step || !applies || saved.project.sweep || !authored?.sweep?.exceptions?.[id]) return;
-    void perform(async (current) => {
-      editor.editFiles(studioName('removeException'), [{
-        address: { kind: 'step', id: step.id },
-        patches: [{ op: 'remove', path: authoredPointer(['sweep', 'exceptions', id]) }],
-      }], { reviewedRevision: current.revision });
-      await editor.flush();
-    }, (reason) => ({ kind: 'exception', step: step.id, exception: id, reason }));
+    void performEdit({ name: studioName('removeException'), files: [{
+      address: { kind: 'step', id: step.id }, patches: [memberEdit(['sweep', 'exceptions', id], true, undefined)],
+    }] }, (reason) => ({ kind: 'exception', step: step.id, exception: id, reason }));
   }
 
   /** Writes `rule` as the rule of the step's exception `id`, keeping the rows it names. */
@@ -1888,15 +1885,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const exception = authored?.sweep?.exceptions?.[id];
     if (!step || !applies || saved.project.sweep || !exception) return;
     const { rule: _written, ...rest } = exception.where ?? {};
-    const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [{
-      op: exception.where ? 'replace' as const : 'add' as const, path: authoredPointer(['sweep', 'exceptions', id, 'where']),
-      value: rule ? { ...rest, rule } : rest,
-    }] }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(studioName('runs'), files, { reviewedRevision: current.revision });
-      await editor.flush();
-    }, (reason) => ({ kind: 'exception', step: step.id, exception: id, reason }));
+    const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [
+      memberEdit(['sweep', 'exceptions', id, 'where'], exception.where, rule ? { ...rest, rule } : rest),
+    ] }];
+    void performEdit({ name: studioName('runs'), files, confirm: confirmFiles },
+      (reason) => ({ kind: 'exception', step: step.id, exception: id, reason }));
   }
 
   /** Writes `rule` as the rule by which the step keeps runs of its base step; an empty rule keeps every run. */
@@ -1905,15 +1898,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!step || !applies || saved.project.sweep || !base || !('step' in base) || base.row != null) return;
     const where = rule.trim() ? { rule } : undefined;
     if ((base.where?.rule ?? '') === (where?.rule ?? '')) return;
-    const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [where
-      ? { op: base.where ? 'replace' as const : 'add' as const, path: '/base/where', value: where }
-      : { op: 'remove' as const, path: '/base/where' }] }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(studioName('editBaseRuns'), files, {
-        reviewedRevision: current.revision, dependencies: [{ kind: 'step', id: base.step }],
-      });
-      await editor.flush();
+    void performEdit({
+      name: studioName('editBaseRuns'), files: [{ address: { kind: 'step', id: step.id }, patches: [memberEdit(['base', 'where'], base.where, where)] }],
+      dependencies: [{ kind: 'step', id: base.step }], confirm: confirmFiles,
     }, refuseField('baseRuns'));
   }
 
@@ -1921,29 +1908,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function setBaseOptional(id: string, optional: boolean) {
     const base = saved.project.steps?.[id]?.base;
     if (!applies || saved.project.sweep || !base || !('step' in base) || base.row != null || (base.optional ?? false) === optional) return;
-    const files = [{ address: { kind: 'step' as const, id }, patches: [optional
-      ? { op: 'add' as const, path: '/base/optional', value: true }
-      : { op: 'remove' as const, path: '/base/optional' }] }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(studioName(optional ? 'setBaseOptional' : 'excludeOptionalRuns'), files, {
-        reviewedRevision: current.revision, dependencies: [{ kind: 'step', id: base.step }],
-      });
-      await editor.flush();
+    void performEdit({
+      name: studioName(optional ? 'setBaseOptional' : 'excludeOptionalRuns'),
+      files: [{ address: { kind: 'step', id }, patches: [memberEdit(['base', 'optional'], base.optional, optional || undefined)] }],
+      dependencies: [{ kind: 'step', id: base.step }], confirm: confirmFiles,
     }, refuseStep(id));
   }
 
   function freezeEvaluationSubset(inputId: string, source: string, attempts: string[], index: number) {
     if (!step || !variant || !applies) return;
-    void perform(async (current) => {
-      const reviewed = await prepareSubsetToRows(current.project_id, {
+    void performEdit({
+      name: studioName('toRows'), dependencies: [{ kind: 'step', id: source }], confirm: confirmFiles,
+      prepare: (current) => prepareSubsetToRows(current.project_id, {
         revision: current.revision, variant, step: step.id, input: inputId, attempts,
-      }, editor.signal);
-      if (!await runRemoval.confirm(filesRemoval(saved.project_id, reviewed.revision, reviewed.files, editor.signal))) return;
-      editor.editFiles(studioName('toRows'), reviewed.files, {
-        reviewedRevision: reviewed.revision, dependencies: [{ kind: 'step', id: source }],
-      });
-      await editor.flush();
+      }, editor.signal),
     }, refuseField(`subset.${index}`));
   }
 
@@ -1960,45 +1938,37 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const sources = [...new Set(selections.map((index) => subjectReferences[index].step))];
     const listed = listedSubject;
     const stored = storedCheckpointRule(rule);
-    void perform(async (current) => {
-      const dependencies = sources.map((id) => ({ kind: 'step' as const, id }));
-      let address: { kind: 'step' | 'variant'; id: string } = { kind: 'step', id: stepId };
-      let patches: ProjectValueEdit[] = listed
-        ? selections.map((index) => ({ op: 'replace', path: `/inputs/subject/${index}/checkpoint`, value: stored }))
-        : [{ op: 'replace', path: '/inputs/subject/checkpoint', value: stored }];
-      if (checkpointVariant && !listed) {
-        const row = current.project.sweep?.rows?.[checkpointVariant];
-        if (!row) return;
-        const key = `steps.${stepId}.inputs.subject.checkpoint`;
-        address = { kind: 'variant', id: checkpointVariant };
-        dependencies.push({ kind: 'step', id: stepId });
-        patches = [row.patches
-          ? { op: key in row.patches ? 'replace' : 'add', path: authoredPointer(['patches', key]), value: { value: stored } }
-          : { op: 'add', path: '/patches', value: { [key]: { value: stored } } }];
+    const dependencies = sources.map((id) => ({ kind: 'step' as const, id }));
+    void performEdit({ name, confirm: confirmFiles, prepare: async (current) => {
+      if (!checkpointVariant || listed) {
+        return { revision: current.revision, dependencies, files: [{ address: { kind: 'step', id: stepId }, patches: listed
+          ? selections.map((index) => memberEdit(['inputs', 'subject', String(index), 'checkpoint'], true, stored))
+          : [memberEdit(['inputs', 'subject', 'checkpoint'], true, stored)] }] };
       }
-      const files = [{ address, patches }];
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(name, files, { reviewedRevision: current.revision, dependencies });
-      await editor.flush();
-    }, refuseField('checkpoint'));
+      const row = current.project.sweep?.rows?.[checkpointVariant];
+      if (!row) return undefined;
+      const key = `steps.${stepId}.inputs.subject.checkpoint`;
+      return { revision: current.revision, dependencies: [...dependencies, { kind: 'step', id: stepId }], files: [{
+        address: { kind: 'variant', id: checkpointVariant },
+        patches: [row.patches ? memberEdit(['patches', key], row.patches[key], { value: stored })
+          : memberEdit(['patches'], undefined, { [key]: { value: stored } })],
+      }] };
+    } }, refuseField('checkpoint'));
   }
 
   async function applyCheckpointSweepEdit(edit: StudioCheckpointRuleRequest['edit'], drawn = editedRun(namedRun, drawnRun)) {
     if (!step || !subject || !drawn || !applies) return;
     const from = document.activeElement;
-    await perform(async (current) => {
-      const run = await heldRun(drawn);
-      if (!run) return;
-      const reviewed = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
-        (store_choice) => prepareCheckpointRuleEdit(current.project_id, {
-          revision: current.revision, run, edit, store_choice,
-        }, editor.signal), (answer) => answer.store_choices);
-      if (!reviewed) return;
-      if (!await runRemoval.confirm(filesRemoval(saved.project_id, reviewed.revision, reviewed.files, editor.signal))) return;
-      editor.editFiles(edit.kind === 'to_sweep' ? 'Sweep Evaluate checkpoints' : 'Set Evaluate checkpoints',
-        reviewed.files, { reviewedRevision: reviewed.revision,
-          dependencies: [{ kind: 'step', id: subject.source_step_id }] });
-      await editor.flush();
+    await performEdit({
+      name: edit.kind === 'to_sweep' ? 'Sweep Evaluate checkpoints' : 'Set Evaluate checkpoints',
+      dependencies: [{ kind: 'step', id: subject.source_step_id }], confirm: confirmFiles,
+      prepare: async (current) => {
+        const run = await heldRun(drawn);
+        return run && sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
+          (store_choice) => prepareCheckpointRuleEdit(current.project_id, {
+            revision: current.revision, run, edit, store_choice,
+          }, editor.signal), (answer) => answer.store_choices);
+      },
     }, refuseField('checkpoint'));
   }
 
@@ -2019,16 +1989,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The run that edits of the whole of step `id` are made for, once the shown revision's plan is drawn. */
   const plannedRunOf = useRef<(id: string) => StudioSavedTrainKey | undefined>(undefined);
   plannedRunOf.current = (id) => shown?.window_map?.rows.find(({ key }) => key.step === id && key.variant === variant)?.key;
-  const plannedRun = useCallback((id: string) =>
-    new Promise<StudioSavedTrainKey | undefined>((resolve) => whenCurrent(() => resolve(plannedRunOf.current!(id)), id)), [whenCurrent]);
+  const [plannedRun] = useState(() => (id: string) => whenKnown({ compiled: [id] }, () => plannedRunOf.current!(id)));
   /** The step the Inspector's gestures act on. */
   const gestureStep = useRef(step?.id);
   gestureStep.current = step?.id;
   /** `name`'s gesture, made now and run once the shown revision's plan is drawn, against that plan. */
   function onCurrentPlan<K extends keyof InspectorGestures>(name: K) {
-    return (...args: Parameters<InspectorGestures[K]>) => plans.whenCurrent(() => {
+    return (...args: Parameters<InspectorGestures[K]>) => holdEdit(() => {
       void (latestGestures.current[name] as (...gesture: Parameters<InspectorGestures[K]>) => unknown)(...args);
-    }, gestureStep.current);
+    }, gestureStep.current === undefined ? undefined : { compiled: [gestureStep.current] });
   }
 
   function chooseReportFigure(revision: string, figure: ReportViewSource) {
@@ -2109,13 +2078,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       : state.selection ? { stepId: state.selection.stepId, selection: state.selection } : undefined;
   }
 
-  /** New Step offers the kinds its source step's runs allow, so one made while that step is pending waits for it. */
+  /** New Step offers the kinds its source step's runs allow, so one made while that step is pending waits for its compile. */
   function newStepCommand(source?: PipelineMapStepSource, subject?: string) {
     const insertion = stepInsertion(source);
     const from = (source ?? chosenInsertionSource())?.stepId;
-    const awaited = from !== undefined && !!plan.steps.find(({ id }) => id === from)?.pending;
     return insertion && bindStudioCommand('newStep', () => openStepMenu(insertion.kinds, source?.stepId),
-      { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null), hold: awaited ? 'wait' : undefined });
+      { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null), reads: from === undefined ? undefined : { compiled: [from] } });
   }
 
   function cardMenuCommands(stepId: string, subject?: string): CardMenuCommand[] {
@@ -2227,19 +2195,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const groupEditing: GroupEditing = {
     steps: plan.steps, groups, editable: documentEditable,
     regroup: (name, { steps: members, groups: list }) => {
-      void perform(async (current) => {
+      void performEdit({ name, prepare: async (current) => {
         const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
-          address: { kind: 'step', id }, patches: [!group.length ? { op: 'remove', path: '/group' }
-            : { op: current.project.steps?.[id]?.group?.length ? 'replace' : 'add', path: '/group', value: [...group] }],
+          address: { kind: 'step', id },
+          patches: [memberEdit(['group'], current.project.steps?.[id]?.group?.length ? true : undefined, group.length ? [...group] : undefined)],
         }));
-        const stored = !!current.presentation?.groups?.length;
-        if (list && (stored || list.length)) files.push({ address: presentationAddress, patches: [list.length
-          ? { op: stored ? 'replace' : 'add', path: '/groups', value: [...list] } : { op: 'remove', path: '/groups' }] });
-        editor.editFiles(name, files, {
-          reviewedRevision: current.revision, reviewedPresentationRevision: current.presentation_revision,
-        });
-        await editor.flush();
-      }, refuseStep(members.keys().next().value));
+        const stored = current.presentation?.groups?.length ? true : undefined;
+        if (list && (stored || list.length)) {
+          files.push({ address: presentationAddress, patches: [memberEdit(['groups'], stored, list.length ? [...list] : undefined)] });
+        }
+        return { revision: current.revision, files };
+      } }, refuseStep(members.keys().next().value));
     },
     present: (list) => {
       const current = editor.getSnapshot().saved.presentation ?? {};
@@ -2372,12 +2338,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const wire = connection(saved.project.steps, source, target, inputRoleOf);
     if (!wire || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: target }, patches: wire.edits }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(studioAccessibleName('add', humanizeLabel(wire.role)), files, {
-        reviewedRevision: current.revision, dependencies: wire.reads.map((id) => ({ kind: 'step' as const, id })),
-      });
-      await editor.flush();
+    void performEdit({
+      name: studioAccessibleName('add', humanizeLabel(wire.role)), files, confirm: confirmFiles,
+      dependencies: wire.reads.map((id) => ({ kind: 'step' as const, id })),
     }, refuseStep(target));
   }
   const wireLabel = ({ source, reader }: MapWire) => studioFormat('wire', { source: stepLabel(source), reader: stepLabel(reader) });
@@ -2386,14 +2349,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const removal = wire.inputId !== null && disconnection(saved.project.steps, wire.source, wire.reader, wire.inputId);
     if (!removal || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: wire.reader }, patches: removal.edits }];
-    void perform(async (current) => {
-      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
-      editor.editFiles(studioAccessibleName('remove', wireLabel(wire)), files, {
-        reviewedRevision: current.revision, dependencies: removal.reads.map((id) => ({ kind: 'step' as const, id })),
-      });
-      await editor.flush();
-      selection.select(selectStep(latestState.current, wire.reader));
-    }, refuseStep(wire.reader));
+    void performEdit({
+      name: studioAccessibleName('remove', wireLabel(wire)), files, confirm: confirmFiles,
+      dependencies: removal.reads.map((id) => ({ kind: 'step' as const, id })),
+    }, refuseStep(wire.reader)).then((made) => { if (made) selection.select(selectStep(latestState.current, wire.reader)); });
   }
   const wireCommands = (wire: MapWire) => [bindStudioCommand('modelRemove', () => disconnectSteps(wire), {
     name: 'remove', subject: wireLabel(wire), instance: JSON.stringify(wire), enabled: applies,
@@ -2437,10 +2396,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const retryCommand = bindStudioCommand('retry', retry);
   const block = applies ? readiness?.block : undefined;
   /** A Run waits for the checked statuses it reads, which say what it would do. */
-  const runHeld = runHold(readChecks);
   const runCommand = bindStudioCommand('run', () => run(), {
     enabled: applies && !machineQuote && (runHeld === 'wait' || !!readiness && !readiness.block),
-    hold: runHeld === 'wait' && !(applies && !machineQuote) ? undefined : runHeld,
+    reads: applies && !machineQuote ? runReads : undefined,
     reason: block && runBlockReason(block),
     name: selectedAttempts.length === 1 && selectedAttempts[0].attempt.target?.kind === 'session' &&
       selectedAttempts[0].attempt.status === 'failed'
@@ -2449,20 +2407,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const blockAgain = applies ? againBlock(readiness?.block) : undefined;
   const runAgainCommand = bindStudioCommand('runAgain', () => run(undefined, undefined, true), {
     enabled: applies && !machineQuote && !remoteMachine && (runHeld === 'wait' || !!readiness && !blockAgain),
-    hold: runHeld === 'wait' && !(applies && !machineQuote && !remoteMachine) ? undefined : runHeld,
+    reads: applies && !machineQuote && !remoteMachine ? runReads : undefined,
     reason: blockAgain && runBlockReason(blockAgain),
   });
   const nextStep = newStepCommand();
   const runCommands: StudioCommand[] = [runCommand, runAgainCommand];
   /** A command on the selected runs' attempts waits for the check that states them. */
-  const attemptHold = (variant === null ? !plans.complete : targetSteps.some((id) => plans.stepCheck(variant, id) === 'pending'))
-    ? 'wait' : undefined;
+  const attemptAwaited = targetSteps.some((id) => readStates('checked', id) === 'pending');
   for (const [id, mode] of [['stop', 'checkpoint'], ['forceStop', 'force']] as const) {
     const eligible = selectedAttempts.filter(({ attempt }) => jobAllowsCommand(attempt, id))
       .map(({ attempt: { job_id }, run }) => ({ job_id, run }));
     if (!eligible.length && id === 'forceStop') continue;
     runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), {
-      enabled: eligible.length > 0 || attemptHold === 'wait', hold: attemptHold,
+      enabled: eligible.length > 0 || attemptAwaited, awaits: attemptAwaited,
     }));
   }
   const canResume = !!step && stepKinds[step.kind].checkpoints && !!exactAttempt && jobAllowsCommand(exactAttempt, 'resume');
@@ -2471,12 +2428,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     enabled: runCommand.enabled, reason: runCommand.reason,
   }) : undefined;
   const resumeUntilCommand = canResume
-    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled, hold: attemptHold })
+    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled, awaits: attemptAwaited })
     : undefined;
   if (sideRuns.runWithChanges) runCommands.splice(1, 0, sideRuns.runWithChanges);
   if (step?.kind === 'train') {
     if (runUntilCommand) runCommands.splice(1, 0, runUntilCommand);
-    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled, hold: attemptHold }), resumeUntilCommand!);
+    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled, awaits: attemptAwaited }), resumeUntilCommand!);
     runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactAttempt }));
   }
   const exactRun = exactRow && step?.runs.find(({ id }) => id === savedRunId(exactRow.key));
@@ -2554,7 +2511,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ])} />;
 
   return (
-    <ProjectStateContext.Provider value={plans.state}>
+    <ProjectStateContext.Provider value={plans.state}><WindowSelection selection={state.selection}>
     <RunRemovalContext.Provider value={runRemoval.confirm}><AskStoreContext.Provider value={askStore}>
     <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureDrawnFrom }}>
       <ProjectWindow
@@ -3002,7 +2959,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       {storeCollection.dialog}
       {choiceMenu.menu}
     </FigureClockContext.Provider></AskStoreContext.Provider></RunRemovalContext.Provider>
-    </ProjectStateContext.Provider>
+    </WindowSelection></ProjectStateContext.Provider>
   );
 }
 

@@ -282,17 +282,15 @@ it('merges a step compiled before its reply arrived', async () => {
   expect(plans.current.whole).toBe(true);
 });
 
-// Catches: a gesture on a pending step acting before it has runs, or holding up one on a compiled step.
-it('runs a gesture on a pending step once it compiles, and one on a compiled step at once', async () => {
+// Catches: a gesture on a pending step acting before it has runs, or one on a compiled step waiting for the others.
+it('says a step has compiled once it has in the shown revision, and not before', async () => {
   const { plans, structure, compile } = await openTwoSteps();
+  expect(plans.current.stepCompiled('first')).toBe(false);
   act(() => structure.resolve(partial(hex(1))));
   await waitFor(() => expect(plans.current.current).toBe(true));
-  const made: string[] = [];
-  act(() => plans.current.whenCurrent(() => made.push('first'), 'first'));
-  act(() => plans.current.whenCurrent(() => made.push('second'), 'second'));
-  expect(made).toEqual(['first']);
+  expect([plans.current.stepCompiled('first'), plans.current.stepCompiled('second')]).toEqual([true, false]);
   compile('request-second');
-  await waitFor(() => expect(made).toEqual(['first', 'second']));
+  await waitFor(() => expect(plans.current.stepCompiled('second')).toBe(true));
 });
 
 // Catches: every card of an edited project falling back to its files until its step compiles again.

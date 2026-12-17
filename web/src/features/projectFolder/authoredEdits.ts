@@ -53,6 +53,16 @@ export function authoredPointer(path: Readonly<Patch['path']>) {
   return '/' + path.map((token) => String(token).replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
 }
 
+/**
+ * The edit that makes the member at `path` of a file hold `after` where it holds `before`: an add, a replace, or a
+ * remove when `after` is absent.
+ */
+export function memberEdit(path: readonly string[], before: unknown, after: JsonValue | undefined): ProjectValueEdit {
+  const pointer = authoredPointer(path);
+  if (after === undefined) return { op: 'remove', path: pointer };
+  return { op: before === undefined ? 'add' : 'replace', path: pointer, value: after };
+}
+
 function keyAt(container: Container, token: string) {
   if (token === '__proto__') throw new Error('An authored edit cannot change an object prototype.');
   if (!Array.isArray(container)) return token;

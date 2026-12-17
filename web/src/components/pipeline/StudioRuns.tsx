@@ -16,11 +16,11 @@ import { commandAttributes, type StudioCommand, type StudioCommandId } from "@/f
 import { sharedSeen, type PlanRunView, type PlanView } from "@/features/pipeline/planView";
 import { MentionRow } from "@/features/projectWindow/StudioProblems";
 import type { Refusal } from "@/generated/studioContracts";
+import { useSelectedRuns } from "@/features/pipeline/selectedRuns";
 import {
   selectionButton,
   indexPlanLineage,
   lineageRoots,
-  selectedRuns,
   selectRun,
   selectSweepGroup,
   type RunSetsByStep,
@@ -129,7 +129,7 @@ function StudioRunPivot({ step, state, onSelectionChange, rows, related, runMenu
   const y = step.sweeps.find(({ id }) => id === rowId) ?? step.sweeps[0];
   const x = step.sweeps.find(({ id }) => id === columnId && id !== y?.id) ?? step.sweeps.find(({ id }) => id !== y?.id);
   const pivot = useMemo(() => y && x ? groupPivotRows(rows, y.id, x.id) : null, [rows, y, x]);
-  const selected = new Set(selectedRuns(step, state.selection).map(({ id }) => id));
+  const selected = new Set(useSelectedRuns(step).map(({ id }) => id));
   if (!y || !x || !pivot) return null;
   return (
     <div className="space-y-2">
@@ -237,7 +237,7 @@ export function StudioStepInspector({
   onReveal?: (run: PlanRunView, mention: RunMention) => void;
   onChooseStep: (stepId: string) => void;
 }) {
-  const selected = useMemo(() => selectedRuns(step, state.selection), [step, state.selection]);
+  const selected = useSelectedRuns(step);
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
   const roots = useMemo(() => selected.map(({ id }) => ({ stepId: step.id, runId: id })), [selected, step.id]);
   const chosen = state.selection?.kind !== "steps" && selected.length > 0;

@@ -5,9 +5,9 @@ import { StudioCollectionProgress, StudioRunCompleted, StudioRunProgress, Studio
 import { studioBytes, studioDateTime, studioDuration, studioName, studioRunPhase, studioRunReason, studioRunStatus, type StudioNameId } from "@/components/activity/studioVocabulary";
 import { StatusMark, statusCounted, uncountedRun } from "@/components/ui/StatusMark";
 import type { PlanEvaluationRecord, PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
+import { useSelectedRuns } from "@/features/pipeline/selectedRuns";
 import {
   selectionButton,
-  selectedRuns,
   selectRun,
   selectStep,
   type PipelineSelectionState,
@@ -227,7 +227,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
   const named = useMemo(() => needsNames(rows, sweeps, showVariant), [rows, sweeps, showVariant]);
   const labels = useValueLabels(sweeps);
   const ordinals = useMemo(() => new Map(step.runs.map(({ id }, index) => [id, index + 1])), [step.runs]);
-  const selected = new Set(selectedRuns(step, state.selection).map(({ id }) => id));
+  const selected = new Set(useSelectedRuns(step).map(({ id }) => id));
   const focus = state.focus?.stepId === step.id ? state.focus.runId : null;
   const focusedIndex = focus === null ? -1 : rows.findIndex(({ id }) => id === focus);
   useEffect(() => {

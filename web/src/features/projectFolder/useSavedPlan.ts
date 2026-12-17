@@ -103,9 +103,8 @@ function earlierChecks(checked: HeldPartPlan<StudioSavedTrainRuns>): ShownPlan |
  * none, the structure recorded for the same revision. While the full reply is awaited, each of its unread runs that
  * makes the requests recorded for it has its recorded status as `seen`. Nothing but those drawings reads `drawn`.
  *
- * What a gesture does waits for the shown revision's structure: `whenCurrent` runs it once that is drawn, and once the
- * step it acts on has compiled. `read()` gives the full reply of the latest saved revision once every step of it has
- * been checked.
+ * `stepCompiled` says whether a step has compiled in the shown revision, for which a gesture on it waits.
+ * `read()` gives the full reply of the latest saved revision once every step of it has been checked.
  */
 export interface SavedPlan {
   /** The store that holds the plan, which the window provides to the components that read it. */
@@ -136,14 +135,8 @@ export interface SavedPlan {
   /** Why the shown revision's results could not be read, when its structure could. */
   readonly resultsError: Error | null;
   read(): Promise<StudioSavedTrainRuns>;
-  /**
-   * Runs `gesture` now if the shown plan is current and `step`, when given, has compiled in it, else after the render
-   * that draws them, in the order made. A gesture runs then against the state of that render, so it reads it through
-   * refs, not its closure.
-   */
-  whenCurrent(gesture: () => void, step?: string): void;
-  /** Runs `change` now unless gestures wait for the plan, else after them, so they act on what they were made on. */
-  inTurn(change: () => void): void;
+  /** Whether the shown plan is current and `step` has compiled in it. */
+  stepCompiled(step: string): boolean;
   /**
    * Asks for pending `step` of the shown revision before the compile session's other steps, and draws it when it
    * arrives, as its event would. A step whose request fails is left to the session's own order and its event.
@@ -293,23 +286,8 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
       resolve(runs);
     });
   }), [editor, state]);
-  const gestures = useRef<{ gesture: () => void; step?: string }[]>([]);
   const pendingIds = useMemo(() => new Set(pending.map(({ step_id }) => step_id)), [pending]);
-  const ready = useRef<(step?: string) => boolean>(undefined);
-  ready.current = (step) => current && (step === undefined || !pendingIds.has(step));
-  const whenCurrent = useCallback((gesture: () => void, step?: string) => {
-    if (ready.current!(step) && !gestures.current.length) gesture();
-    else gestures.current.push({ gesture, step });
-  }, []);
-  const inTurn = useCallback((change: () => void) => {
-    if (gestures.current.length) gestures.current.push({ gesture: change });
-    else change();
-  }, []);
-  useEffect(() => {
-    const waiting = gestures.current.findIndex(({ step }) => !ready.current!(step));
-    const due = gestures.current.splice(0, waiting < 0 ? gestures.current.length : waiting);
-    due.forEach(({ gesture }) => gesture());
-  });
+  const stepCompiled = useCallback((step: string) => current && !pendingIds.has(step), [current, pendingIds]);
   const { refetch: refetchFull } = query;
   const { refetch: refetchStructure, isError: unplanned } = structure;
   const refetch = useCallback(
@@ -318,6 +296,6 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   return {
     state, project, names, shown: now, drawn: drawing, showDetails, current, whole: current && !pending.length, complete,
     stepCheck, opened: opened.current, error, resultsError: shownNow ? query.error ?? hostFailure : null, read: readCurrent,
-    whenCurrent, inTurn, demand: readStep, refetch, waiting: !current && !error,
+    stepCompiled, demand: readStep, refetch, waiting: !current && !error,
   };
 }

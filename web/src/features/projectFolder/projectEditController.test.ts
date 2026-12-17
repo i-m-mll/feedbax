@@ -260,6 +260,23 @@ it('writes project settings and Undo through the authored PATCH queue', async ()
   editor.dispose();
 });
 
+// Catches: a gesture's edit written though its removal was refused, or written against another revision than the one
+// its files were made from.
+it('makes a gesture\'s edit only when its removal is confirmed, against the revision it was reviewed at', async () => {
+  const { editor, write } = fixture();
+  const files = [{ address: model, patches: [value(2)] }];
+  const asked: string[] = [];
+  const confirm = (answer: boolean) => async (_: unknown, revision: string) => { asked.push(revision); return answer; };
+  await expect(editor.perform({ name: 'Refused', files, confirm: confirm(false) })).resolves.toBe(false);
+  expect(write).not.toHaveBeenCalled();
+  await expect(editor.perform({ name: 'Made', files, confirm: confirm(true) })).resolves.toBe(true);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(editor.getSnapshot().saved.project.documents?.model).toMatchObject({ payload: { value: 2 } });
+  expect(asked).toEqual([initial.revision, initial.revision]);
+  await expect(editor.perform({ name: 'Nothing', prepare: async () => undefined })).resolves.toBe(false);
+  editor.dispose();
+});
+
 it('binds the first compatible documents by name, scaffolds only the missing types and names the Train freely', async () => {
   const { editor } = fixture(400, {
     ...initial,
