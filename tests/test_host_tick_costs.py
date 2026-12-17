@@ -206,7 +206,7 @@ def _reading_host(path, *, finished: int, launch_bytes: int, failed: int = 0) ->
                 (f"attempt-{n}", "request-attempted", launch),
             )
             store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, 'request-made')", (f"attempt-{n}",))
-            forget_superseded(store.db, "store", "request-attempted")
+            forget_superseded(store.db, f"attempt-{n}")
             store.finished(store.get(f"attempt-{n}"), {"outcome": "failed", "error": {"code": "worker_exit"}})
     store.policy(compute=2)
     return store
@@ -398,3 +398,182 @@ def test_a_worker_writes_its_result_in_one_hold_and_the_host_reads_none_of_the_s
     assert touched == []
     assert holds[evaluate] == 1 and [holds[job] for job in light] == [1] * len(light), holds
     assert holds[train] > 0
+
+
+_ADDRESS = "evaluate:address"
+_ROOT = "root"
+
+
+def _long_history(path, *, ended: int = 50, events: int = 50, attempts: int = 50, held: int = 50) -> Store:
+    """A Host with a running job ``current`` of the request at the address ``address``, which a queued job waits on to
+    complete, a queued job free to start, and a held output a queued job reads under a viewer's hold; and history in
+    four sizes: ``ended`` ended and seen jobs of requests of their own, half of them live Evaluates; ``events`` events
+    of those jobs; ``attempts`` failed, seen attempts at ``address``; and ``held`` held outputs, each read by a failed
+    reader. The history is made through the Host's own calls where it writes what is left of it."""
+    store = Store(path)
+    data = json.dumps({"run_key": "address", "manifest_root": _ROOT})
+    launch = '{"warm_entrypoint": null, "payload": {}}'
+    rows = [(f"ended-{n}", f"evaluate:ended-{n}", "running", "{}") for n in range(ended)]
+    rows += [(f"attempt-{n}", _ADDRESS, "running", data) for n in range(attempts)]
+    rows += [(f"made-{n}", f"analyze:made-{n}", "succeeded", "{}") for n in range(held)]
+    rows += [(f"reader-{n}", f"analyze:reader-{n}", "failed", "{}") for n in range(held)]
+    insert = (
+        "INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) "
+        "VALUES (?, 'p', 'store', ?, ?, 'compute', ?, ?)"
+    )
+    evaluations = {f"ended-{n}": f"ended-{n + 1}" for n in range(0, ended - 1, 2)}
+    with store.db:
+        for job, request, state, job_data in rows:
+            job_rows(store.db).execute(insert, (job, request, launch, job_data, state))
+            if job in evaluations:
+                continue
+            for evaluation, producer in evaluations.items():
+                if producer == job:
+                    store.db.execute("INSERT INTO live_evaluations VALUES (?, ?, 1)", (evaluation, producer))
+            if state == "running":
+                if job.startswith("ended-"):
+                    store.db.executemany(
+                        "INSERT INTO events(job, project, kind, data, time) VALUES (?, 'p', 'phase', '{}', 0)",
+                        [(job,)] * (events // max(ended, 1) + (int(job.split("-")[1]) < events % max(ended, 1))),
+                    )
+                for evaluation, producer in evaluations.items():
+                    if producer == job:
+                        store.finished(store.get(evaluation), {"outcome": "succeeded"})
+                store.finished(store.get(job), {"outcome": "failed"})
+            else:
+                store.db.execute("UPDATE jobs SET ended_at_ms=1 WHERE id=?", (job,))
+        store.db.executemany(
+            "INSERT INTO attempt_addresses VALUES ('p', ?, 'address', ?)", [(_ROOT, f"attempt-{n}") for n in range(attempts)],
+        )
+        store.db.execute("INSERT INTO address_requests VALUES ('p', ?, 'address', 'evaluate:earlier')", (_ROOT,))
+        store.db.executemany(
+            "INSERT INTO held_outputs VALUES ('store', ?, 'out', 'out', ?, ?, 1)",
+            [(f"analyze:made-{n}", f"made-{n}", f"{n:064x}") for n in range(held)],
+        )
+        store.db.executemany(
+            "INSERT INTO job_reads(job, request, store_id) VALUES (?, ?, 'store')",
+            [(f"reader-{n}", f"analyze:made-{n}") for n in range(held)],
+        )
+        store.db.execute("UPDATE jobs SET seen_at_ms=ended_at_ms WHERE ended_at_ms IS NOT NULL")
+        job_rows(store.db).executemany(
+            "INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) "
+            "VALUES (?, 'p', 'store', ?, ?, 'compute', '{}', ?)",
+            [
+                ("current", _ADDRESS, launch, "running"), ("waiting", "evaluate:waiting", launch, "queued"),
+                ("free", "evaluate:free", launch, "queued"), ("viewed", "analyze:viewed", launch, "succeeded"),
+                ("reading", "analyze:reading", launch, "queued"),
+            ],
+        )
+        store.db.execute(
+            """INSERT INTO edges(job, parent, request, publication, authenticated_completion)
+               VALUES ('waiting', 'current', ?, '', 1)""",
+            (_ADDRESS,),
+        )
+        store.db.execute("INSERT INTO held_outputs VALUES ('store', 'analyze:viewed', 'out', 'out', 'viewed', ?, 1)", ("ef" * 32,))
+        store.db.execute("INSERT INTO job_reads(job, request, store_id) VALUES ('reading', 'analyze:viewed', 'store')")
+    store.held.hold("store", "analyze:viewed")
+    store.policy(compute=2)
+    return store
+
+
+def _tick(store: Store) -> None:
+    """What the scheduler's pass asks of the Host's record, as `feedbax.host.daemon.Host._tick` asks it."""
+    store.stopping_live_evaluations()
+    store.active()
+    if store.held.due():
+        store.held.release()
+    store.resolve_completions()
+    store.deferred.settle()
+    store.ready()
+    store.active()
+
+
+def _admission(store: Store, job_id: str) -> None:
+    """Admit a job at ``address``, whose recorded request it changes."""
+    job = Job(job_id, "p", {_ADDRESS: "kept"}, LAUNCH, data={"run_key": "address", "manifest_root": _ROOT})
+    record = {"project": "p", "command": {"store": _ROOT}, "runs": {"address": {"request_id": _ADDRESS}}}
+    store.admit(f"admit-{job_id}", [AdmissionItem("address", job).to_payload()], record)
+
+
+@pytest.mark.parametrize("grown", ["ended", "events", "attempts", "held"])
+def test_a_tick_an_admission_and_an_ending_cost_the_same_however_long_the_hosts_history(tmp_path, monkeypatch, grown):
+    """Caught: a tick that reads every attempt of a request one of whose jobs had an event, every held output, or
+    every live Evaluate that ever ran; an admission that reads every job ever admitted at an address or every attempt
+    of its request; an ending that reads every attempt of its request."""
+    monkeypatch.setattr(Store, "_resolve_checkpoint_edge", lambda self, job, parent, payload: None)
+    hosts = [_long_history(tmp_path / "small.sqlite3"), _long_history(tmp_path / "large.sqlite3", **{grown: 2000})]
+    costs: dict[str, list[int]] = {"tick": [], "ending": [], "admission": []}
+    for store in hosts:
+        with closing(store.db):
+            _tick(store)
+            with store.db:
+                store.ingest(store.get("current"), "progress", {"completed": 1})
+            costs["tick"].append(vm_steps(store.db, lambda store=store: _tick(store))[0])
+            costs["ending"].append(_cost(store, lambda store=store: store.finished(store.get("current"), {"outcome": "failed"})))
+            costs["admission"].append(vm_steps(store.db, lambda store=store: _admission(store, "next"))[0])
+            ready = [row["id"] for row in store.ready()]
+            assert ready == ["reading", "free"], ready
+    assert all(large <= 1.2 * small for small, large in costs.values()), costs
+
+
+def _start(directory, *, ended: int, monkeypatch) -> tuple[int, int, list[str]]:
+    """The SQLite steps and directory entries a Host's start reads to settle its deliveries, on a Host with ``ended``
+    jobs whose files it settled when it last closed and three that ended after, each with a log and an input; and the
+    files left of those three."""
+    from feedbax.host import daemon
+
+    directory.mkdir()
+    store = Store(directory / "host.sqlite3")
+    deliveries = directory / "deliveries"
+
+    def delivered(job: str) -> None:
+        folder = deliveries / job / "1"
+        folder.mkdir(parents=True)
+        (folder / "log").write_text("ran\n")
+        (folder / "input.json").write_text("{}")
+
+    with closing(store.db):
+        with store.db:
+            job_rows(store.db).executemany(
+                "INSERT INTO job_rows(id, project, request, launch, slot, data, state, ended_at_ms) "
+                "VALUES (?, 'p', ?, '{}', 'compute', '{}', 'failed', ?)",
+                [(f"old-{n}", f"evaluate:old-{n}", 1) for n in range(ended)]
+                + [(f"new-{n}", f"evaluate:new-{n}", 3) for n in range(3)],
+            )
+        for n in range(ended):
+            folder = deliveries / f"old-{n}" / "1"
+            folder.mkdir(parents=True)
+            (folder / "log").write_text("ran\n")
+        for n in range(3):
+            delivered(f"new-{n}")
+        store.record_put(daemon.CUSTODY_SETTLED, {"ended_at_ms": 2})
+        listed = 0
+        iterdir, scandir = type(deliveries).iterdir, os.scandir
+
+        def counted_iterdir(path):
+            nonlocal listed
+            for entry in iterdir(path):
+                listed += 1
+                yield entry
+
+        def counted_scandir(path="."):
+            nonlocal listed
+            entries = list(scandir(path))
+            listed += len(entries)
+            return iter(entries)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(deliveries), "iterdir", counted_iterdir)
+            patch.setattr(os, "scandir", counted_scandir)
+            steps, _ = vm_steps(store.db, lambda: daemon.settle_custody(store, deliveries))
+        left = sorted(str(path.relative_to(deliveries)) for path in deliveries.glob("new-*/*/*"))
+    return steps, listed, left
+
+
+def test_a_hosts_start_reads_only_the_jobs_ended_since_it_last_settled_them(tmp_path, monkeypatch):
+    """Caught: a Host's start reading every job id and listing every job's deliveries folder, so that each start costs
+    the Host's whole history; or leaving the worker files of a job that ended after the Host last settled them."""
+    few = _start(tmp_path / "few", ended=10, monkeypatch=monkeypatch)
+    many = _start(tmp_path / "many", ended=2000, monkeypatch=monkeypatch)
+    assert few[2] == many[2] == [f"new-{n}/1/log" for n in range(3)]
+    assert many[1] == few[1] and many[0] <= 1.2 * few[0], (few, many)

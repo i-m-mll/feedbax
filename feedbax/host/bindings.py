@@ -80,18 +80,18 @@ def forget_reads(db: sqlite3.Connection, job: str) -> None:
     db.execute("DELETE FROM job_reads WHERE job = ?", (job,))
 
 
-def forget_superseded(db: sqlite3.Connection, store_id: str, request: str) -> None:
-    """Delete the reads of each attempt of ``request`` in the Store ``store_id`` that has ended and has a later
-    attempt, which reads what it read."""
+def forget_superseded(db: sqlite3.Connection, job: str) -> None:
+    """Delete the reads of each attempt of a request of the job ``job``, in its Store, that has ended before it, which
+    reads what it read. Only the newest such attempt can have any (`job_requests_open`)."""
     db.execute(
         f"""DELETE FROM job_reads WHERE job IN (
-            SELECT earlier.id FROM job_requests asked INDEXED BY job_requests_by_request CROSS JOIN jobs earlier ON earlier.id = asked.job
-            WHERE asked.request = ?1 AND earlier.store_id = ?2 AND earlier.state NOT IN {LIVE} AND EXISTS (
-                SELECT 1 FROM job_requests other INDEXED BY job_requests_by_request CROSS JOIN jobs later ON later.id = other.job
-                WHERE other.request = ?1 AND later.store_id = earlier.store_id AND later.seq > earlier.seq
-            )
+            SELECT earlier.id FROM jobs later CROSS JOIN job_requests mine ON mine.job = later.id
+            CROSS JOIN job_requests asked INDEXED BY job_requests_open ON asked.request = mine.request AND asked.open
+            CROSS JOIN jobs earlier ON earlier.id = asked.job
+            WHERE later.id = ? AND earlier.store_id = later.store_id AND earlier.seq < later.seq
+            AND earlier.state NOT IN {LIVE}
         )""",
-        (request, store_id),
+        (job,),
     )
 
 

@@ -138,7 +138,7 @@ def with_bindings(path, *, may_run: int, terminal: int, ended: int, others: int)
             [(f"again-{n}", "p", _request(n)["id"], "{}", "light", "{}", "failed", "s") for n in range(3 * 10**6, 3 * 10**6 + ended)],
         )
         for n in range(3 * 10**6, 3 * 10**6 + ended):
-            forget_superseded(host.db, "s", _request(n)["id"])
+            forget_superseded(host.db, f"again-{n}")
         for n in range(4 * 10**6, 4 * 10**6 + ended):
             host.finished(host.get(f"job-{n}"), {"outcome": "blocked"})
         host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'out', 'out', 'producer', ?, 3)", (f"{9:064x}",))

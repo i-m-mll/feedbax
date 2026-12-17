@@ -222,3 +222,21 @@ def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_p
     import_packet(packet, lacking, packet_ref="packets/export", name="theirs")
     assert SuccessView(lacking).attempt_refs() == attempts | {"theirs": theirs}
     assert lacking.read_ref(run_ref_name(request)) is not None
+
+
+def test_other_projects_events_after_the_snapshot_cost_a_reuse_nothing(tmp_path):
+    """Caught: the recheck of a reused result reading every project's events since the backend's snapshot, so that an
+    admission after a busy stretch elsewhere costs that stretch."""
+    from tests.support.host import vm_steps
+
+    steps = []
+    for name, elsewhere in (("few", 2), ("many", 300)):
+        saved = _Saved(tmp_path / name, SMALL)
+        cursor = saved.cursor()
+        for n in range(elsewhere):
+            job = Job(f"elsewhere-{n}", "elsewhere", {f"analyze:elsewhere-{n}": "kept"}, Launch((sys.executable, "-c", "")))
+            saved.host.admit(f"elsewhere-{n}", [AdmissionItem(job.id, job).to_payload()], {})
+        admitted = vm_steps(saved.host.db, lambda saved=saved, cursor=cursor: saved.admit(cursor))
+        assert [item["disposition"] for item in admitted[1]["items"]] == ["reused"] * SMALL
+        steps.append(admitted[0])
+    assert steps[1] <= 1.2 * steps[0], steps
