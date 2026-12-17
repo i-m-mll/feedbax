@@ -349,6 +349,8 @@ class Host:
         self.accepting = True
         self.closing = False
         self.profiles: dict[str, dict] = {}
+        # The profiles whose last worker start failed: a tick does not start one again, a ready job or a warm does.
+        self.failed_starts: set[str] = set()
         self.release_owner = os.environ.get("FEEDBAX_DESKTOP_RELEASE_ROOT")
         self.interpreter = os.path.realpath(sys.executable)
         self.retiring: set[str] = set()
@@ -584,6 +586,7 @@ class Host:
             raise Refused(RuntimeStopping())
         if launch["warm_entrypoint"]:
             key, profile = self._profile(launch, "compute", runtime_owner)
+            self.failed_starts.discard(key)
             self.profiles.pop(key, None)
             self.profiles[key] = profile
         self._notify()
@@ -628,14 +631,14 @@ class Host:
             for worker in self.workers.values():
                 if worker.profile_key == expired and worker.job_id is None:
                     self._close_control(worker)
+        self.failed_starts.intersection_update(self.profiles)
         for key, profile in self.profiles.items():
-            if key not in pending:
+            if key not in pending and key not in self.failed_starts:
                 try:
                     self._spawn(key, profile)
                 except OSError as error:
                     _log.warning("Could not prewarm a worker with %s: %s", profile["interpreter"], error)
-                    self.profiles.pop(key)
-                    break
+                    self.failed_starts.add(key)
 
     def _retire_runtime(self, runtime: str, release: str, mode: str) -> dict:
         if not Path(release).is_absolute() or not Path(runtime).is_relative_to(release) or mode not in SHUTDOWN_MODES:
@@ -866,7 +869,9 @@ class Host:
                 return
             try:
                 worker = self._spawn(key, profile)
+                self.failed_starts.discard(key)
             except OSError as error:
+                self.failed_starts.add(key)
                 with self.store.db:
                     _log.warning("The worker of job %s could not start: %s", row["id"], error)
                     self.store.finished(row, job_failed(WorkerSpawnFailed()))

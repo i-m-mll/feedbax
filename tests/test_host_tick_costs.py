@@ -485,3 +485,73 @@ def test_a_hosts_start_reads_only_the_jobs_ended_since_it_last_settled_them(tmp_
     many = _start(tmp_path / "many", ended=2000, monkeypatch=monkeypatch)
     assert few[2] == many[2] == [f"new-{n}/1/log" for n in range(3)]
     assert many[1] == few[1] and many[0] <= 1.2 * few[0], (few, many)
+
+
+class _RefusingExecutor:
+    """An executor whose every start fails, counting them."""
+
+    def __init__(self) -> None:
+        self.starts = 0
+
+    def start(self, profile, directory, token, control) -> int:
+        self.starts += 1
+        control.close()
+        raise OSError("could not start: the test starts no worker")
+
+    def exited(self, worker: int) -> bool:
+        return True
+
+    def verify(self, worker: int, token: str) -> tuple[str, str | None]:
+        return "gone", None
+
+    def signal(self, worker: int, token: str, *, escalate: bool) -> tuple[bool, str | None]:
+        return False, None
+
+    def hold_awake(self, active: bool) -> None:
+        pass
+
+
+def test_a_profile_whose_worker_failed_to_start_is_started_again_by_a_ready_job_or_a_warm_alone(tmp_path):
+    """Caught: a Host whose worker start keeps failing starting one on every tick, and again after a ready job's own
+    failed start, holding the writer for each."""
+    import asyncio
+    from dataclasses import asdict
+
+    from feedbax.host.daemon import Host
+
+    executor = _RefusingExecutor()
+    launch = Launch((sys.executable,), cwd=str(tmp_path), warm_entrypoint="x:main", payload={})
+
+    async def starts() -> dict[str, list]:
+        host = Host(tmp_path / "host", executor=executor)
+
+        def written(operation, *args, **kwargs):
+            return host.writer.submit(operation, *args, **kwargs).result()
+
+        def ticks(count: int = 3) -> list[int]:
+            counts = []
+            for _ in range(count):
+                written(host._tick)
+                counts.append(executor.starts)
+            return counts
+
+        try:
+            written(host.warm, asdict(launch))
+            seen = {"warm": ticks()}
+            job = Job("ready", "p", {"request-ready": "kept"}, launch)
+            written(host.store.admit, "admit-ready", [AdmissionItem(job.id, job).to_payload()], {})
+            seen["job"] = ticks()
+            seen["ended"] = [written(host.store.get, job.id)["state"]]
+            written(host.warm, asdict(launch))
+            seen["warmed"] = ticks()
+            return seen
+        finally:
+            host.file_changes.close()
+            host.readers.shutdown()
+            host.keyed_readers.shutdown()
+            written(host.store.db.close)
+            host.writer.shutdown()
+            host.lock.close()
+
+    seen = asyncio.run(starts())
+    assert seen == {"warm": [1, 1, 1], "job": [2, 2, 2], "ended": ["failed"], "warmed": [3, 3, 3]}
