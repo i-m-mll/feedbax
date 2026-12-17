@@ -2,13 +2,15 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.request_refs import BatchCoordinate, Name, RequestId
 
 
 class ModelProductKey(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     variant: str
     step: str
     row: str

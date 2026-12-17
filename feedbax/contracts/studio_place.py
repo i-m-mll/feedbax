@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.model_address import ComponentElement, FieldElement, ModelAddress
@@ -14,13 +14,19 @@ from feedbax.contracts.project_inputs import Pointer
 from feedbax.contracts.project_sources import pointer
 
 
-class StudioModelPlace(StrictModel):
+class _Value(StrictModel):
+    """A place and what it holds are values: a refusal holds one, and a refusal is hashable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class StudioModelPlace(_Value):
     part: Literal["model"]
     document: str | None
     member: ModelAddress | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioTaskStart(StrictModel):
+class StudioTaskStart(_Value):
     """A Model value a trial starts, by its address and the name Studio draws it by."""
 
     address: ModelAddress
@@ -65,7 +71,7 @@ def task_start(model: ModelDocument, address: ModelAddress) -> StudioTaskStart:
     return StudioTaskStart(address=address, name=" · ".join((*path[:components], " ".join(path[components:]))))
 
 
-class StudioTaskPlace(StrictModel):
+class StudioTaskPlace(_Value):
     part: Literal["task"]
     document: str | None
     parameter: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -75,25 +81,25 @@ class StudioTaskPlace(StrictModel):
     """The Model value the place names that no variable initializes, drawn as a row at the foot of Variables."""
 
 
-class StudioObjectivePlace(StrictModel):
+class StudioObjectivePlace(_Value):
     part: Literal["objective"]
     document: str | None
 
 
-class StudioTrainingPlace(StrictModel):
+class StudioTrainingPlace(_Value):
     part: Literal["training"]
     document: str | None
     setting: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioMethodPlace(StrictModel):
+class StudioMethodPlace(_Value):
     part: Literal["method"]
     document: str | None
     setting: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The dotted path below ``settings`` of the setting named, when one is."""
 
 
-class StudioAnalysisPlace(StrictModel):
+class StudioAnalysisPlace(_Value):
     part: Literal["analysis"]
     element: str
     name: str
@@ -101,12 +107,12 @@ class StudioAnalysisPlace(StrictModel):
     """Pointer within the named element, such as /params/ddof or /figure/layers/bounds/select/member."""
 
 
-class StudioInputPlace(StrictModel):
+class StudioInputPlace(_Value):
     part: Literal["input"]
     role: str
 
 
-class StudioSetPlace(StrictModel):
+class StudioSetPlace(_Value):
     """A Set the step uses, and the entry of it the place names, when it names one."""
 
     part: Literal["set"]
@@ -114,7 +120,7 @@ class StudioSetPlace(StrictModel):
     entry: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioStepPlace(StrictModel):
+class StudioStepPlace(_Value):
     part: Literal["step"]
     field: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
