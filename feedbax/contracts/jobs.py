@@ -213,6 +213,27 @@ class PublicationFailed(
     pass
 
 
+class MachineLost(
+    Refusal, code="machine_lost", text="The machine was lost while this run was training.", kind="unavailable",
+):
+    pass
+
+
+class MachineOff(
+    Refusal, code="machine_off", text="The machine went off before the result reached this project.",
+    kind="unavailable",
+):
+    pass
+
+
+class HeldBesideResult(
+    Refusal, code="result_changed_here",
+    text="Held beside the result here, which changed after the machine was approved.", kind="conflict",
+):
+    """A collected success whose request's result here changed after its machine was approved: its attempt is held,
+    and the result here stays."""
+
+
 class OperationParametersInvalid(Refusal, code="operation_parameters_invalid", text="{detail}"):
     detail: ServerText
 

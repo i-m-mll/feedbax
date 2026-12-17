@@ -8,7 +8,7 @@ import pytest
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.jobs import JobStatus
 from feedbax.job_requests import JobConflict
-from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE
+from feedbax.contracts.jobs import HeldBesideResult
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.ssh_store import SSHStoreConnection
@@ -148,7 +148,7 @@ def test_a_row_run_again_here_after_its_machine_was_approved_is_collected_beside
                         remote_facts(owner.owner.state(), held_attempts(owner.owner.controllers)), reviewed,
                     )
                     if job.job_id == attempt]
-        assert shown.reason == RESULT_CHANGED_HERE["message"], "the row says why its machine's result is not current"
+        assert shown.reason == HeldBesideResult().text(), "the row says why its machine's result is not current"
         check(journey, reference)
 
 

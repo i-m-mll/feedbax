@@ -921,8 +921,7 @@ class Host:
                 (delivery, worker.pid, worker.token, bound_inputs_sha256, row["id"]),
             )
             if not worker.ready:
-                data = {"phase": "importing" if launch["warm_entrypoint"] else "starting"}
-                self.store.ingest(row, "phase", data)
+                self.store.ingest(row, "phase", {"phase": "importing" if launch["warm_entrypoint"] else "starting"})
         worker.job_id = row["id"]
         worker.ready = False
         worker.served += 1

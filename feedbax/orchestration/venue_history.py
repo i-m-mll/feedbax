@@ -10,7 +10,7 @@ import time
 from uuid import UUID
 
 from feedbax.contracts.effective_success import attempt_predecessor
-from feedbax.contracts.jobs import StudioVenueStream
+from feedbax.contracts.jobs import MachineLost, MachineOff, StudioVenueStream, job_failed
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
@@ -24,15 +24,6 @@ from feedbax.orchestration.session import (
 
 
 _LIVE = LIVE_ATTEMPT_STATES
-MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
-MACHINE_OFF = {"code": "machine_off", "message": "The machine went off before the result reached this project."}
-RESULT_CHANGED_HERE = {
-    "code": "result_changed_here", "message": "Held beside the result here, which changed after the machine was approved.",
-}
-"""How a collected success ended when its request's result here changed after its machine was approved: its attempt
-is held, and the result here stays."""
-
-
 _recorded = Condition()
 """Notified when a poll in this process records an observation, for log reads waiting on a venue job's log."""
 
@@ -100,7 +91,7 @@ class VenueHistory:
             for attempt, observed in live:
                 ended = strict_json_loads(observed) | {
                     "state": "interrupted", "ended_at_ms": at_ms,
-                    "outcome": {"outcome": "interrupted", "error": MACHINE_LOST},
+                    "outcome": job_failed(MachineLost(), outcome="interrupted"),
                 }
                 db.execute(
                     "UPDATE session_custody SET observed=? WHERE session=? AND attempt=?",
@@ -109,7 +100,7 @@ class VenueHistory:
             added = 0
             for store, attempts in uncollected.items():
                 for attempt in attempts:
-                    failed = dict(attempt) | {"state": "failed", "outcome": {"outcome": "failed", "error": MACHINE_OFF}}
+                    failed = dict(attempt) | {"state": "failed", "outcome": job_failed(MachineOff())}
                     # No content of it is in the Store: its record holds no digest.
                     added += db.execute(
                         "INSERT OR IGNORE INTO session_custody(session, attempt, store, sha256, observed) VALUES (?, ?, ?, '', ?)",
