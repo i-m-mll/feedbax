@@ -1772,7 +1772,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     void perform(async (current) => {
       const own = current.project.steps?.[stepId];
       if (!own) return;
-      const { files } = await prepareTrainStart(current.project_id, stepId, { revision: current.revision, source }, editor.signal);
+      const { files } = await prepareTrainStart(current.project_id, { step: stepId, revision: current.revision, source }, editor.signal);
       if (!files.length || !await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
       const based = 'step' in own.base ? [own.base.step] : [];
       editor.editFiles(studioName('start'), files, {

@@ -37,7 +37,7 @@ class _Studio:
     def __init__(self, client, folders):
         self.client = client
         self.folders = folders
-        self.before = _json(client.get(f"{_URL}/open"))["snapshot"]
+        self.before = _json(client.post(f"{_URL}/op/readProjectOpened", json={}))["snapshot"]
 
     def post(self, path, **body):
         return _json(self.client.post(f"{_URL}{path}", json={"revision": self.before["revision"], **body}))
@@ -48,14 +48,14 @@ class _Studio:
 
     def model_edit(self, document, command, *, files=()):
         result = self.post(
-            "/model/edit", presentation_revision=self.before["presentation_revision"],
+            "/op/editModel", presentation_revision=self.before["presentation_revision"],
             document=document, command=command, files=list(files),
         )["result"]
         assert result["status"] == "applied" and result["changed"], result
         return result
 
     def member(self, **command):
-        return self.post("/members/command", presentation_revision=self.before["presentation_revision"], command=command)
+        return self.post("/op/commandProjectMember", presentation_revision=self.before["presentation_revision"], command=command)
 
     def reopen(self, written, kind, member):
         def files(snapshot):
@@ -64,7 +64,7 @@ class _Studio:
                 for file in snapshot["file_revisions"]
             }
 
-        reopened = _json(self.client.get(f"{_URL}/open"))["snapshot"]
+        reopened = _json(self.client.post(f"{_URL}/op/readProjectOpened", json={}))["snapshot"]
         assert reopened["revision"] == written["revision"] != self.before["revision"]
         target = kind, member
         assert files(reopened)[target] == files(written)[target] != files(self.before).get(target)
@@ -147,17 +147,17 @@ def _incompatible_signal_space(studio):
     run = studio.run("simple-reaches")
     source = {"owner": "component", "component": "velocity", "port": "output"}
     target = {"owner": "component", "component": "point_receiver", "port": "in"}
-    review = studio.post("/model/connections", document=document, run=run, graph=_GRAPH, source=source)
+    review = studio.post("/op/reviewModelConnections", document=document, run=run, graph=_GRAPH, source=source)
     verdict = next(item for item in review["targets"] if item["target"] == target)
     assert verdict["reason"] is None and "point" in verdict["problem"] and "free" in verdict["problem"]
 
     root_source = {"owner": "inputs", "port": "target_pos"}
-    from_task = studio.post("/model/connections", document=document, run=run, graph=_GRAPH, source=root_source)
+    from_task = studio.post("/op/reviewModelConnections", document=document, run=run, graph=_GRAPH, source=root_source)
     free = next(item for item in from_task["targets"] if item["target"] == {**target, "port": "free"})
     assert free["reason"] is None and "point" in free["problem"] and "free" in free["problem"]
-    evaluate = studio.post("/model/projection", document=document, run=studio.run("check"), evaluate_scope={"kind": "step"})
+    evaluate = studio.post("/op/readModelProjection", document=document, run=studio.run("check"), evaluate_scope={"kind": "step"})
     assert any(port["readers"] == ["effector_position"] for port in evaluate["ports"])
-    evaluate_trials = studio.post("/authoring/trials", run=studio.run("check"))
+    evaluate_trials = studio.post("/op/readTrialAuthoring", run=studio.run("check"))
     assert ["Point mass", "effector", "position"] in [reset["path"] for reset in evaluate_trials["resets"]]
 
     edit = studio.model_edit(document, {"operation": {
@@ -170,7 +170,7 @@ def _incompatible_signal_space(studio):
     persisted = saved["project"]["documents"][document]["payload"]["interior"]["wires"][wire["element"]["id"]]
     assert (persisted["source"], persisted["target"]) == (source, target)
 
-    projection = studio.post("/model/projection", revision=saved["revision"], document=document, run=run)
+    projection = studio.post("/op/readModelProjection", revision=saved["revision"], document=document, run=run)
     assert projection["problems"] == [problem]
     ports = {ModelAddress.model_validate(port["address"]).to_text(): port for port in projection["ports"]}
 
@@ -198,7 +198,7 @@ def _incompatible_signal_space(studio):
     output = next(address["element"]["end"] for address in grown["changed"] if address["element"]["kind"] == "port")
 
     def output_type(revision):
-        view = studio.post("/model/projection", revision=revision, document=document, run=run)
+        view = studio.post("/op/readModelProjection", revision=revision, document=document, run=run)
         return next(port["type"] for port in view["ports"]
                     if port["address"]["element"] == {"kind": "port", "end": output})
 
@@ -213,13 +213,13 @@ def _incompatible_signal_space(studio):
 def _invalid_model_field(studio):
     text = " 1 + "
     field = {"document": "model", "owner": _PLANT, "address": MASS, "run": studio.run("fee")}
-    prepared = studio.post("/model/fields", **field, edit={"kind": "text", "text": text})
+    prepared = studio.post("/op/readModelFields", **field, edit={"kind": "text", "text": text})
     assert any(problem["model_address"] == MASS for problem in prepared["problems"])
-    edit = studio.model_edit("model", prepared["command"], files=prepared["files"])
+    edit = studio.model_edit("model", prepared["command"], files=prepared.get("files", []))
     reopened = studio.reopen(edit["members"], "document", "model")
     fields = reopened["project"]["documents"]["model"]["payload"]["interior"]["components"]["plant"]["fields"]
     assert fields["mass"] == text
-    view = studio.post("/model/fields", **field, revision=reopened["revision"])
+    view = studio.post("/op/readModelFields", **field, revision=reopened["revision"])
     [saved] = [item for item in view["fields"] if item["address"] == MASS]
     assert saved["text"] == text
     assert any(problem["model_address"] == MASS for problem in saved["problems"])
@@ -238,7 +238,7 @@ def _checkpoint_project():
 def _bad_run_rule(studio):
     text = "  seed=  "
     variant = studio.run("baseline")["variant"]
-    answer = studio.post("/authoring/run-rule", variant=variant, step="train", rule=text)
+    answer = studio.post("/op/checkRunRule", variant=variant, step="train", rule=text)
     assert answer["result"]["kind"] == "refused"
     path = "/inputs/subject/where"
     written = studio.write([{
@@ -258,7 +258,7 @@ def _invalid_checkpoint(studio):
     held = {"kind": "unresolved", "text": "  1, huh  "}
     run = studio.run("baseline")
     prepared = studio.post(
-        "/authoring/checkpoint-rule", run=run,
+        "/op/prepareCheckpointRuleEdit", run=run,
         edit={"kind": "set", "scope": {"kind": "rows", "rows": [run["row"]]}, "rule": held},
     )
     assert any(placed(problem, "path") == "inputs.subject.checkpoint" for problem in prepared["problems"])
@@ -333,7 +333,7 @@ def _detach_with_running_reader(studio):
     assert "base" not in document and document["payload"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
     assert reopened["project"]["steps"]["check"]["base"]["inline"]["trial_documents"]["model"] == {"document": "heavy"}
     assert not edit["problems"] and not studio.plan_problems(reopened["revision"])
-    view = studio.post("/model/evaluate-model", revision=reopened["revision"], run=run, scope={"kind": "step"})
+    view = studio.post("/op/readEvaluateModel", revision=reopened["revision"], run=run, scope={"kind": "step"})
     assert not view["problems"]
     assert view["resolved_model"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
 
@@ -355,7 +355,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
     with TestClient(app) as client:
         save_project(app.state.project_folders.root / _PROJECT, Project.model_validate(raw))
         studio = _Studio(client, app.state.project_folders)
-        response = client.post(f"{_URL}/model/projection", json={
+        response = client.post(f"{_URL}/op/readModelProjection", json={
             "revision": studio.before["revision"], "document": "point-mass", "run": studio.run("simple-reaches"),
         })
     assert response.status_code == 422, response.text

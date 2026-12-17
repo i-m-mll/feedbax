@@ -10,7 +10,7 @@ import { studioName } from '../../src/components/activity/studioVocabulary';
 import { editsSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 async function open(page: Page, project: string) {
-  const response = await page.request.get(`/api/projects/${project}/open`);
+  const response = await page.request.post(`/api/projects/${project}/op/readProjectOpened`, { data: {} });
   expect(response.ok(), await response.text()).toBe(true);
   return (await response.json() as StudioProjectDocument).snapshot;
 }

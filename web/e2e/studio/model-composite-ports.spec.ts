@@ -95,7 +95,7 @@ test('Ungroup is dimmed with its reason while a composite port has an attachment
   await page.keyboard.press('Escape');
 
   await model.focus();
-  const undone = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/model/undo'));
+  const undone = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/op/undoModel'));
   await page.keyboard.press('Meta+Z');
   expect((await undone).ok()).toBe(true);
   await group.locator('header').click({ button: 'right' });
@@ -154,7 +154,7 @@ test('a Library template dropped on a wire is inserted into it', async ({ page }
   await page.mouse.move(middle.x, middle.y, { steps: 6 });
   await expect(model.locator('.studio-model-card[data-stacked="true"]')).toHaveCount(1);
   await expect(model.locator('.react-flow__edge.studio-carried')).toHaveCount(2);
-  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/model/edit'));
+  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/op/editModel'));
   await page.mouse.up();
   const response = await saved;
   expect(response.request().postDataJSON().command.operation).toMatchObject({
@@ -178,7 +178,7 @@ test('a refused Library template is dimmed with its reason and places nothing', 
     await route.fulfill({ response, json: body });
   });
   const edits: string[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/model/edit')) edits.push(request.url()); });
+  page.on('request', (request) => { if (request.url().endsWith('/op/editModel')) edits.push(request.url()); });
   const model = await newModel(page);
   const drawer = detailsDrawer(page);
   await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('CDE');

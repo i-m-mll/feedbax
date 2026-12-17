@@ -103,7 +103,7 @@ def test_a_reader_ends_with_what_a_first_read_gives_whatever_it_held(tmp_path, m
 
         values = json.loads((folder / "steps" / "evaluate-0.json").read_text())["sweep"]["axes"]["mass"]["values"]
         for changed in ([*values, 17.5], [*reversed(values)], values[:1], values):
-            response = client.patch(URL, json={"revision": client.get(URL).json()["revision"], "files": [{
+            response = client.patch(URL, json={"revision": client.post(URL + "/op/readProject", json={}).json()["revision"], "files": [{
                 "address": {"kind": "step", "id": "evaluate-0"},
                 "patches": [{"op": "replace", "path": "/sweep/axes/mass/values", "value": changed}],
             }]})

@@ -31,8 +31,8 @@ def studio(tmp_path):
 
 
 def _command(client, command, status=200):
-    snapshot = client.get(URL).json()
-    response = client.post(f"{URL}/members/command", json={
+    snapshot = client.post(URL + "/op/readProject", json={}).json()
+    response = client.post(f"{URL}/op/commandProjectMember", json={
         "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
         "command": command,
     })

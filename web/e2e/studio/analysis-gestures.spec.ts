@@ -30,7 +30,7 @@ test('moves Analysis cards and draws wires by dragging', { tag: '@slow' }, async
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-gestures',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await analysisGesturesAnalyze());
@@ -43,8 +43,8 @@ test('moves Analysis cards and draws wires by dragging', { tag: '@slow' }, async
   const again = card('again');
   const before = await place(again);
   const head = await centre(again.locator('.studio-card__head'));
-  const stored = page.waitForResponse((response) => response.request().method() === 'PUT'
-    && new URL(response.url()).pathname === path + '/presentation');
+  const stored = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === path + '/op/writeProjectPresentation');
   await page.mouse.move(head.x, head.y);
   await page.mouse.down();
   await page.mouse.move(head.x + 40, head.y + 60, { steps: 8 });
@@ -82,7 +82,7 @@ test('an open Analyze step takes its Evaluate\'s data once it is Done, with no e
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-choices',
   ));
   const path = '/api/projects/' + project;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot: initial } = await opened.json() as StudioProjectDocument;
   const { snapshot } = await appendManagedFiles(request, initial, await analysisChoicesAnalyze());

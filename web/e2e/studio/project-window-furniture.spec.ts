@@ -126,7 +126,7 @@ test('the rail separator follows the divider and every view keeps its place', as
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.managed_report', 'seed', studio.home, 'furniture-kinds',
   ));
-  const response = await request.get(`/api/projects/${project}`);
+  const response = await request.post(`/api/projects/${project}/op/readProject`, { data: {} });
   const steps = Object.entries(storedMembers(await response.json() as StudioProjectSnapshot).steps);
   const stepOf = (kind: string) => steps.find(([, step]) => step.kind === kind)![0];
   await page.goto(`/?project=${encodeURIComponent(project)}`);

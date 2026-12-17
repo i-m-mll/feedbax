@@ -315,12 +315,12 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         return {"variant": "default", "step": step, "row": "default"}
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         imported = expect(client.post(f"{path}/loaded-models/import", params={
             "revision": revision, "name": "ensemble", "model": "point-mass",
         }, content=archive, headers={"Content-Type": "application/octet-stream"}), 201)
         revision = imported["members"]["revision"]
-        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        catalog = expect(client.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": revision, "key": key("analyze")}))
         outputs = catalog["operation_outputs"]
         for name, role, variable, dims in (
             ("align", "velocity", "parallel_velocity", ["replicate", "condition", "trial", "state_time"]),
@@ -393,11 +393,11 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         revision = add_reader("wired", {"states": {"input": "states"}})
         assert not plan_problems()
         revision = add_reader("unwired", {})
-        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        catalog = expect(client.post(f"{path}/op/readAnalyzeAuthoring", json={"revision": revision, "key": key("analyze")}))
         assert catalog["states"]["variables"]["/v1/model/state/plant/effector~1velocity"]["dims"] == [
             "replicate", "condition", "trial", "state_time", "xy",
         ]
-        edit = client.post(f"{path}/authoring/analyze", json={
+        edit = client.post(f"{path}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": key("analyze"),
             "change": {"kind": "wire", "element": "unwired", "role": "states", "source": {"input": "states"}},
         })
@@ -422,8 +422,8 @@ def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_
 
     _, _, _, _, archive, checkpoint = native_archive
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
-        created = client.post("/api/projects", json={"name": "load", "example": "point-mass-reaching"})
-        assert created.status_code == 201, created.text
+        created = client.post("/api/op/newProject", json={"name": "load", "example": "point-mass-reaching"})
+        assert created.status_code == 200, created.text
         project = created.json()["snapshot"]["project_id"]
         folders = client.app.state.project_folders
         root = folders.read_authored_snapshot(project, revision=None).root
@@ -437,14 +437,14 @@ def test_archive_import_creates_a_named_document_at_the_guarded_revision(native_
         }
         with changing(model_file):
             model_file.write_text(json.dumps(authored))
-        prior = client.get(f"/api/projects/{project}").json()
+        prior = client.post(f"/api/projects/{project}/op/readProject", json={}).json()
         url = f"/api/projects/{project}/loaded-models/import"
         query = {"name": "imported", "model": "point-mass", "revision": prior["revision"]}
         headers = {"Content-Type": "application/octet-stream"}
         rejected = client.post(url, params=query, content=b"not an archive", headers=headers)
         assert rejected.status_code == 200, rejected.text
         assert rejected.json()["status"] == "unreadable_archive"
-        assert client.get(f"/api/projects/{prior['project_id']}").json()["revision"] == prior["revision"]
+        assert client.post(f"/api/projects/{prior['project_id']}/op/readProject", json={}).json()["revision"] == prior["revision"]
         imported = client.post(url, params=query, content=archive, headers=headers)
         assert imported.status_code == 201, imported.text
         saved = imported.json()

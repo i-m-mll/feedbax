@@ -1,96 +1,60 @@
 import { useQuery } from '@tanstack/react-query';
-import { ApiRequestError, asApiRequestError, call, failedResponse, operationPath, requestJson, sentBody } from '@/api/request';
+import { Answered, ApiRequestError, asApiRequestError, call, failedResponse, operationPath, requestJson, sentBody } from '@/api/request';
 import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
   parseContract,
   type ContractName,
   type ContractTypeMap,
-  type ExpressionPartSite,
   type StudioAuthoringCatalog,
   type StudioCheckpointRuleRequest,
-  type StudioDocumentChoice,
-  type StudioDocumentChoiceRequest,
   type StudioInputBindingRequest,
   type StudioRemovedRunsRequest,
-  type StudioRunRuleRequest,
   type StudioSetEditRequest,
   type StudioSubsetToRowsRequest,
-  type StudioTrialAuthoring,
   type StudioTrialAuthoringRequest,
   type StudioTrialExpressionMenuRequest,
   type StudioTrialStructureDraw,
   type StudioTrialStructureRequest,
   type StudioValidationMembers,
   type StudioValidationMembersRequest,
-  type StudioTrainAuthoring,
   type StudioTrainAuthoringRequest,
   type StudioTrainStartRequest,
   type StudioRunTaskTrialSampleRequest,
   type TaskTrialSampleResponse,
-  type TrainFieldRequest,
-  type TrainFieldResponse,
 } from '@/generated/studioContracts';
 
-export async function prepareCheckpointRuleEdit(projectId: string, body: StudioCheckpointRuleRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/checkpoint-rule`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioCheckpointRuleRequest', body, path), cache: 'no-store', signal,
-    });
-    const edit = parseContract('StudioCheckpointRuleEdit', response);
-    if (edit.revision !== body.revision) throw new Error('The checkpoint edit revision changed');
-    return edit;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function prepareCheckpointRuleEdit(project: string, body: StudioCheckpointRuleRequest, signal: AbortSignal) {
+  const edit = await call('prepareCheckpointRuleEdit', body, { project, signal });
+  if (edit.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('prepareCheckpointRuleEdit', project), 'The checkpoint edit revision changed');
   }
+  return edit;
 }
 
-export async function prepareTrainStart(
-  projectId: string, stepId: string, body: StudioTrainStartRequest, signal: AbortSignal,
-) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/train/${encodeURIComponent(stepId)}/start`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioTrainStartRequest', body, path), cache: 'no-store', signal,
-    });
-    const edit = parseContract('StudioTrainStartEdit', response);
-    if (edit.revision !== body.revision) throw new Error('The start edit revision changed');
-    return edit;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function prepareTrainStart(project: string, body: StudioTrainStartRequest, signal: AbortSignal) {
+  const edit = await call('prepareTrainStart', body, { project, signal });
+  if (edit.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('prepareTrainStart', project), 'The start edit revision changed');
   }
+  return edit;
 }
 
 /** The step file that binds an input for the selected runs: on their sweep value, or the sweep's exception for them. */
-export async function prepareInputBinding(
-  projectId: string, stepId: string, body: StudioInputBindingRequest, signal: AbortSignal,
-) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/steps/${encodeURIComponent(stepId)}/input`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioInputBindingRequest', body, path), cache: 'no-store', signal,
-    });
-    const edit = parseContract('StudioInputBindingEdit', response);
-    if (edit.revision !== body.revision) throw new Error('The input edit revision changed');
-    return edit;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function prepareInputBinding(project: string, body: StudioInputBindingRequest, signal: AbortSignal) {
+  const edit = await call('prepareInputBinding', body, { project, signal });
+  if (edit.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('prepareInputBinding', project), 'The input edit revision changed');
   }
+  return edit;
 }
 
-export async function prepareSubsetToRows(projectId: string, body: StudioSubsetToRowsRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/subset-to-rows`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioSubsetToRowsRequest', body, path), cache: 'no-store', signal,
-    });
-    const edit = parseContract('StudioSubsetToRowsEdit', response);
-    if (edit.revision !== body.revision) throw new Error('The subset edit revision changed');
-    return edit;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function prepareSubsetToRows(project: string, body: StudioSubsetToRowsRequest, signal: AbortSignal) {
+  const edit = await call('prepareSubsetToRows', body, { project, signal });
+  if (edit.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('prepareSubsetToRows', project), 'The subset edit revision changed');
   }
+  return edit;
 }
 
 /** The files that store a Set edit, at the revision it was asked at. */
@@ -103,102 +67,42 @@ export async function prepareSetEdit(project: string, body: StudioSetEditRequest
 }
 
 /** The planned runs the files would remove or replace, keyed as the window map keys its rows. */
-export async function reviewRemovedRuns(projectId: string, body: StudioRemovedRunsRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/removed-runs`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioRemovedRunsRequest', body, path), cache: 'no-store', signal,
-    });
-    const removed = parseContract('StudioRemovedRuns', response);
-    if (removed.revision !== body.revision) throw new Error('The removal review revision changed');
-    return removed.runs;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function reviewRemovedRuns(project: string, body: StudioRemovedRunsRequest, signal: AbortSignal) {
+  const removed = await call('reviewRemovedRuns', body, { project, signal });
+  if (removed.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('reviewRemovedRuns', project), 'The removal review revision changed');
   }
+  return removed.runs;
 }
 
-export async function readStudioTrainAuthoring(
-  projectId: string, stepId: string, body: StudioTrainAuthoringRequest, signal: AbortSignal,
-): Promise<StudioTrainAuthoring> {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/train/${encodeURIComponent(stepId)}`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioTrainAuthoringRequest', body, path), cache: 'no-store', signal,
-    });
-    const projection = parseContract('StudioTrainAuthoring', response);
-    if (projection.project_id !== projectId || projection.step_id !== stepId ||
-        projection.revision !== body.revision) {
-      throw new Error('Authoring response does not match the requested step revision');
-    }
-    return projection;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function readStudioTrainAuthoring(project: string, body: StudioTrainAuthoringRequest, signal: AbortSignal) {
+  const projection = await call('readTrainAuthoring', body, { project, signal });
+  if (projection.project_id !== project || projection.step_id !== body.step || projection.revision !== body.revision) {
+    throw new ApiRequestError('response', operationPath('readTrainAuthoring', project),
+      'Authoring response does not match the requested step revision');
   }
+  return projection;
 }
 
-export async function projectTrainFields(
-  projectId: string, stepId: string, body: TrainFieldRequest, signal: AbortSignal,
-): Promise<TrainFieldResponse> {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/train/${encodeURIComponent(stepId)}/fields`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('TrainFieldRequest', body, path), cache: 'no-store', signal,
-    });
-    return parseContract('TrainFieldResponse', response);
-  } catch (error) {
-    throw asApiRequestError(error, path);
+export async function readStudioTrialAuthoring(project: string, body: StudioTrialAuthoringRequest, signal: AbortSignal) {
+  const projection = await call('readTrialAuthoring', body, { project, signal });
+  if (projection.revision !== body.revision || projection.run.step !== body.run.step ||
+      projection.run.row !== body.run.row || projection.run.variant !== body.run.variant) {
+    throw new ApiRequestError('response', operationPath('readTrialAuthoring', project),
+      'Trial authoring response does not match the selected revision and row');
   }
+  return projection;
 }
 
-export async function readStudioTrialAuthoring(
-  projectId: string, body: StudioTrialAuthoringRequest, signal: AbortSignal,
-): Promise<StudioTrialAuthoring> {
-  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/trials';
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioTrialAuthoringRequest', body, path), cache: 'no-store', signal,
-    });
-    const projection = parseContract('StudioTrialAuthoring', response);
-    if (projection.revision !== body.revision || projection.run.step !== body.run.step ||
-        projection.run.row !== body.run.row || projection.run.variant !== body.run.variant) {
-      throw new Error('Trial authoring response does not match the selected revision and row');
-    }
-    return projection;
-  } catch (error) {
-    throw asApiRequestError(error, path);
+/** The functions and names that fit at one part of an expression of a trial authoring view, or the answer that the view
+ * is no longer held by the service. */
+export async function readTrialExpressionMenu(project: string, body: StudioTrialExpressionMenuRequest, signal: AbortSignal) {
+  const site = await call('readTrialExpressionMenu', body, { project, signal });
+  if (site instanceof Answered) return site;
+  if (JSON.stringify(site.path) !== JSON.stringify(body.part)) {
+    throw new ApiRequestError('response', operationPath('readTrialExpressionMenu', project), 'The expression menu is not of the requested part');
   }
-}
-
-/** The files that point a run's step at a document in one role. */
-export async function chooseStudioDocument(
-  projectId: string, body: StudioDocumentChoiceRequest, signal: AbortSignal,
-): Promise<StudioDocumentChoice> {
-  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/documents/choose';
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioDocumentChoiceRequest', body, path), cache: 'no-store', signal,
-    });
-    return parseContract('StudioDocumentChoice', response);
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
-/** The functions and names that fit at one part of an expression of a trial authoring view. */
-export async function readTrialExpressionMenu(
-  projectId: string, body: StudioTrialExpressionMenuRequest, signal: AbortSignal,
-): Promise<ExpressionPartSite> {
-  const path = '/api/projects/' + encodeURIComponent(projectId) + '/authoring/trials/expression-menu';
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioTrialExpressionMenuRequest', body, path), cache: 'no-store', signal,
-    });
-    const site = parseContract('ExpressionPartSite', response);
-    if (JSON.stringify(site.path) !== JSON.stringify(body.part)) throw new Error('The expression menu is not of the requested part');
-    return site;
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  return site;
 }
 
 /** The rules process at `rules` answering `body` at `route`: a function of the request alone. */
@@ -230,19 +134,6 @@ export const drawTrialStructure = (rules: string, body: StudioTrialStructureRequ
 export const readValidationMembers = (rules: string, body: StudioValidationMembersRequest, signal: AbortSignal): Promise<StudioValidationMembers> =>
   askRules(rules, '/validation-members', 'StudioValidationMembersRequest', 'StudioValidationMembers', body, signal);
 
-/** The trial authoring view a menu was asked of is no longer held by the service. */
-export const isExpiredTrialView = (error: unknown) => error instanceof ApiRequestError &&
-  error.refusals.some((refusal) => refusal.code === 'trial_view_unavailable');
-
-export async function readAuthoringCatalog(signal: AbortSignal): Promise<StudioAuthoringCatalog> {
-  const path = '/api/projects/authoring/catalog';
-  try {
-    return parseContract('StudioAuthoringCatalog', await requestJson(path, { signal }));
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
 /** A registry's declarations as catalog rows: label, and the package that declares each. */
 export function catalogEntries(
   catalog: StudioAuthoringCatalog | undefined, family: keyof StudioAuthoringCatalog['registries'],
@@ -255,25 +146,12 @@ export function catalogEntries(
 /** The registries of declarations, read once per session. */
 export const authoringCatalogQuery = {
   queryKey: ['authoring-catalog'],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readAuthoringCatalog(signal),
+  queryFn: ({ signal }: { signal: AbortSignal }) => call('readAuthoringCatalog', {}, { signal }),
   staleTime: Infinity,
 } as const;
 
 export function useAuthoringCatalog() {
   return useQuery(authoringCatalogQuery);
-}
-
-/** What a run rule being written chooses among the runs of the step it reads, or why it is refused. */
-export async function checkRunRule(projectId: string, body: StudioRunRuleRequest, signal: AbortSignal) {
-  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/run-rule`;
-  try {
-    const response = await requestJson(path, {
-      method: 'POST', body: sentBody('StudioRunRuleRequest', body, path), cache: 'no-store', signal,
-    });
-    return parseContract('StudioRunRuleCheck', response);
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
 }
 
 /** Trials drawn from a saved run's documents, through the function that draws training trials. */

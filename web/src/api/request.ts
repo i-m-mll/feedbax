@@ -180,6 +180,11 @@ type OperationAnswer<Id extends OperationId> = Extract<Refusal, { code: Operatio
 /** A refusal the caller of an operation branches on, returned in place of its response. */
 export class Answered<R extends Refusal = Refusal> {
   constructor(readonly refusal: R) {}
+
+  /** The error thrown for this answer by a caller that has no use for it. */
+  failure(path: string) {
+    return new ApiRequestError('http', path, refusalMessage([this.refusal]), { status: 422, refusals: [this.refusal] });
+  }
 }
 
 type AnsweredBy<R> = R extends Refusal ? Answered<R> : never;
@@ -202,8 +207,30 @@ export function operationPath(id: OperationId, project?: string) {
  * refusal among the operation's answers is returned as `Answered`; any other failure is thrown as an `ApiRequestError`.
  */
 export function call<Id extends OperationId>(id: Id, request: OperationRequest<Id>, options: CallOptions<Id>): Promise<Called<Id>>;
-export async function call(
+export function call(
   id: OperationId, request: unknown, options: { readonly project?: string; readonly signal?: AbortSignal },
+): Promise<unknown> {
+  return asked(id, request, options, parseContract);
+}
+
+/**
+ * `call` for an operation whose response holds authored documents: the response is checked against its contract and
+ * returned as received, since a parsed copy fills defaults the author did not write and drops own keys such as
+ * `__proto__`.
+ */
+export function callReceived<Id extends OperationId>(id: Id, request: OperationRequest<Id>, options: CallOptions<Id>): Promise<Called<Id>>;
+export function callReceived(
+  id: OperationId, request: unknown, options: { readonly project?: string; readonly signal?: AbortSignal },
+): Promise<unknown> {
+  return asked(id, request, options, (contract, response) => {
+    parseContract(contract, response);
+    return response;
+  });
+}
+
+async function asked(
+  id: OperationId, request: unknown, options: { readonly project?: string; readonly signal?: AbortSignal },
+  read: (contract: ContractName, response: unknown) => unknown,
 ): Promise<unknown> {
   const operation: OperationEntry = operations[id];
   const path = operationPath(id, options.project);
@@ -212,7 +239,7 @@ export async function call(
     const sent: RequestOptions = options.signal
       ? { method: 'POST', body, cache: 'no-store', signal: options.signal }
       : { method: 'POST', writes: true, body };
-    return parseContract(operation.response, await requestJson(path, sent));
+    return read(operation.response, await requestJson(path, sent));
   } catch (error) {
     const answer = error instanceof ApiRequestError
       ? error.refusals.find((refusal) => operation.answers.includes(refusal.code)) : undefined;

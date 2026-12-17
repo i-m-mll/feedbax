@@ -238,7 +238,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
     with _demand(tmp_path, own_host, monkeypatch) as session:
         evaluate = _evaluate(session.submit("first", steps=("baseline",)))
         api = f"/api/projects/{session.project}"
-        revision = session.client.get(api).json()["revision"]
+        revision = session.client.post(api + "/op/readProject", json={}).json()["revision"]
 
         def replay(job: dict):
             return session.client.post(f"{api}/evaluate-replay", json={
@@ -344,7 +344,7 @@ def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_r
     }}
     with _session(tmp_path, own_host, monkeypatch, "figure-mean", definition=definition) as session:
         api = f"/api/projects/{session.project}"
-        revision = session.client.get(api).json()["revision"]
+        revision = session.client.post(api + "/op/readProject", json={}).json()["revision"]
         jobs = session.submit("first")
         evaluate = _evaluate(jobs)["request"]
         (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
@@ -406,7 +406,7 @@ def test_a_figure_on_the_trial_clock_draws_under_mean_with_no_output_of_its_eval
         (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
         assert figure["state"] == "succeeded", figure
         drawn = session.client.post(f"/api/projects/{session.project}/figures/mean", json={
-            "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
+            "revision": session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"],
             "job_id": figure["id"], "mean": {"align": "move"},
         })
         assert drawn.status_code == 200, drawn.text
@@ -438,7 +438,7 @@ def test_a_figures_mean_over_an_old_form_summary_whose_clock_outputs_are_neither
 
         def mean():
             return session.client.post(f"{api}/figures/mean", json={
-                "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
+                "revision": session.client.post(api + "/op/readProject", json={}).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
             })
 
         assert mean().status_code == 200
@@ -464,7 +464,7 @@ def test_a_figures_mean_that_cannot_be_taken_or_read_answers_a_declared_refusal(
 
         def mean(align: str):
             return session.client.post(f"{api}/figures/mean", json={
-                "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": align},
+                "revision": session.client.post(api + "/op/readProject", json={}).json()["revision"], "job_id": figure["id"], "mean": {"align": align},
             })
 
         def refusal(response, status: int) -> str:
@@ -520,7 +520,7 @@ def test_a_figure_pooling_two_evaluates_of_different_epochs_asked_for_a_mean_ans
         assert figure["state"] == "succeeded", figure
         api = f"/api/projects/{session.project}"
         refused = session.client.post(f"{api}/figures/mean", json={
-            "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
+            "revision": session.client.post(api + "/op/readProject", json={}).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
         })
         assert refused.status_code == 422, refused.text
         assert refused.json()["refusals"] == [{"code": "mean_clock_unmatched", "trial": "left"}], refused.text

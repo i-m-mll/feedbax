@@ -110,9 +110,9 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(inline_host, t
     route = f"/api/projects/{project}"
     run = {"variant": "default", "step": "synthesize", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(route).json()["revision"]
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
         body = {"revision": revision, "run": run}
-        response = client.post(f"{route}/authoring/trials", json=body)
+        response = client.post(f"{route}/op/readTrialAuthoring", json=body)
         assert response.status_code == 200, response.text
         view = response.json()
         assert view["model"] == "point-mass" and view["task_document"] == "simple-reaches-task"
@@ -120,7 +120,7 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(inline_host, t
         target = next(port for port in view["inputs"] if port["id"] == "target_pos")
         assert (target["signal_id"], target["explicit"]) == ("target_pos", False)
         assert view["epoch_instances"]
-        response = client.post(f"{route}/model/projection", json=body | {"document": "point-mass"})
+        response = client.post(f"{route}/op/readModelProjection", json=body | {"document": "point-mass"})
         assert response.status_code == 200, response.text
         assert response.json()["task_signals"]
         window = whole_train_runs(client, project, revision)["window_map"]
@@ -134,7 +134,7 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(inline_host, t
         for role, document in (
             ("model", "extra-model"), ("task", "delayed-reaches-task"), ("objective", "delayed-reaches-objective"),
         ):
-            response = client.post(f"{route}/authoring/documents/choose", json=body | {
+            response = client.post(f"{route}/op/chooseDocument", json=body | {
                 "role": role, "document": document,
             })
             assert response.status_code == 200, response.text
@@ -144,7 +144,7 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(inline_host, t
                 "op": "replace", "path": "/base/inline",
                 "value": raw["steps"]["synthesize"]["base"]["inline"] | {role: {"document": document}},
             }]
-        binding = client.post(f"{route}/authoring/trials", json=body | {
+        binding = client.post(f"{route}/op/readTrialAuthoring", json=body | {
             "change": {"kind": "binding", "input_id": "target_pos", "signal_id": "alternate_target"},
         })
         assert binding.status_code == 200, binding.text
@@ -175,13 +175,13 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(inline_ho
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     route = f"/api/projects/{project}"
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
-        revision = client.get(route).json()["revision"]
-        start_url = f"{route}/authoring/train/refine/start"
-        response = client.post(start_url, json={"revision": revision, "source": source})
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
+        start_url = f"{route}/op/prepareTrainStart"
+        response = client.post(start_url, json={"step": "refine", "revision": revision, "source": source})
         assert response.status_code == 200, response.text
         edits = response.json()
-        assert edits["files"] and not edits["problems"]
-        invalid = client.post(start_url, json={"revision": revision, "source": source | {"checkpoint": "last"}})
+        assert edits["files"] and not edits.get("problems")
+        invalid = client.post(start_url, json={"step": "refine", "revision": revision, "source": source | {"checkpoint": "last"}})
         assert invalid.status_code == 422, invalid.text
         saved = client.patch(route, json={"revision": revision, "files": edits["files"]})
         assert saved.status_code == 200, saved.text

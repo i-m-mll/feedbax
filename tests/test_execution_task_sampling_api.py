@@ -267,7 +267,7 @@ def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
     }], base="point-mass", components=new_application_registry_bundle().components)
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "timed", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as studio:
-        revision = studio.get("/api/projects/timed").json()["revision"]
+        revision = studio.post("/api/projects/timed/op/readProject", json={}).json()["revision"]
         body = {
             "project_id": "timed", "revision": revision,
             "run": {"variant": "default", "step": "late", "row": "default"}, "nominal": True,
@@ -436,7 +436,7 @@ def test_steps_that_share_a_task_draw_it_for_the_traces_of_one(tmp_path, reads_m
     raw["steps"]["evaluate"] = managed_evaluation_step("train")
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "shared", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as studio:
-        revision = studio.get("/api/projects/shared").json()["revision"]
+        revision = studio.post("/api/projects/shared/op/readProject", json={}).json()["revision"]
         whole_train_runs(studio, "shared", revision)
 
         def draw(step):

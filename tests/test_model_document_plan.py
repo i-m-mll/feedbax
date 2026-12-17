@@ -200,8 +200,8 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
     owner = {"composites": ["wrapper", "controller"],
              "element": {"kind": "attachment", "parent": {"kind": "wire", "id": "carry"}, "id": "carry"}}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        revision = client.get(url).json()["revision"]
-        fields = client.post(url + "/model/fields", json={
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        fields = client.post(url + "/op/readModelFields", json={
             "revision": revision, "document": "reach-model", "owner": owner,
             "run": {"variant": "default", "step": "train", "row": "default"},
         })
@@ -210,7 +210,7 @@ def test_a_projected_delay_carries_its_conversion_to_the_other_time_unit(tmp_pat
         assert shown.get("conversion") == conversion
         if delay == "3 st":
             assert shown["text"] == "3 st"
-        projected = client.post(url + "/model/projection", json={"revision": revision, "document": "reach-model"})
+        projected = client.post(url + "/op/readModelProjection", json={"revision": revision, "document": "reach-model"})
         assert projected.status_code == 200, projected.text
         assert projected.json()["delay_steps"][ModelAddress.model_validate(owner).to_text()] == delay_steps
         assert projected.json()["step_seconds"] == {"0.02 s": 0.02, "0.01 s": 0.01}[step]
@@ -235,43 +235,43 @@ def test_intervention_window_field_edits_and_sweeps_in_the_authored_unit(tmp_pat
     }}
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        snapshot = client.get(url).json()
+        snapshot = client.post(url + "/op/readProject", json={}).json()
         body = {"revision": snapshot["revision"], "document": "point-mass", "owner": owner,
                 "run": {"variant": "default", "step": "train", "row": "default"}}
-        projection = client.post(url + "/model/projection", json={
+        projection = client.post(url + "/op/readModelProjection", json={
             "revision": snapshot["revision"], "document": "point-mass", "run": body["run"],
         })
         assert projection.status_code == 200, projection.text
         shown_model = projection.json()
-        assert not shown_model["problems"], shown_model["problems"]
+        assert not shown_model.get("problems"), shown_model["problems"]
         shown = shown_model["resolved_model"]
         assert list(shown["interior"]["wires"]["drive"]["attachments"]) == ["pulse"]
         assert set(shown["interior"]["components"]) == set(model["interior"]["components"])
-        response = client.post(url + "/model/fields", json=body)
+        response = client.post(url + "/op/readModelFields", json=body)
         assert response.status_code == 200, response.text
         fields = {tuple(field["address"]["element"]["path"]): field for field in response.json()["fields"]}
         offset = fields["window", "spans", 0, "start", "offset"]
         assert offset["text"] == "0 st" and offset["can_sweep"]
         assert fields["operands", "value", "value"]["structure"]["value"]["function"] == "vector"
         edit = {"address": offset["address"], "edit": {"kind": "text", "text": "0.1 s"}}
-        value = client.post(url + "/model/fields", json=body | edit).json()
+        value = client.post(url + "/op/readModelFields", json=body | edit).json()
         assert value["command"]["operation"]["value"] == {"value": 0.1, "unit": "s"}
-        applied = client.post(url + "/model/edit", json={
+        applied = client.post(url + "/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "point-mass", "command": value["command"],
         })
         assert applied.status_code == 200, applied.text
         snapshot = applied.json()["result"]["members"]
         body["revision"] = snapshot["revision"]
-        fields = client.post(url + "/model/fields", json=body).json()["fields"]
+        fields = client.post(url + "/op/readModelFields", json=body).json()["fields"]
         shown = next(field for field in fields if field["address"] == offset["address"])
         assert shown["text"] == "0.1 s" and shown["conversion"] == {"value": 10.0, "unit": "st"}
-        response = client.post(url + "/model/fields", json=body | {
+        response = client.post(url + "/op/readModelFields", json=body | {
             "address": offset["address"], "edit": {"kind": "text", "text": "0.1 s, 0.2 s"},
         })
         assert response.status_code == 200, response.text
         prepared = response.json()
-        assert not prepared["problems"], prepared
+        assert not prepared.get("problems"), prepared
         saved = client.patch(url, json={"revision": snapshot["revision"], "files": prepared["files"]})
         assert saved.status_code == 200, saved.text
         settled = folders.read_plan("window", revision=None)
@@ -331,15 +331,15 @@ def test_scale_operand_sweep_has_the_field_name_without_changing_the_axis_key(tm
         "run": {"variant": "default", "step": "train", "row": "default"},
     }
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        fields = client.post(f"{url}/model/fields", json=body)
+        fields = client.post(f"{url}/op/readModelFields", json=body)
         assert fields.status_code == 200, fields.text
         (factor,) = fields.json()["fields"]
         assert factor["label"] == "Factor"
         assert factor["address"]["element"]["path"] == ["operands", "factor", "value"]
-        proposal = client.post(f"{url}/model/fields", json=body | {
+        proposal = client.post(f"{url}/op/readModelFields", json=body | {
             "address": factor["address"], "edit": {"kind": "text", "text": "0.5, 1"},
         })
-        assert proposal.status_code == 200 and not proposal.json()["problems"], proposal.text
+        assert proposal.status_code == 200 and not proposal.json().get("problems"), proposal.text
         saved = client.patch(url, json={"revision": revision, "files": proposal.json()["files"]})
         assert saved.status_code == 200, saved.text
 
@@ -370,22 +370,22 @@ def test_addressed_field_range_sample_and_row_provenance(tmp_path):
     owner = {"composites": [], "element": {"kind": "graph"}}
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        initial = client.get(url).json()
+        initial = client.post(url + "/op/readProject", json={}).json()
         body = {"revision": initial["revision"], "document": "reach-model", "owner": owner,
                 "run": {"variant": "default", "step": "train", "row": "default"}}
-        shown = client.post(url + "/model/fields", json=body).json()
+        shown = client.post(url + "/op/readModelFields", json=body).json()
         state = shown["fields"][0]
         assert state["text"] == "0.02 s"
         assert shown["sites"][state["site"]]["kinds"] == ["value", "sweep"]
-        response = client.post(url + "/model/fields", json=body | {
+        response = client.post(url + "/op/readModelFields", json=body | {
             "address": state["address"], "edit": {"kind": "text", "text": "linspace(10 ms, 30 ms, 3)"},
         })
         assert response.status_code == 200, response.text
         recipe = response.json()
-        assert not recipe["problems"], recipe
+        assert not recipe.get("problems"), recipe
         saved = client.patch(url, json={"revision": initial["revision"], "files": recipe["files"]})
         assert saved.status_code == 200, saved.text
-        assert client.post(url + "/model/fields", json=body).status_code == 409
+        assert client.post(url + "/op/readModelFields", json=body).status_code == 409
         snapshot = folders.read("fields")
         plan = folders.read_plan("fields", revision=snapshot.revision).plan
         keys = tuple(row.key for row in plan.rows)
@@ -411,13 +411,13 @@ def test_addressed_field_range_sample_and_row_provenance(tmp_path):
             "owner": component_owner, "revision": snapshot.revision,
             "run": body["run"] | {"row": keys[0].row},
         }
-        plant = client.post(url + "/model/fields", json=selected).json()["fields"]
+        plant = client.post(url + "/op/readModelFields", json=selected).json()["fields"]
         mass = next(field for field in plant if field["label"] == "Mass")
-        prepared = client.post(url + "/model/fields", json=selected | {
+        prepared = client.post(url + "/op/readModelFields", json=selected | {
             "address": mass["address"], "edit": {"kind": "text", "text": "2"},
             "rows": [keys[0].row],
         }).json()
-        assert not prepared["problems"], prepared
+        assert not prepared.get("problems"), prepared
         scoped = client.patch(url, json={"revision": snapshot.revision, "files": prepared["files"]})
         assert scoped.status_code == 200, scoped.text
         scoped_plan = folders.read_plan("fields", revision=scoped.json()["revision"], source_runs=keys).plan
@@ -433,14 +433,14 @@ def test_addressed_field_range_sample_and_row_provenance(tmp_path):
 
         body["revision"] = snapshot.revision
         body["run"]["row"] = keys[0].row
-        sampled = client.post(url + "/model/fields", json=body | {
+        sampled = client.post(url + "/op/readModelFields", json=body | {
             "address": state["address"], "edit": {
                 "kind": "text", "text": "sample(U(0.02 s, 0.03 s), 3)", "seed": 8,
             },
         })
         assert sampled.status_code == 200, sampled.text
         recipe = sampled.json()
-        assert not recipe["problems"], recipe
+        assert not recipe.get("problems"), recipe
         saved = client.patch(url, json={"revision": snapshot.revision, "files": recipe["files"]})
         assert saved.status_code == 200, saved.text
         sampled_axis = folders.read("fields").project.steps["train"].sweep.axes["step-seconds"]
@@ -465,23 +465,23 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def prepare(label, text, row="default", *, files=False):
-            snapshot = client.get(url).json()
+            snapshot = client.post(url + "/op/readProject", json={}).json()
             body = {"revision": snapshot["revision"], "document": "reach-model", "owner": owner, "chosen_steps": ["train"],
                     "run": {"variant": "default", "step": "train", "row": row}}
-            response = client.post(url + "/model/fields", json=body)
+            response = client.post(url + "/op/readModelFields", json=body)
             assert response.status_code == 200, response.text
             field = next(item for item in response.json()["fields"] if item["label"] == label)
-            result = client.post(url + "/model/fields", json=body | {
+            result = client.post(url + "/op/readModelFields", json=body | {
                 "address": field["address"], "edit": {"kind": "text", "text": text},
             })
             assert result.status_code == 200, result.text
             recipe = result.json()
-            assert not recipe["problems"], recipe
+            assert not recipe.get("problems"), recipe
             if files:
                 changed = client.patch(url, json={"revision": snapshot["revision"], "files": recipe["files"]})
                 assert changed.status_code == 200, changed.text
                 return field, changed.json()
-            changed = client.post(url + "/model/edit", json={
+            changed = client.post(url + "/op/editModel", json={
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": "reach-model", "command": recipe["command"],
             })
@@ -518,7 +518,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as reopened:
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
-        revision = reopened.get(url).json()["revision"]
+        revision = reopened.post(url + "/op/readProject", json={}).json()["revision"]
         window = whole_train_runs(reopened, "duration", revision)["window_map"]
         row = next(
             row for row in window["rows"] if row["key"]["step"] == "train"
@@ -527,7 +527,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
         step = next(step for step in window["steps"] if step["step_id"] == "train")
         axis = next(axis for axis in step["axes"] if axis["id"] == "hidden-size")
         displayed = next(value for value in axis["values"] if value["id"] == draw["axis_value"])
-        fields = reopened.post(url + "/model/fields", json={
+        fields = reopened.post(url + "/op/readModelFields", json={
             "revision": revision, "document": "reach-model", "owner": owner, "run": row["key"],
         })
         assert fields.status_code == 200, fields.text
@@ -549,22 +549,22 @@ def test_class_parameter_axes_are_named_by_the_field_holding_the_class(tmp_path)
     }
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "class-axes", Project.model_validate(raw))
     url = "/api/projects/class-axes"
-    endpoint = url + "/authoring/train/train/fields"
+    endpoint = url + "/op/readTrainFields"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        body = {"revision": client.get(url).json()["revision"]}
+        body = {"step": "train", "revision": client.post(url + "/op/readProject", json={}).json()["revision"]}
 
         recipe = client.post(endpoint, json=body | {
             "field": "/settings/optimizer/learning_rate/peak_value", "edit": {"kind": "text", "text": "0.001, 0.003"},
         }).json()
-        assert not recipe["problems"], recipe
-        client.patch(url, json=body | {"files": recipe["files"]}).raise_for_status()
-        body = {"revision": client.get(url).json()["revision"]}
+        assert not recipe.get("problems"), recipe
+        client.patch(url, json={"revision": body["revision"], "files": recipe["files"]}).raise_for_status()
+        body = {"step": "train", "revision": client.post(url + "/op/readProject", json={}).json()["revision"]}
         recipe = client.post(endpoint, json=body | {
             "field": "/settings/optimizer/b1", "edit": {"kind": "text", "text": "0.8, 0.9"},
         }).json()
-        assert not recipe["problems"], recipe
-        client.patch(url, json=body | {"files": recipe["files"]}).raise_for_status()
-        axes = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
+        assert not recipe.get("problems"), recipe
+        client.patch(url, json={"revision": body["revision"], "files": recipe["files"]}).raise_for_status()
+        axes = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
         assert set(axes) == {"learning-rate-peak-value", "optimizer-b1"}
 
 
@@ -584,9 +584,9 @@ def test_a_sweep_with_an_exception_can_still_sweep_the_fields_the_exception_leav
     }
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "excepted", Project.model_validate(raw))
     url = "/api/projects/excepted"
-    endpoint = url + "/authoring/train/train/fields"
+    endpoint = url + "/op/readTrainFields"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        body = {"revision": client.get(url).json()["revision"]}
+        body = {"step": "train", "revision": client.post(url + "/op/readProject", json={}).json()["revision"]}
         fields = {field["id"]: field for field in client.post(endpoint, json=body).json()["fields"]}
         assert fields["/settings/optimizer/b1"]["can_sweep"]
         assert not fields["/settings/optimizer/learning_rate/value"]["can_sweep"]
@@ -595,9 +595,9 @@ def test_a_sweep_with_an_exception_can_still_sweep_the_fields_the_exception_leav
         recipe = client.post(endpoint, json=body | {
             "field": "/settings/optimizer/b1", "edit": {"kind": "text", "text": "0.8, 0.9"},
         }).json()
-        assert not recipe["problems"], recipe
-        client.patch(url, json=body | {"files": recipe["files"]}).raise_for_status()
-        revision = client.get(url).json()["revision"]
+        assert not recipe.get("problems"), recipe
+        client.patch(url, json={"revision": body["revision"], "files": recipe["files"]}).raise_for_status()
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
     plan = ProjectFolderService(tmp_path, application_registries()).read_plan("excepted", revision=revision).plan
     keys = tuple(row.key for row in plan.rows if row.key.step == "train")
     assert len(keys) == 4
@@ -630,7 +630,7 @@ class _TrainClient:
 
     @property
     def revision(self):
-        return self.client.get(self.url).json()["revision"]
+        return self.client.post(self.url + "/op/readProject", json={}).json()["revision"]
 
     def plan(self, tmp_path, name):
         folders = ProjectFolderService(tmp_path, application_registries())
@@ -664,24 +664,24 @@ class _TrainClient:
         return body
 
     def number(self, field, edit, keys=(), axes=None, *, save=True):
-        response = self.client.post(self.url + "/authoring/train/train/fields", json=self.scope(keys, axes) | {
+        response = self.client.post(self.url + "/op/readTrainFields", json={"step": "train"} | self.scope(keys, axes) | {
             "field": field, "edit": edit,
         })
         return self.save(response) if save else response.json()
 
     def choose(self, field, value, keys=(), axes=None):
-        return self.save(self.client.post(self.url + "/authoring/train/train", json=self.scope(keys, axes) | {
+        return self.save(self.client.post(self.url + "/op/readTrainAuthoring", json={"step": "train"} | self.scope(keys, axes) | {
             "change": {"field": field, "value": value},
         }))
 
     def sweep_class(self, field, edit, *, save=True):
-        response = self.client.post(self.url + "/authoring/train/train", json=self.scope() | {
+        response = self.client.post(self.url + "/op/readTrainAuthoring", json={"step": "train"} | self.scope() | {
             "class_sweep": {"field": field, "edit": edit},
         })
         return self.save(response) if save else response.json()
 
     def read(self, keys=(), named=None):
-        return self.client.post(self.url + "/authoring/train/train", json=self.scope(keys, named=named)).json()
+        return self.client.post(self.url + "/op/readTrainAuthoring", json={"step": "train"} | self.scope(keys, named=named)).json()
 
     def scope(self, keys=(), axes=None, *, named=None):
         run = named or (keys[0] if keys else None)
@@ -699,7 +699,7 @@ def test_an_edit_for_a_sweep_value_is_stored_on_that_value(tmp_path):
         train.number("/training_config/n_batches", {"kind": "text", "text": "7"}, seed_2, {"seed": ["seed-2"]})
         after = train.requests(tmp_path, "by-value")
         assert {key for key in before if before[key] != after[key]} == set(seed_2)
-        step = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]
+        step = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]
         assert not step["sweep"].get("exceptions")
 
         train.number("/settings/optimizer/learning_rate/value", {"kind": "to_sweep"})
@@ -726,7 +726,7 @@ def test_an_edit_for_runs_that_are_not_a_sweep_value_is_an_exception_for_those_r
         train.number("/training_config/n_batches", {"kind": "text", "text": "7"}, picked, {"seed": ["seed-1", "seed-2", "seed-3"]})
         after = train.requests(tmp_path, "by-run")
         assert {key for key in before if before[key] != after[key]} == set(picked)
-        exceptions = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["exceptions"]
+        exceptions = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]["sweep"]["exceptions"]
         assert [exception["where"] for exception in exceptions.values()] == [{"rows": sorted(key.row for key in picked)}]
 
 
@@ -785,14 +785,12 @@ def test_an_optimizer_swept_with_its_parameters_crosses_the_learning_rate(tmp_pa
         [field] = [field for field in whole["classes"] if field["id"] == optimizer]
         assert field["classes"] == ["adam", "sgd"]
         assert [(member["label"], member["value"]) for member in field["sweep"]["members"]] == [("Adam", "adam"), ("SGD", "sgd")]
-        numbers = {field["id"]: field for field in client.post(
-            url + "/authoring/train/train/fields", json=train.scope(named=adam[0]),
-        ).json()["fields"]}
+        numbers = {field["id"]: field for field in client.post(url + "/op/readTrainFields", json={"step": "train"} | train.scope(named=adam[0])).json()["fields"]}
         assert "/settings/optimizer/b1" not in numbers and numbers[rate]["sweep"]["id"] == "learning-rate"
 
         group = {"optimizer": ["adam"]}
         before = train.requests(tmp_path, "classes")
-        drawn = client.post(url + "/authoring/train/train/fields", json=train.scope(adam, group)).json()["fields"]
+        drawn = client.post(url + "/op/readTrainFields", json={"step": "train"} | train.scope(adam, group)).json()["fields"]
         assert "/settings/optimizer/b1" in {field["id"] for field in drawn}
         train.number("/settings/optimizer/b1", {"kind": "text", "text": "0.7"}, adam, group)
         after = train.requests(tmp_path, "classes")
@@ -834,7 +832,7 @@ def test_a_parameter_swept_for_one_optimizer_divides_only_its_runs(tmp_path):
         adam, group = train.runs(tmp_path, name, optimizer="adam"), {"optimizer": ["adam"]}
 
         def fields(keys, axes=None):
-            body = client.post(url + "/authoring/train/train/fields", json=train.scope(keys, axes)).json()
+            body = client.post(url + "/op/readTrainFields", json={"step": "train"} | train.scope(keys, axes)).json()
             return {field["id"]: field for field in body["fields"]}
 
         assert fields(adam, group)[b1]["can_sweep"]
@@ -900,7 +898,7 @@ def test_a_rate_swept_for_adam_only_reads_as_the_selected_runs_have_it(tmp_path)
         held = spec.settings["optimizer"]["learning_rate"]["value"]
 
         def field(keys=(), axes=None, named=None):
-            body = client.post(url + "/authoring/train/train/fields", json=train.scope(keys, axes, named=named)).json()
+            body = client.post(url + "/op/readTrainFields", json={"step": "train"} | train.scope(keys, axes, named=named)).json()
             return next(item for item in body["fields"] if item["id"] == rate)
 
         whole = field(named=adam[0])
@@ -935,7 +933,7 @@ def test_a_class_swept_for_some_runs_reads_as_the_selected_runs_have_it(tmp_path
         slow_runs = train.runs(tmp_path, "fast-optimizer", **{"learning-rate": slow})
 
         def classes(keys=(), axes=None, named=None):
-            body = client.post(url + "/authoring/train/train", json=train.scope(keys, axes, named=named)).json()
+            body = client.post(url + "/op/readTrainAuthoring", json={"step": "train"} | train.scope(keys, axes, named=named)).json()
             return next(item for item in body["classes"] if item["id"] == optimizer), body["mixed"]
 
         whole, mixed = classes(named=fast_runs[0])
@@ -955,12 +953,12 @@ def test_a_model_field_swept_for_some_runs_reads_as_the_selected_runs_have_it(tm
 
         def mass(keys=(), axes=None, named=None, **edit):
             body = train.scope(keys, axes, named=named) | {"document": "reach-model", "owner": plant} | edit
-            response = client.post(url + "/model/fields", json=body)
+            response = client.post(url + "/op/readModelFields", json=body)
             return response if edit else next(item for item in response.json()["fields"] if item["label"] == "Mass")
 
         (default,) = train.runs(tmp_path, "seed-mass", seed="seed-1")
         train.save(mass(named=default, address=mass(named=default)["address"], edit={"kind": "text", "text": "2, 3"}))
-        axis = next(name for name in client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
+        axis = next(name for name in client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
                     if name != "seed")
         train.save(Mock(status_code=200, json=lambda: {"files": [{
             "address": {"kind": "step", "id": "train"},
@@ -992,8 +990,8 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         train.sweep_class(schedule, {"kind": "to_sweep"})
         recipe = train.sweep_class(schedule, {"kind": "add_member", "key": "constant_schedule"})
         assert recipe["files"]
-        revision = client.get(url).json()["revision"]
-        read = client.post(url + "/authoring/train/train", json={"revision": revision})
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        read = client.post(url + "/op/readTrainAuthoring", json={"step": "train", "revision": revision})
         assert read.status_code == 200, read.text
         reopened = read.json()
         (field,) = [field for field in reopened["classes"] if field["id"] == schedule]
@@ -1019,10 +1017,10 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
     save_project(ProjectFolderService(tmp_path, application_registries()).root / "managed-rate", Project.model_validate(raw))
     url = "/api/projects/managed-rate"
     field_path = "/settings/optimizer/learning_rate/value"
-    endpoint = url + "/authoring/train/train/fields"
+    endpoint = url + "/op/readTrainFields"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        initial = client.get(url).json()
-        body = {"revision": initial["revision"]}
+        initial = client.post(url + "/op/readProject", json={}).json()
+        body = {"step": "train", "revision": initial["revision"]}
         fields = client.post(endpoint, json=body).json()["fields"]
         rate, = [field for field in fields if field["id"] == field_path]
         assert rate["can_sweep"]
@@ -1031,10 +1029,10 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
         })
         assert response.status_code == 200, response.text
         recipe = response.json()
-        assert not recipe["problems"], recipe
-        updated = client.patch(url, json=body | {"files": recipe["files"]})
+        assert not recipe.get("problems"), recipe
+        updated = client.patch(url, json={"revision": body["revision"], "files": recipe["files"]})
         assert updated.status_code == 200, updated.text
-        reopened = client.get(url + "/open").json()["snapshot"]
+        reopened = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]
         step = reopened["project"]["steps"]["train"]
         assert "learning_rate" not in step["base"]["inline"]["training_config"]
         assert step["sweep"]["axes"]["learning-rate"] == {
@@ -1061,14 +1059,14 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
             return client.post(endpoint, json=body | {"field": field_path, "edit": {"kind": "text", "text": text}}).json()
 
         listed = edit("0.0001, 0.01")
-        assert not listed["problems"], listed
+        assert not listed.get("problems"), listed
         assert {axis: len(values) for axis, values in listed["removed_values"].items()} == {"learning-rate": 3}
         single = edit("0.0001")
-        assert not single["problems"], single
+        assert not single.get("problems"), single
         assert {axis: len(values) for axis, values in single["removed_values"].items()} == {"learning-rate": 4}
-        updated = client.patch(url, json=body | {"files": single["files"]})
+        updated = client.patch(url, json={"revision": body["revision"], "files": single["files"]})
         assert updated.status_code == 200, updated.text
-        reduced = client.get(url + "/open").json()["snapshot"]
+        reduced = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]
         assert not any(((reduced["project"]["steps"]["train"].get("sweep") or {}).get("axes") or {}).values())
         assert len(folders.read_plan("managed-rate", revision=reduced["revision"]).plan.rows) == 1
 
@@ -1088,8 +1086,8 @@ def test_managed_rate_field_projects_the_omitted_linear_range_scale(tmp_path):
 
     url = "/api/projects/managed-rate"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        revision = client.get(url).json()["revision"]
-        reply = client.post(url + "/authoring/train/train/fields", json={"revision": revision})
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        reply = client.post(url + "/op/readTrainFields", json={"step": "train", "revision": revision})
         assert reply.status_code == 200, reply.text
         rate, = [field for field in reply.json()["fields"] if field["id"] == field_path]
         assert rate["sweep"]["kind"] == "range" and rate["sweep"]["rule"] == rule | {"scale": "linear"}
@@ -1235,12 +1233,12 @@ def test_model_projection_and_compilation_get_input_size_from_the_wire(tmp_path,
     document = "reach-model"
     graph = {"composites": [], "element": {"kind": "graph"}}
     run = {"variant": "default", "step": "train", "row": "default"}
-    base = "/api/projects/nested/model"
+    base = "/api/projects/nested/op"
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def apply(operation):
             snapshot = folders.read("nested")
-            reply = client.post(base + "/edit", json={
+            reply = client.post(base + "/editModel", json={
                 "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
                 "document": document, "command": {"operation": operation},
             })
@@ -1250,7 +1248,7 @@ def test_model_projection_and_compilation_get_input_size_from_the_wire(tmp_path,
             return result
 
         def projection(snapshot):
-            reply = client.post(base + "/projection", json={
+            reply = client.post(base + "/readModelProjection", json={
                 "revision": snapshot.revision, "document": document, "run": run,
             })
             assert reply.status_code == 200, reply.text
@@ -1327,8 +1325,8 @@ def test_trial_view_resolves_compact_link_keys_and_labels_nested_missing_fields(
     url = "/api/projects/links"
     run = {"variant": "default", "step": "train", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        body = {"revision": client.get(url).json()["revision"], "run": run}
-        response = client.post(url + "/authoring/trials", json=body)
+        body = {"revision": client.post(url + "/op/readProject", json={}).json()["revision"], "run": run}
+        response = client.post(url + "/op/readTrialAuthoring", json=body)
         response.raise_for_status()
         view = response.json()
         reset = next(item for item in view["resets"] if item["address_text"] == reset_key)
@@ -1339,12 +1337,12 @@ def test_trial_view_resolves_compact_link_keys_and_labels_nested_missing_fields(
         assert [item["path"] for item in view["problems"] if item["path"][:1] == ["links"]] == [["links", missing_key]]
 
         change = {"kind": "structure", "changes": [{"op": "link", "address_text": missing_key, "variable": None}]}
-        edit = client.post(url + "/authoring/trials", json=body | {"change": change})
+        edit = client.post(url + "/op/readTrialAuthoring", json=body | {"change": change})
         edit.raise_for_status()
         assert edit.json()["files"], edit.json()
         saved = client.patch(url, json={"revision": body["revision"], "files": edit.json()["files"]})
         saved.raise_for_status()
-        reopened = client.post(url + "/authoring/trials", json=body | {"revision": saved.json()["revision"]})
+        reopened = client.post(url + "/op/readTrialAuthoring", json=body | {"revision": saved.json()["revision"]})
         reopened.raise_for_status()
         assert reopened.json()["task"]["links"] == {reset_key: task["links"][reset_key]}
         assert reopened.json()["unresolved_links"] == []
@@ -1368,13 +1366,13 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
     app = create_app(projects_dir=tmp_path, automatic_run="off")
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
-        revision = client.get(url).json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
         (train,) = whole_train_runs(client, "exceptions", revision)["window_map"]["steps"]
         (exception,) = train["exceptions"]
         assert exception["count"] == 1
         assert exception["field_labels"] == {field: "Hidden size"}
         assert set(exception["rule"]["patches"]) == {field, "training_config.batch_size"}
-        stored = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["exceptions"]
+        stored = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]["sweep"]["exceptions"]
         assert "field_labels" not in stored["widen"]
 
 
@@ -1546,7 +1544,7 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
 
     def edit(client, difference):
         snapshot = folders.read("nested")
-        reply = client.post("/api/projects/nested/model/edit", json={
+        reply = client.post("/api/projects/nested/op/editModel", json={
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "reach-model", "step": "baseline",
             "command": {"operation": {"op": "set_attachment", "difference": difference}},
@@ -1612,12 +1610,12 @@ def test_a_variant_edit_of_an_evaluation_is_a_document_the_variant_points_it_at(
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "reach-model", "command": {"operation": operation}, "step": "baseline", "variant": "treated",
         }
-        reply = client.post("/api/projects/nested/model/edit", json=request)
+        reply = client.post("/api/projects/nested/op/editModel", json=request)
         assert reply.status_code == 200, reply.text
         decision = reply.json()["result"]
         assert decision["status"] == "asked", decision
         store = next(option for option in decision["store_choices"] if option["kind"] == "selected_readers")
-        reply = client.post("/api/projects/nested/model/edit", json=request | {"store_choice": store["id"]})
+        reply = client.post("/api/projects/nested/op/editModel", json=request | {"store_choice": store["id"]})
         assert reply.status_code == 200, reply.text
         result = reply.json()["result"]
     assert result["status"] == "applied", result
@@ -2375,7 +2373,7 @@ def test_shipped_effector_delay_keeps_the_full_recorded_value(tmp_path):
     save_project(folders.root / "reach", selected)
     snapshot = folders.read("reach")
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        response = client.post("/api/projects/reach/model/edit", json={
+        response = client.post("/api/projects/reach/op/editModel", json={
             "revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "point-mass",
             "step": name,
@@ -2437,7 +2435,7 @@ def test_a_listed_field_sweep_is_a_sweep_and_a_duplicate_run_axis_is_copies(tmp_
         train = _TrainClient(client, url)
         train.number("/settings/optimizer/learning_rate/value", {"kind": "to_sweep"})
         train.number("/settings/optimizer/learning_rate/value", {"kind": "text", "text": "0.001, 0.003"})
-        axes = client.get(url + "/open").json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
+        axes = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]["project"]["steps"]["train"]["sweep"]["axes"]
         assert "values" in axes["learning-rate"]
         run = train.runs(tmp_path, "kinds")[0]
         command = {"kind": "duplicate_run", "run": {"variant": run.variant, "step": run.step, "row": run.row}, "rows": []}

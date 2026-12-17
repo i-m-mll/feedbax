@@ -41,7 +41,7 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
     await mapStep(page, step).press('F2');
     const name = page.locator(`[data-map-step="${step}"]`).getByRole('textbox', { name: /^Rename / });
     await name.fill(label);
-    const sent = submitted(page, `${projectPath}/members/command`);
+    const sent = submitted(page, `${projectPath}/op/commandProjectMember`);
     await name.press('Enter');
     expect((await sent).ok()).toBe(true);
   }

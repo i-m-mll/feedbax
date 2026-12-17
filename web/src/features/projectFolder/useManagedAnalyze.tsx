@@ -8,7 +8,8 @@ import { compositeInterior, elementsOfKind, isComposite, isOperation } from './a
 import { Boxes, ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
-import { readAnalyzeValues, readStudioAnalyze } from '@/api/studioAnalyze';
+import { call } from '@/api/request';
+import { readStudioAnalyze } from '@/api/studioAnalyze';
 import type { HeldRun } from './namedRun';
 import { studioAccessibleName, studioFormat, studioName, studioProblemDetail, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
@@ -210,7 +211,7 @@ export function useManagedAnalyze({
     read: async (address, range, signal) => {
       const run = key && await heldRun(key);
       if (!run) throw new ProjectEditConflictError();
-      return readAnalyzeValues(saved.project_id, { revision: saved.revision, key: run, address, range }, signal ?? editor.signal);
+      return (await call('readAnalyzeValues', { revision: saved.revision, key: run, address, range }, { project: saved.project_id, signal: signal ?? editor.signal })).choices;
     },
   });
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
@@ -455,8 +456,8 @@ export function useManagedAnalyze({
         if (liveScope.current !== scope) throw new ProjectEditConflictError();
         const run = await heldRun(key);
         if (!run) throw new ProjectEditConflictError();
-        const { files } = await prepareInputBinding(current.project_id, key.step, {
-          revision: current.revision, run, rows: [...rows], role, binding,
+        const { files } = await prepareInputBinding(current.project_id, {
+          step: key.step, revision: current.revision, run, rows: [...rows], role, binding,
           axes: Object.fromEntries(Object.entries(axes ?? {}).map(([axis, values]) => [axis, [...values]])),
         }, editor.signal);
         editor.editFiles(humanizeLabel(role), files, { reviewedRevision: current.revision });

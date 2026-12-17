@@ -5,7 +5,7 @@ import { expectVisibleFocus } from './fixtures/studioAccessibility';
 import { driveAttachments, timedDrive, unwiredTask } from './fixtures/seeds/modelKeyboardConnection';
 import { payloadOf, thaw } from './fixtures/seeds/registry';
 import { payloadOf as storedPayload } from './fixtures/stored';
-import { palette, tab } from './fixtures/page';
+import { palette, tab, modelOperation } from './fixtures/page';
 import { keyLabelled } from './fixtures/members';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 
@@ -21,7 +21,7 @@ test('connects the saved Model task signal from the keyboard', async ({ page, re
   const source = model.locator(`[data-handleid="output:@task:${signal}"]`);
   const input = model.locator('[data-id="cell"] [data-handleid="input:input"]');
   const post = (operation: 'connections' | 'edit') => page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${operation}`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/${modelOperation[operation]}`);
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
@@ -86,7 +86,7 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
   const { projectPath } = seeded;
   const wire = { composites: [], element: { kind: 'wire', id: 'command' } } as const;
   const waypoint = { x: 600, y: 300 };
-  const routed = await request.post(`${projectPath}/model/edit`, { data: {
+  const routed = await request.post(`${projectPath}/op/editModel`, { data: {
     revision: seeded.snapshot.revision, presentation_revision: seeded.snapshot.presentation_revision, document: modelId,
     command: { operation: { op: 'route_wire', address: wire, waypoints: [waypoint] } },
   } });
@@ -96,7 +96,7 @@ test('a wire drawn to an occupied input of another type replaces its wire, keepi
   const force = model.locator('[data-id="@outputs"] [data-handleid="input:command"]');
   const edge = model.locator('.react-flow__edge[data-id="command"]');
   const post = (operation: 'connections' | 'edit' | 'undo') => page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${operation}`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/${modelOperation[operation]}`);
   const storedDrive = (response: ModelEditResponse) => {
     if (response.result.status !== 'applied') throw new Error(JSON.stringify(response.result));
     const snapshot = response.result.members;

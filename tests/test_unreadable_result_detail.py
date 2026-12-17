@@ -70,7 +70,7 @@ def _shown(client: TestClient) -> dict:
 
 def _detail(client: TestClient) -> dict:
     """The detail of the Evaluate's results, as a window that shows its run reads it."""
-    revision = client.get(URL).json()["revision"]
+    revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
     response = client.post(f"{URL}/run-details", json={"revision": revision, "keys": [{
         "variant": "default", "step": _EVALUATE, "row": "default",
     }]})

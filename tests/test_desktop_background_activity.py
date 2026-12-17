@@ -85,7 +85,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
     def launch(client: TestClient, project: str) -> str:
         url = f"/api/projects/{project}"
-        opened = client.get(f"{url}/open")
+        opened = client.post(f"{url}/op/readProjectOpened", json={})
         assert opened.status_code == 200, opened.text
         result = client.post(f"{url}/train-runs", headers=origin, json={
             "token": project, "revision": opened.json()["snapshot"]["revision"],
@@ -261,7 +261,7 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
         assert studio.post("/api/jobs/warm").status_code == 202
         assert profiles() - original == replacement
 
-        opened = studio.get("/api/projects/reach/open")
+        opened = studio.post("/api/projects/reach/op/readProjectOpened", json={})
         assert opened.status_code == 200, opened.text
         submitted = studio.post("/api/projects/reach/train-runs", json={
             "revision": opened.json()["snapshot"]["revision"], "token": "restart-train",
@@ -304,7 +304,7 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
         (replacement,) = wait_until(lambda: workers() - original)
         assert studio.post("/api/jobs/warm").status_code == 202
 
-        opened = studio.get("/api/projects/reach/open")
+        opened = studio.post("/api/projects/reach/op/readProjectOpened", json={})
         assert opened.status_code == 200, opened.text
         submitted = studio.post("/api/projects/reach/train-runs", json={
             "revision": opened.json()["snapshot"]["revision"], "token": "restart-train",

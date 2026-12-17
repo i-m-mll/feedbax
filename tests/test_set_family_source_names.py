@@ -35,7 +35,7 @@ def test_a_swept_model_field_names_the_authored_set_family(tmp_path):
             row for row in settled.plan.rows if row.axis_keys[axis] == "pulse-x-minus"
         )
         assert row.coordinates[axis].label == "Command pulse x Minus"
-        response = client.post("/api/projects/hold-campaign/model/fields", json={
+        response = client.post("/api/projects/hold-campaign/op/readModelFields", json={
             "revision": settled.revision,
             "document": "heavy-point-mass",
             "owner": {"composites": [], "element": {"kind": "component", "id": "plant"}},

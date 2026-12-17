@@ -57,7 +57,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     app.state.rules = None
 
     client = TestClient(app)
-    response = client.get("/api/projects/authoring/catalog")
+    response = client.post("/api/op/readAuthoringCatalog", json={})
     assert response.status_code == 200
     code, out, _ = command(app.state, "describe")
     assert code == 0

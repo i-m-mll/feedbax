@@ -39,7 +39,7 @@ def test_pca_authoring_offers_only_the_bound_rollout_clock(inline_host, tmp_path
     save_project(folders.root / "dynamics", Project.model_validate(project))
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
         key = {"variant": "default", "step": "analyze", "row": "default"}
-        response = client.post("/api/projects/dynamics/authoring/analyze", json={
+        response = client.post("/api/projects/dynamics/op/readAnalyzeAuthoring", json={
             "revision": folders.read("dynamics").revision, "key": key,
         })
         assert response.status_code == 200, response.text
@@ -63,7 +63,7 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(inline_host,
         return response.json()
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = expect(client.get(url))["revision"]
+        revision = expect(client.post(url + "/op/readProject", json={}))["revision"]
 
         def window():
             return whole_train_runs(client, "dynamics", revision)["window_map"]
@@ -170,8 +170,8 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
         return {"variant": "default", "step": step, "row": "default"}
 
     with TestClient(create_app(projects_dir=folders.root, automatic_run="off")) as client:
-        revision = expect(client.get(url))["revision"]
-        catalog = expect(client.post(f"{url}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
+        revision = expect(client.post(url + "/op/readProject", json={}))["revision"]
+        catalog = expect(client.post(f"{url}/op/readAnalyzeAuthoring", json={"revision": revision, "key": key("analyze")}))
         choices = {item["value"]: item["label"] for item in catalog["choices"]["pca"]["state"]["choices"]}
         assert _COMPONENT_STATE in choices
         assert "Controller" in choices[_DELAY_STATE]

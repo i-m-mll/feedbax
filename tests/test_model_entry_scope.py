@@ -14,7 +14,7 @@ def test_a_family_index_typed_into_a_model_field_under_its_entry_is_refused_on_t
     mass = {"composites": [], "element": {
         "kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"],
     }}
-    reply = client.post(f"{BASE}/model/fields", json={
+    reply = client.post(f"{BASE}/op/readModelFields", json={
         "revision": before.revision, "document": "heavy-point-mass", "owner": {"composites": [], "element": {
             "kind": "component", "id": "plant",
         }}, "address": mass, "run": RUN, "entry": SCOPE, "edit": {"kind": "text", "text": "sign"},
@@ -22,5 +22,5 @@ def test_a_family_index_typed_into_a_model_field_under_its_entry_is_refused_on_t
     assert reply.status_code == 200, reply.text
     answer = reply.json()
     assert [problem["model_address"] for problem in answer["problems"]] == [mass]
-    assert not answer.get("command") and not answer["files"]
+    assert not answer.get("command") and not answer.get("files")
     assert folders.read(PROJECT).revision == before.revision

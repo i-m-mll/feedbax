@@ -16,7 +16,7 @@ test('a Scene pinned on an Evaluate stays beside its Analyze\'s figures and foll
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'slot-pin',
   ));
-  const opened = await request.get(`/api/projects/${project}/open`);
+  const opened = await request.post(`/api/projects/${project}/op/readProjectOpened`, { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   await appendManagedFiles(request, snapshot, await slotPinAnalyze());

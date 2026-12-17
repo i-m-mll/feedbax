@@ -77,7 +77,7 @@ test('a function menu of a view the service no longer holds is read again from t
   const huber = await functionLabel('huber');
   const contexts: string[] = [];
   let expired = false;
-  await page.route((url) => url.pathname.endsWith('/authoring/trials/expression-menu'), async (route) => {
+  await page.route((url) => url.pathname.endsWith('/op/readTrialExpressionMenu'), async (route) => {
     contexts.push((route.request().postDataJSON() as { view: string }).view);
     if (expired) return route.fallback();
     expired = true;

@@ -21,7 +21,7 @@ from tests.support.project_files import changing
 from tests.support.project_history_replay import DECLARATION, URL, _files, read_file_bytes, replay_body
 
 
-REPLAY = f"{URL}/history/replay"
+REPLAY = f"{URL}/op/replayProject"
 MODEL = ("document", "model")
 STEP = ("step", "fit")
 VARIANTS = [("variant", name) for name in ("10", "2")]
@@ -58,7 +58,7 @@ def study(tmp_path):
 
 
 def _snapshot(client):
-    response = client.get(URL)
+    response = client.post(URL + "/op/readProject", json={})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -82,7 +82,7 @@ def test_unedited_file_whitespace_does_not_inflate_open_or_commit(study):
         notes.write_bytes(notes.read_bytes().rstrip() + padding)
         with changing(notes, root / "steps/fit.json"):
             (root / "steps/fit.json").write_bytes(original)
-        opened = client.get(f"{URL}/open")
+        opened = client.post(f"{URL}/op/readProjectOpened", json={})
         assert opened.status_code == 200, opened.text
         snapshot = opened.json()["snapshot"]
         saved = client.patch(URL, json={
@@ -119,13 +119,13 @@ def test_an_outside_burst_keeps_exact_revisions_until_a_service_restart(study):
 
     restarted = TestClient(create_app(projects_dir=root.parent))
     with restarted:
-        failed = restarted.post(f"{URL}/files/read", json={"files": [new, old, declaration]})
+        failed = restarted.post(f"{URL}/op/readProjectFiles", json={"files": [new, old, declaration]})
         assert failed.status_code == 422 and failed.headers["Cache-Control"] == "no-store"
         assert failed.json() == {"refusals": [{"code": "file_revision_unavailable", "addresses": [old["address"]]}]}
         (current,) = read_file_bytes(restarted, URL, new)
         assert b64decode(current["data"]) == edited
         wrong_file = new | {"address": {"kind": "document", "id": "notes"}}
-        assert restarted.post(f"{URL}/files/read", json={"files": [wrong_file]}).status_code == 422
+        assert restarted.post(f"{URL}/op/readProjectFiles", json={"files": [wrong_file]}).status_code == 422
 
 
 def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, monkeypatch):
@@ -148,7 +148,7 @@ def test_reading_a_revision_keeps_it_ahead_of_older_reads_under_churn(study, mon
         first_bytes, current_bytes = read_file_bytes(client, URL, first, latest)
         assert b"11 ms" in b64decode(first_bytes["data"])
         assert b"13 ms" in b64decode(current_bytes["data"])
-        failed = client.post(f"{URL}/files/read", json={"files": [second]})
+        failed = client.post(f"{URL}/op/readProjectFiles", json={"files": [second]})
         assert failed.status_code == 422, failed.text
 
 
@@ -182,7 +182,7 @@ def test_settings_patch_and_inverse_write_the_declaration_without_changing_its_s
     assert saved.status_code == 200, saved.text
     settings = {"keep_superseded": 7, "run_only_on_request": ["fit"]}
     assert saved.json()["settings"] == settings
-    assert client.get(f"{URL}/open").json()["configuration"]["settings"] == settings
+    assert client.post(f"{URL}/op/readProjectOpened", json={}).json()["configuration"]["settings"] == settings
     assert json.loads((root / DECLARATION_FILE).read_bytes()) == MANIFEST | sweep | {"settings": settings}
     assert client.patch(URL, json=body).status_code == 409
 
@@ -302,7 +302,7 @@ def test_replay_recovers_variant_creation_and_removal_and_retains_configuration(
     assert journal.is_file() and not (root / "variants/10.json").exists()
     with changing(root / renamed_file, root / "outside.feedbax"):
         (root / renamed_file).rename(root / "outside.feedbax")
-    assert client.get(f"{URL}/open").status_code == 422
+    assert client.post(f"{URL}/op/readProjectOpened", json={}).status_code == 422
     assert journal.is_file()
     with changing(root / renamed_file, root / "outside.feedbax"):
         (root / "outside.feedbax").rename(root / renamed_file)

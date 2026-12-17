@@ -200,19 +200,19 @@ def test_a_model_edit_under_an_entry_is_stored_on_the_entry_for_a_step_that_does
     body = {"revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "heavy-point-mass", "command": {"operation": operation}, "step": "plain",
             "entry": {"set": "bank", "entry": "nominal"}}
-    reply = client.post(f"{BASE}/model/edit", json=body)
+    reply = client.post(f"{BASE}/op/editModel", json=body)
     assert reply.status_code == 200, reply.text
     result = reply.json()["result"]
     assert result["status"] == "asked"
     assert {choice["kind"] for choice in result["store_choices"]} == {"set_entry"}
-    reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": result["store_choices"][0]["id"]})
+    reply = client.post(f"{BASE}/op/editModel", json=body | {"store_choice": result["store_choices"][0]["id"]})
     assert reply.json()["result"]["status"] == "applied", reply.text
     project = folders.read(PROJECT).project
     assert project.documents["heavy-point-mass"] == model
     assert "/interior/components/gain" in _entries(folders, "bank")["nominal"]["differences"]
     assert not project.steps["plain"].set_fields
 
-    projection = client.post(f"{BASE}/model/projection", json={
+    projection = client.post(f"{BASE}/op/readModelProjection", json={
         "revision": folders.read(PROJECT).revision, "document": "heavy-point-mass",
         "run": {"variant": "default", "step": "plain", "row": "default"},
         "entry": {"set": "bank", "entry": "nominal"},
@@ -233,12 +233,12 @@ def test_an_entry_edit_counts_the_steps_that_use_the_set_in_trials_and_can_be_ke
     body = {"revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "heavy-point-mass", "command": {"operation": operation}, "step": "train",
             "entry": {"set": "bank", "entry": "pulse"}}
-    reply = client.post(f"{BASE}/model/edit", json=body)
+    reply = client.post(f"{BASE}/op/editModel", json=body)
     assert reply.status_code == 200, reply.text
     choices = {choice["kind"]: choice for choice in reply.json()["result"]["store_choices"]}
     assert set(choices["set_entry"]["steps"]) == {"train", "train-2", "kick-check", "check-2"}
     assert set(choices["selected_readers"]["steps"]) == {"train"}
-    reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": choices["selected_readers"]["id"]})
+    reply = client.post(f"{BASE}/op/editModel", json=body | {"store_choice": choices["selected_readers"]["id"]})
     assert reply.json()["result"]["status"] == "applied", reply.text
     after = folders.read(PROJECT).project
     assert _entries(folders, "bank") == before.documents["bank"].payload["entries"]

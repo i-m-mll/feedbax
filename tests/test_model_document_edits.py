@@ -103,7 +103,7 @@ def test_reconnecting_under_an_inherited_wire_key_only_changes_its_target(tmp_pa
         project.edit({"op": "add_port", "graph": graph, "direction": "output",
                       "port": {"id": "rerouted", "name": "Rerouted", "type": {}}})
         snapshot = project.snapshot()
-        response = project.client.post(f"{URL}/files", json={"revision": snapshot["revision"], "files": [{
+        response = project.client.post(f"{URL}/op/createProjectFiles", json={"revision": snapshot["revision"], "files": [{
             "kind": "document", "id": "derived", "document": {
                 "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "base": {"document": "model"}, "label": "Derived",
             },
@@ -135,7 +135,7 @@ def test_wiring_new_outputs_assigns_names_used_by_objective_authoring(tmp_path):
         labels = {ports[key]["label"] for key in added}
         assert len(labels) == 2 and labels.isdisjoint(added)
 
-        response = project.client.post(f"{URL}/authoring/trials", json={
+        response = project.client.post(f"{URL}/op/readTrialAuthoring", json={
             "revision": project.snapshot()["revision"], "run": project.run("fee"),
         })
         assert response.status_code == 200, response.text
@@ -161,7 +161,7 @@ def test_studio_authorizes_attachment_defaults_from_the_source_shape(tmp_path):
         return {"composites": [], "element": {"kind": "wire", "id": name}}
 
     def defaults(owner, operation, *, status=200):
-        response = project.client.post(f"{URL}/model/attachment-defaults", json={
+        response = project.client.post(f"{URL}/op/readModelAttachmentDefaults", json={
             "revision": project.snapshot()["revision"], "document": "model", "owner": owner, "operation": operation,
         })
         assert response.status_code == status, response.text
@@ -337,7 +337,7 @@ def test_model_range_to_list_persists_an_identity_preserving_step_edit(tmp_path)
         rows = [(run.key, run.coordinates, run.request_id) for run in before.runs]
         assert len(rows) == 3
         response = project.fields("fee", {"kind": "to_list"}, rows=[], chosen_steps=["fee"])
-        assert not response["problems"] and response["store_choices"] is None
+        assert not response.get("problems") and response.get("store_choices") is None
         (file,) = response["files"]
         assert file["address"] == {"kind": "step", "id": "fee"}
         saved = project.client.patch(URL, json={"revision": revision, "files": [file]})
@@ -378,7 +378,7 @@ def test_model_sweep_edit_reaches_its_authors_and_excludes_result_readers(tmp_pa
             "document": "reach-model", "step": "train", "rows": selected, "axes": {"learning-rate": ["Fast"]},
             "command": {"operation": _mass(2)},
         }
-        response = project.client.post(f"{URL}/model/edit", json=payload)
+        response = project.client.post(f"{URL}/op/editModel", json=payload)
         assert response.status_code == 200, response.text
         result = response.json()["result"]
         if shared_variant:
@@ -417,10 +417,10 @@ def test_connection_review_reads_the_topology_on_the_selected_sweep_value(tmp_pa
         context = {"revision": project.snapshot()["revision"], "document": "model", "graph": {
             "composites": [], "element": {"kind": "graph"},
         }, "source": endpoint}
-        base = project.client.post(f"{URL}/model/connections", json=context)
+        base = project.client.post(f"{URL}/op/reviewModelConnections", json=context)
         assert base.status_code == 200, base.text
         assert all(target["target"].get("component") != "added" for target in base.json()["targets"])
-        selected = project.client.post(f"{URL}/model/connections", json=context | {
+        selected = project.client.post(f"{URL}/op/reviewModelConnections", json=context | {
             "run": {"variant": "default", "step": "fee", "row": "wiring=expanded"},
             "rows": ["wiring=expanded"], "axes": {"wiring": ["expanded"]},
         })
@@ -432,7 +432,7 @@ def test_an_evaluation_task_edit_makes_a_document_based_on_its_subjects(tmp_path
     project = _Project(tmp_path, _data())
     with project.client:
         original = project.ids()["fee"]
-        response = project.client.post(f"{URL}/authoring/trials", json={
+        response = project.client.post(f"{URL}/op/readTrialAuthoring", json={
             "revision": project.snapshot()["revision"], "run": project.run("check"),
             "change": {"kind": "task", "edits": [_START_EDIT]},
             "scope": {"kind": "step"},
@@ -442,8 +442,8 @@ def test_an_evaluation_task_edit_makes_a_document_based_on_its_subjects(tmp_path
         assert not body.get("problems"), body
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
-        made = project.client.post(f"{URL}/files", json={"revision": project.snapshot()["revision"], "files": [created]})
-        assert made.status_code == 201, made.text
+        made = project.client.post(f"{URL}/op/createProjectFiles", json={"revision": project.snapshot()["revision"], "files": [created]})
+        assert made.status_code == 200, made.text
         saved = project.client.patch(URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
         assert project.reads("check", "task") == f"{TASK}-2"
@@ -457,7 +457,7 @@ def test_a_variant_s_evaluation_task_edit_is_a_document_only_its_row_points_at(t
     with project.client:
         before = {run.key: run.request_id for run in project.plan().runs}
         steps = project.project().steps
-        response = project.client.post(f"{URL}/authoring/trials", json={
+        response = project.client.post(f"{URL}/op/readTrialAuthoring", json={
             "revision": project.snapshot()["revision"], "run": project.run("check") | {"variant": "treated"},
             "change": {"kind": "task", "edits": [_START_EDIT]},
             "scope": {"kind": "step"},
@@ -467,9 +467,9 @@ def test_a_variant_s_evaluation_task_edit_is_a_document_only_its_row_points_at(t
         assert not body.get("problems"), body
         created, = body["created"]
         assert created["id"] == f"{TASK}-2" and created["document"]["base"] == {"document": TASK}
-        assert project.client.post(f"{URL}/files", json={
+        assert project.client.post(f"{URL}/op/createProjectFiles", json={
             "revision": project.snapshot()["revision"], "files": [created],
-        }).status_code == 201
+        }).status_code == 200
         saved = project.client.patch(URL, json={"revision": project.snapshot()["revision"], "files": body["files"]})
         assert saved.status_code == 200, saved.text
         assert project.project().steps == steps
@@ -511,7 +511,7 @@ def test_an_evaluation_picks_a_model_document(tmp_path):
     project = _Project(tmp_path, data)
 
     def pick(document):
-        response = project.client.post(f"{URL}/authoring/documents/choose", json={
+        response = project.client.post(f"{URL}/op/chooseDocument", json={
             "revision": project.snapshot()["revision"], "run": project.run("check"),
             "role": "model", "document": document, "scope": {"kind": "step"},
         })
@@ -535,7 +535,7 @@ def test_invalid_model_field_survives_reopen_and_can_be_repaired(tmp_path):
         recipe = project.fields("fee", {"kind": "text", "text": text})
         assert recipe["problems"][0]["model_address"] == MASS
         before = project.snapshot()["revision"]
-        saved = project.edit(recipe["command"]["operation"], files=recipe["files"])
+        saved = project.edit(recipe["command"]["operation"], files=recipe.get("files", []))
         assert saved["members"]["revision"] != before
         assert project.composed("model")["interior"]["components"]["plant"]["fields"]["mass"] == text
         (fee,) = [run for run in project.plan().runs if run.key.step == "fee"]
@@ -544,7 +544,7 @@ def test_invalid_model_field_survives_reopen_and_can_be_repaired(tmp_path):
         fields = project.fields("fee", None)["fields"]
         assert any(field["address"] == MASS and field["text"] == text and field["problems"] for field in fields)
         recipe = project.fields("fee", {"kind": "text", "text": "2"})
-        project.edit(recipe["command"]["operation"], files=recipe["files"])
+        project.edit(recipe["command"]["operation"], files=recipe.get("files", []))
         (fee,) = [run for run in project.plan().runs if run.key.step == "fee"]
         assert fee.admission_problem is None
 
@@ -578,10 +578,10 @@ def test_invalid_swept_field_edits_the_active_member_and_marks_its_axis(tmp_path
             "run": {"variant": active.variant, "step": active.step, "row": active.row}, "rows": [],
             "address": address.model_dump(mode="json"), "edit": {"kind": "text", "text": "U(0, 1)"},
         }
-        response = project.client.post(f"{URL}/model/fields", json=payload)
+        response = project.client.post(f"{URL}/op/readModelFields", json=payload)
         assert response.status_code == 200, response.text
         recipe = response.json()
-        assert recipe.get("command") is None and not recipe["store_choices"], recipe
+        assert recipe.get("command") is None and not recipe.get("store_choices"), recipe
         (file,) = recipe["files"]
         assert file["address"] == {"kind": "step", "id": "fee"}
         assert recipe["problems"][0]["model_address"] == payload["address"]
@@ -895,7 +895,7 @@ def test_equations_edits_store_and_run_like_a_direct_document(
         added = project.edit(insertion)
         spring_ground = connection(end("wall"), end("spring", "flange_a"))
         project.edit({"op": "connect_physical", "graph": inner, "connection": spring_ground})
-        projection = project.client.post(f"{URL}/model/projection", json={
+        projection = project.client.post(f"{URL}/op/readModelProjection", json={
             "revision": project.snapshot()["revision"], "document": "model",
         })
         assert projection.status_code == 200, projection.text
@@ -975,7 +975,7 @@ def test_a_new_document_whose_difference_passes_through_a_list_is_refused_when_w
     project = _Project(tmp_path, _data())
     with project.client:
         def create(path):
-            return project.client.post(f"{URL}/files", json={"revision": project.snapshot()["revision"], "files": [{
+            return project.client.post(f"{URL}/op/createProjectFiles", json={"revision": project.snapshot()["revision"], "files": [{
                 "kind": "document", "id": f"{TASK}-2", "document": {
                     "schema": "feedbax.spec.task_document.v2", "label": "Edited reaches", "base": {"document": TASK},
                     "differences": {path: {"value": 3}},
@@ -986,7 +986,7 @@ def test_a_new_document_whose_difference_passes_through_a_list_is_refused_when_w
         assert 400 <= refused.status_code < 500, refused.text
         assert f"{TASK}-2" not in project.project().documents
         made = create("/fixed_steps")
-        assert made.status_code == 201, made.text
+        assert made.status_code == 200, made.text
 
 
 def test_a_train_step_s_task_view_opens_while_a_setting_it_requires_is_unbound(tmp_path):
@@ -997,7 +997,7 @@ def test_a_train_step_s_task_view_opens_while_a_setting_it_requires_is_unbound(t
     with project.client:
         problems = [(problem.step, problem.path) for problem in project.plan().diagnostics if problem.step == "fee"]
         assert problems == [("fee", "settings.clip")]
-        response = project.client.post(f"{URL}/authoring/trials", json={
+        response = project.client.post(f"{URL}/op/readTrialAuthoring", json={
             "revision": project.snapshot()["revision"], "run": project.run("fee"),
         })
         assert response.status_code == 200, response.text

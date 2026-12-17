@@ -117,7 +117,7 @@ def _authored(session) -> Project:
 
 def _notices(session) -> list[dict]:
     """The notices of the Analyze run's results, as a window that shows the run reads them."""
-    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+    revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
     response = session.client.post(f"/api/projects/{session.project}/run-details", json={
         "revision": revision, "keys": [{"variant": "default", "step": "analyze", "row": "default"}],
     })
@@ -187,7 +187,7 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
         wait_until(lambda: not session.held(product))  # The Host releases it on its tick after the reader ends.
         shown, _ = session.shown(PRODUCER)
         assert shown["result"]["not_kept"] is True
-        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
         base = f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}"
         (role,) = shown["result"]["products"]
         descriptor = session.client.get(f"{base}/{role}")
@@ -251,7 +251,7 @@ def test_an_output_another_store_holds_in_equal_bytes_is_not_read_for_a_store_wh
 
         for session, status in ((ended, 422), (standing, 200)):
             shown, _ = session.shown(PRODUCER)
-            revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+            revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
             base = f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}"
             (role,) = shown["result"]["products"]
             field = next(iter(session.client.get(f"{base}/{role}").json()["variables"]))
@@ -262,7 +262,7 @@ def test_an_output_another_store_holds_in_equal_bytes_is_not_read_for_a_store_wh
 def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_take(own_host, tmp_path, monkeypatch):
     with _session(tmp_path, own_host, monkeypatch) as session:
         keeping = _keeping(session)
-        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        revision = session.client.post(f"/api/projects/{session.project}/op/readProject", json={}).json()["revision"]
         project = _authored(session)
 
         assert not keeping.keep_edit(session.project, revision, "analyze", PRODUCER, False).files

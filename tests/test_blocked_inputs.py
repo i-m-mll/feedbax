@@ -182,12 +182,12 @@ def test_objective_expressions_stay_editable_when_the_model_does_not_pair(tmp_pa
     assert isinstance(row, PlannedRun) and row.admission_problem is not None
     body = {"revision": settled.revision, "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row}}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/unpaired/authoring/trials", json=body)
+        reply = client.post("/api/projects/unpaired/op/readTrialAuthoring", json=body)
         assert reply.status_code == 200, reply.text
         fields = {field["path"]: field["text"] for field in reply.json()["fields"]}
         assert fields["/objective/terms/effort/measure"] == "sqnorm(command)"
         assert fields["/objective/terms/effort/weight"] == "1"
-        edit = client.post("/api/projects/unpaired/authoring/trials", json=body | {
+        edit = client.post("/api/projects/unpaired/op/readTrialAuthoring", json=body | {
             "change": {"kind": "expression", "path": "/objective/terms/effort/weight", "edit": {"kind": "text", "text": "2"}},
         })
         assert edit.status_code == 200, edit.text

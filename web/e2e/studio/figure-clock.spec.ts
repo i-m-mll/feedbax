@@ -27,7 +27,7 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-sixty-four-trials', home, scenario,
   ));
   const path = `/api/projects/${project}`;
-  const opened = await request.get(path + '/open');
+  const opened = await request.post(path + '/op/readProjectOpened', { data: {} });
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   const { snapshot: seeded } = await appendManagedFiles(request, snapshot, await speedByTrial());

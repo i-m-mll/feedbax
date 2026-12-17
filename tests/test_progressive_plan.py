@@ -100,14 +100,14 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
 
     with TestClient(open_in_place(tmp_path, folder)) as client:
         url = project_url(client)
-        revision = ask(client.get, url)["revision"]
+        revision = ask(client.post, url + "/op/readProject", json={})["revision"]
         planned = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision})
         assert gate.reached.wait(HANG_SECONDS)
-        assert ask(client.get, "/api/projects/authoring/catalog")["registries"]
+        assert ask(client.post, "/api/op/readAuthoringCatalog", json={})["registries"]
         for step in ("train", "continued"):
-            read = ask(client.post, f"{url}/authoring/train/{step}", json={"revision": revision})
+            read = ask(client.post, f"{url}/op/readTrainAuthoring", json={"step": step, "revision": revision})
             assert read["fields"], step
-            assert ask(client.post, f"{url}/authoring/train/{step}/fields", json={"revision": revision})["fields"], step
+            assert ask(client.post, f"{url}/op/readTrainFields", json={"step": step, "revision": revision})["fields"], step
         edited = ask(client.patch, url, json={"revision": revision, "files": [{
             "address": {"kind": "step", "id": "train"},
             "patches": [{"op": "replace", "path": "/label", "value": "Renamed"}],
@@ -131,7 +131,7 @@ def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, mo
 
     monkeypatch.setattr(Thread, "start", recorded)
     with TestClient(open_in_place(tmp_path, folder)) as client:
-        revision = answered(client.get(project_url(client)))["revision"]
+        revision = answered(client.post(project_url(client) + "/op/readProject", json={}))["revision"]
         arrived = Event()
         with subscribed_steps(client.app.state.project_folders.step_events, [project_id(client)], arrived.set) as events:
             answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
@@ -168,7 +168,7 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
     client = TestClient(open_in_place(tmp_path, folder)).__enter__()
     project = project_id(client)
     with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
-        revision = answered(client.get(project_url(client)))["revision"]
+        revision = answered(client.post(project_url(client) + "/op/readProject", json={}))["revision"]
         answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
         assert waiting.wait(HANG_SECONDS)
         ThreadPoolExecutor().submit(client.__exit__, None, None, None).result(HANG_SECONDS / 2)
@@ -188,7 +188,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
     with TestClient(open_in_place(tmp_path, folder)) as client:
         project, url = project_id(client), project_url(client)
-        revision = answered(client.get(url))["revision"]
+        revision = answered(client.post(url + "/op/readProject", json={}))["revision"]
         arrived = Event()
         with subscribed_steps(client.app.state.project_folders.step_events, [project], arrived.set) as events:
             runs = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
@@ -240,7 +240,7 @@ def test_a_windows_two_plan_requests_share_one_compile(tmp_path, monkeypatch):
     monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
     with TestClient(open_in_place(tmp_path, folder)) as client:
         url = project_url(client)
-        revision = answered(client.get(url))["revision"]
+        revision = answered(client.post(url + "/op/readProject", json={}))["revision"]
         compiled.clear()
         client.app.state.project_folders._plan_memos.cache_clear()
         together.reset()
@@ -268,7 +268,7 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
     workers = ThreadPoolExecutor()
     with TestClient(open_in_place(tmp_path, folder)) as client:
         url = project_url(client)
-        revision = answered(client.get(url))["revision"]
+        revision = answered(client.post(url + "/op/readProject", json={}))["revision"]
         full = workers.submit(requested_train_runs, client, project_id(client), revision)
         assert gate.reached.wait(HANG_SECONDS)
         client.app.state.project_folders.read_plan(project_id(client), revision=revision)
@@ -381,7 +381,7 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
             return len(failed) == SMALL
 
         # The window opens its stream at its project read's cursor; no read of the jobs, which starts the Host, is made.
-        opened = answered(client.get(f"{url}/open"))
+        opened = answered(client.post(f"{url}/op/readProjectOpened", json={}))
         cursor = opened["cursor"]
         answered(client.get(f"{url}/train-runs", params={"revision": opened["snapshot"]["revision"]}))
         after = f"{cursor['instance']}:{cursor['position']}"

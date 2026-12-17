@@ -139,7 +139,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.post("/api/projects/choices/authoring/analyze", json={
+        response = client.post("/api/projects/choices/op/readAnalyzeAuthoring", json={
             "revision": folders.read("choices").revision,
             "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
@@ -267,7 +267,7 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(inl
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.post("/api/projects/choices/authoring/analyze", json={
+        response = client.post("/api/projects/choices/op/readAnalyzeAuthoring", json={
             "revision": folders.read("choices").revision,
             "key": {"variant": "default", "step": "analyze", "row": "default"},
         })

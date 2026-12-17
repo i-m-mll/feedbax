@@ -55,7 +55,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": {"instance": "one", "position": 0}, "jobs": []})
 
         def prepare(revision, rule, row_id=row):
-            result = client.post(f"{route}/authoring/checkpoint-rule", json={
+            result = client.post(f"{route}/op/prepareCheckpointRuleEdit", json={
                 "revision": revision, "run": {"variant": variant, "step": "baseline", "row": row_id},
                 "edit": {"kind": "set", "scope": {"kind": "rows", "rows": [row_id]}, "rule": rule},
             })
@@ -69,7 +69,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
             return response.json()["revision"]
 
         if site == "run":
-            response = client.post(f"{route}/authoring/run-rule", json={
+            response = client.post(f"{route}/op/checkRunRule", json={
                 "revision": before.revision, "variant": variant, "step": "train", "rule": text,
             })
             assert response.status_code == 200, response.text

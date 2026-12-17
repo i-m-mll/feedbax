@@ -250,6 +250,7 @@ class StudioClassSweepChange(StrictModel):
 
 
 class StudioTrainAuthoringRequest(StudioRunSelection):
+    step: ProjectName
     revision: Sha256
     store_choice: Sha256 | None = None
     change: StudioAuthoringChange | None = None
@@ -262,6 +263,7 @@ class StudioInputBindingRequest(StudioRunSelection):
     """Binds the step's input ``role`` to ``binding`` for the selected runs: on their sweep value, or on the sweep's
     exception for them, as a field edit for those runs is stored."""
 
+    step: ProjectName
     revision: Sha256
     role: ProjectName
     binding: InputBinding
@@ -273,6 +275,7 @@ class StudioInputBindingEdit(StrictModel):
 
 
 class StudioTrainStartRequest(StrictModel):
+    step: ProjectName
     revision: Sha256
     source: StepReference | LoadedModelReference | None = None
     """The starting checkpoint or Loaded Model. With no source, initialize from the Train's Model."""

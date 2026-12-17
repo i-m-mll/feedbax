@@ -104,7 +104,7 @@ test('a link to a field the Model lacks is named and revealed at its variable\'s
 // Catches a new Train whose seeded Task links a field of a Model it does not read, which shows a Problem on a project
 // nobody has edited yet.
 test('a Train added to an empty project reads a Task and Model with no Problem between them', async ({ page, request }) => {
-  const response = await request.post('/api/projects', { data: { name: 'first-train' } });
+  const response = await request.post('/api/op/newProject', { data: { name: 'first-train' } });
   expect(response.status()).toBe(201);
   const { snapshot } = await response.json() as { snapshot: StudioProjectSnapshot };
   const projectPath = `/api/projects/${snapshot.project_id}`;
@@ -116,7 +116,7 @@ test('a Train added to an empty project reads a Task and Model with no Problem b
     const saved = await readSaved(request, projectPath);
     const { revision } = saved;
     const [step] = stepKeys(saved);
-    const answer = await request.post(projectPath + '/authoring/trials', {
+    const answer = await request.post(projectPath + '/op/readTrialAuthoring', {
       data: { revision, run: { variant: 'default', step, row: 'default' }, change: null },
     });
     expect(answer.ok(), await answer.text()).toBe(true);

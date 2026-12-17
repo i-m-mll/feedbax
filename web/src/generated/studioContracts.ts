@@ -2396,6 +2396,10 @@ export type NoRequest = {
 
 };
 
+export type NoResponse = {
+
+};
+
 export type NoScriptedWindows = {
   "code": "no_scripted_windows";
   "at"?: Place;
@@ -5379,6 +5383,7 @@ export type StudioInputBindingRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "role": string;
   "binding": InputBinding;
@@ -7052,6 +7057,7 @@ export type StudioTrainAuthoringRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "store_choice"?: Sha256 | null;
   "change"?: StudioAuthoringChange | null;
@@ -7109,6 +7115,7 @@ export type StudioTrainStartEdit = {
 };
 
 export type StudioTrainStartRequest = {
+  "step": string;
   "revision": Sha256;
   "source"?: StepReference | LoadedModelReference | null;
 };
@@ -7701,6 +7708,7 @@ export type TrainFieldRequest = {
   "rows"?: Array<string>;
   "axes"?: Record<string, Array<string>>;
   "chosen_steps"?: Array<string>;
+  "step": string;
   "revision": Sha256;
   "store_choice"?: Sha256 | null;
   "field"?: string | null;
@@ -10214,6 +10222,62 @@ export const operations = {
     "response": "StudioHelp",
     "answers": []
   },
+  "readAuthoringCatalog": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioAuthoringCatalog",
+    "answers": []
+  },
+  "readTrainAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrainAuthoringRequest",
+    "response": "StudioTrainAuthoring",
+    "answers": []
+  },
+  "prepareTrainStart": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrainStartRequest",
+    "response": "StudioTrainStartEdit",
+    "answers": []
+  },
+  "prepareInputBinding": {
+    "project": true,
+    "writes": false,
+    "request": "StudioInputBindingRequest",
+    "response": "StudioInputBindingEdit",
+    "answers": []
+  },
+  "readTrainFields": {
+    "project": true,
+    "writes": false,
+    "request": "TrainFieldRequest",
+    "response": "TrainFieldResponse",
+    "answers": []
+  },
+  "prepareCheckpointRuleEdit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioCheckpointRuleRequest",
+    "response": "StudioCheckpointRuleEdit",
+    "answers": []
+  },
+  "checkRunRule": {
+    "project": true,
+    "writes": false,
+    "request": "StudioRunRuleRequest",
+    "response": "StudioRunRuleCheck",
+    "answers": []
+  },
+  "prepareSubsetToRows": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSubsetToRowsRequest",
+    "response": "StudioSubsetToRowsEdit",
+    "answers": []
+  },
   "prepareSetEdit": {
     "project": true,
     "writes": false,
@@ -10248,6 +10312,206 @@ export const operations = {
     "request": "StudioSetsOfferedRequest",
     "response": "StudioSetsOffered",
     "answers": []
+  },
+  "reviewRemovedRuns": {
+    "project": true,
+    "writes": false,
+    "request": "StudioRemovedRunsRequest",
+    "response": "StudioRemovedRuns",
+    "answers": []
+  },
+  "readTrialAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrialAuthoringRequest",
+    "response": "StudioTrialAuthoring",
+    "answers": []
+  },
+  "chooseDocument": {
+    "project": true,
+    "writes": false,
+    "request": "StudioDocumentChoiceRequest",
+    "response": "StudioDocumentChoice",
+    "answers": []
+  },
+  "readTrialExpressionMenu": {
+    "project": true,
+    "writes": false,
+    "request": "StudioTrialExpressionMenuRequest",
+    "response": "ExpressionPartSite",
+    "answers": [
+      "trial_view_unavailable"
+    ]
+  },
+  "readAnalyzeAuthoring": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAnalyzeRequest",
+    "response": "StudioAnalyzeAuthoring",
+    "answers": []
+  },
+  "readAnalyzeValues": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAnalyzeValuesRequest",
+    "response": "StudioAnalyzeValues",
+    "answers": []
+  },
+  "readSceneGeometry": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSceneGeometryRequest",
+    "response": "StudioSceneGeometryResponse",
+    "answers": []
+  },
+  "listProjectExamples": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectExamples",
+    "answers": []
+  },
+  "readProject": {
+    "project": true,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectSnapshot",
+    "answers": []
+  },
+  "readProjectMembers": {
+    "project": true,
+    "writes": false,
+    "request": "StudioProjectMembersRead",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "replayProject": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectReplay",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "reviewModelConnections": {
+    "project": true,
+    "writes": false,
+    "request": "ModelConnectionReviewRequest",
+    "response": "ModelConnectionReview",
+    "answers": []
+  },
+  "readModelProjection": {
+    "project": true,
+    "writes": false,
+    "request": "ModelProjectionRequest",
+    "response": "ModelProjection",
+    "answers": []
+  },
+  "editModel": {
+    "project": true,
+    "writes": true,
+    "request": "ModelEditRequest",
+    "response": "ModelEditResponse",
+    "answers": []
+  },
+  "readModelAttachmentDefaults": {
+    "project": true,
+    "writes": false,
+    "request": "ModelAttachmentDefaultsRequest",
+    "response": "ModelAttachmentDefaults",
+    "answers": []
+  },
+  "readModelFields": {
+    "project": true,
+    "writes": false,
+    "request": "ModelFieldRequest",
+    "response": "ModelFieldResponse",
+    "answers": []
+  },
+  "undoModel": {
+    "project": true,
+    "writes": true,
+    "request": "ModelUndoRequest",
+    "response": "ModelEditResponse",
+    "answers": []
+  },
+  "readEvaluateModel": {
+    "project": true,
+    "writes": false,
+    "request": "EvaluateModelRequest",
+    "response": "EvaluateModelState",
+    "answers": []
+  },
+  "writeProjectPresentation": {
+    "project": true,
+    "writes": true,
+    "request": "StudioPresentationWrite",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "listProjects": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectList",
+    "answers": []
+  },
+  "newProject": {
+    "project": false,
+    "writes": true,
+    "request": "StudioProjectNew",
+    "response": "StudioProjectDocument",
+    "answers": []
+  },
+  "deleteProject": {
+    "project": true,
+    "writes": true,
+    "request": "NoRequest",
+    "response": "NoResponse",
+    "answers": []
+  },
+  "readProjectOpened": {
+    "project": true,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioProjectOpened",
+    "answers": []
+  },
+  "renameProject": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectRename",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "createProjectFiles": {
+    "project": true,
+    "writes": true,
+    "request": "StudioProjectCreateFiles",
+    "response": "StudioProjectMembers",
+    "answers": []
+  },
+  "readProjectFiles": {
+    "project": true,
+    "writes": false,
+    "request": "StudioAuthoredFilesRead",
+    "response": "StudioAuthoredFiles",
+    "answers": [
+      "file_revision_unavailable"
+    ]
+  },
+  "nameProjectMember": {
+    "project": true,
+    "writes": false,
+    "request": "StudioMemberNameRequest",
+    "response": "StudioMemberName",
+    "answers": []
+  },
+  "commandProjectMember": {
+    "project": true,
+    "writes": true,
+    "request": "StudioMemberCommand",
+    "response": "StudioMemberCommandResult",
+    "answers": []
   }
 } as const satisfies { readonly [id: string]: OperationEntry };
 
@@ -10258,39 +10522,44 @@ export const readPaths: readonly string[] = [
   "/api/op/listComponents",
   "/api/op/readComponent",
   "/api/op/readHelp",
+  "/api/op/readAuthoringCatalog",
+  "/api/projects/{project}/op/readTrainAuthoring",
+  "/api/projects/{project}/op/prepareTrainStart",
+  "/api/projects/{project}/op/prepareInputBinding",
+  "/api/projects/{project}/op/readTrainFields",
+  "/api/projects/{project}/op/prepareCheckpointRuleEdit",
+  "/api/projects/{project}/op/checkRunRule",
+  "/api/projects/{project}/op/prepareSubsetToRows",
   "/api/projects/{project}/op/prepareSetEdit",
   "/api/projects/{project}/op/readSetView",
   "/api/projects/{project}/op/readSetTrialFit",
   "/api/projects/{project}/op/readSetMembers",
   "/api/projects/{project}/op/readSetsOffered",
+  "/api/projects/{project}/op/reviewRemovedRuns",
+  "/api/projects/{project}/op/readTrialAuthoring",
+  "/api/projects/{project}/op/chooseDocument",
+  "/api/projects/{project}/op/readTrialExpressionMenu",
+  "/api/projects/{project}/op/readAnalyzeAuthoring",
+  "/api/projects/{project}/op/readAnalyzeValues",
+  "/api/projects/{project}/op/readSceneGeometry",
+  "/api/op/listProjectExamples",
+  "/api/projects/{project}/op/readProject",
+  "/api/projects/{project}/op/readProjectMembers",
+  "/api/projects/{project}/op/reviewModelConnections",
+  "/api/projects/{project}/op/readModelProjection",
+  "/api/projects/{project}/op/readModelAttachmentDefaults",
+  "/api/projects/{project}/op/readModelFields",
+  "/api/projects/{project}/op/readEvaluateModel",
+  "/api/op/listProjects",
+  "/api/projects/{project}/op/readProjectOpened",
+  "/api/projects/{project}/op/readProjectFiles",
+  "/api/projects/{project}/op/nameProjectMember",
   "/api/projects/{project_id}/run-details",
   "/api/projects/{project_id}/result-keeping/edit",
   "/api/projects/{project_id}/result-keeping/planned-outputs",
   "/api/projects/{project_id}/result-keeping/outputs",
   "/api/projects/{project_id}/evaluate-replay",
   "/api/projects/{project_id}/evaluate-objective",
-  "/api/projects/{project_id}/authoring/train/{step_id}",
-  "/api/projects/{project_id}/authoring/train/{step_id}/start",
-  "/api/projects/{project_id}/authoring/steps/{step_id}/input",
-  "/api/projects/{project_id}/authoring/train/{step_id}/fields",
-  "/api/projects/{project_id}/authoring/checkpoint-rule",
-  "/api/projects/{project_id}/authoring/run-rule",
-  "/api/projects/{project_id}/authoring/subset-to-rows",
-  "/api/projects/{project_id}/authoring/removed-runs",
-  "/api/projects/{project_id}/authoring/trials",
-  "/api/projects/{project_id}/authoring/documents/choose",
-  "/api/projects/{project_id}/authoring/trials/expression-menu",
-  "/api/projects/{project_id}/authoring/analyze",
-  "/api/projects/{project_id}/authoring/analyze-values",
-  "/api/projects/{project_id}/scene/geometry",
-  "/api/projects/{project_id}/members",
-  "/api/projects/{project_id}/model/connections",
-  "/api/projects/{project_id}/model/projection",
-  "/api/projects/{project_id}/model/attachment-defaults",
-  "/api/projects/{project_id}/model/fields",
-  "/api/projects/{project_id}/model/evaluate-model",
-  "/api/projects/{project_id}/files/read",
-  "/api/projects/{project_id}/members/name",
   "/api/execution/task-trials/sample"
 ];
 
@@ -13826,6 +14095,12 @@ export const NoFeedbaxSchema: z.ZodType<NoFeedbax, z.ZodTypeDef, unknown> = z.la
 );
 
 export const NoRequestSchema: z.ZodType<NoRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+  
+  }).strict()
+);
+
+export const NoResponseSchema: z.ZodType<NoResponse, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
   
   }).strict()
@@ -17863,6 +18138,7 @@ export const StudioInputBindingRequestSchema: z.ZodType<StudioInputBindingReques
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "binding": InputBindingSchema,
@@ -19992,6 +20268,7 @@ export const StudioTrainAuthoringRequestSchema: z.ZodType<StudioTrainAuthoringRe
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "change": z.union([StudioAuthoringChangeSchema, z.null()]).optional(),
@@ -20065,6 +20342,7 @@ export const StudioTrainStartEditSchema: z.ZodType<StudioTrainStartEdit, z.ZodTy
 
 export const StudioTrainStartRequestSchema: z.ZodType<StudioTrainStartRequest, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "source": z.union([StepReferenceSchema, LoadedModelReferenceSchema, z.null()]).optional(),
   }).strict()
@@ -20825,6 +21103,7 @@ export const TrainFieldRequestSchema: z.ZodType<TrainFieldRequest, z.ZodTypeDef,
     "rows": z.array(z.string()).optional(),
     "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "revision": Sha256Schema,
     "store_choice": z.union([Sha256Schema, z.null()]).optional(),
     "field": z.union([z.string(), z.null()]).optional(),
@@ -22112,6 +22391,7 @@ export interface ContractTypeMap {
   NoFailedOpening: NoFailedOpening;
   NoFeedbax: NoFeedbax;
   NoRequest: NoRequest;
+  NoResponse: NoResponse;
   NoScriptedWindows: NoScriptedWindows;
   NoSpace: NoSpace;
   NoSuchOutput: NoSuchOutput;
@@ -23436,6 +23716,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NoFailedOpening: NoFailedOpeningSchema,
   NoFeedbax: NoFeedbaxSchema,
   NoRequest: NoRequestSchema,
+  NoResponse: NoResponseSchema,
   NoScriptedWindows: NoScriptedWindowsSchema,
   NoSpace: NoSpaceSchema,
   NoSuchOutput: NoSuchOutputSchema,

@@ -14,7 +14,7 @@ test('Rename labels a step and an operation and changes no key, reference or req
   const reportInputs = (saved: StudioProjectSnapshot) => storedStep(saved, 'report')?.inputs;
 
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }
@@ -27,7 +27,7 @@ test('Rename labels a step and an operation and changes no key, reference or req
   /** Waits for the member command `action` sends and returns the project it leaves. */
   async function member(action: () => Promise<unknown>) {
     const sent = page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === path + '/members/command');
+      new URL(response.url()).pathname === path + '/op/commandProjectMember');
     await action();
     const response = await sent;
     expect(response.ok(), await response.text()).toBe(true);

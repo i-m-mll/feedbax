@@ -13,6 +13,7 @@ from feedbax.contracts.studio_trials import (
 from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument, StoredValidationTrial
 from feedbax.web.app import create_app
 from feedbax.web.rules import create_rules_app
+from tests.support.operations import invoked
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.model_document_edits import URL, _Project
 from tests.support.task_document_fields import save
@@ -34,14 +35,12 @@ def _project(tmp_path, task: StoredTaskDocument | None = None):
 
 def _change(project, change, *, body=None, step="train", store_choice=None) -> StudioTrialAuthoring:
     """The trial authoring of `step`'s one run, with `change` or `body` applied but not saved."""
-    response = project.client.post(f"{URL}/authoring/trials", json={
+    return invoked(project.client, f"{URL}/op/readTrialAuthoring", {
         "revision": project.snapshot()["revision"],
         "run": {"variant": "default", "step": step, "row": "default"},
         "change": body if change is None else {"kind": "structure", "changes": change if isinstance(change, list) else [change]},
         "store_choice": store_choice,
     })
-    assert response.status_code == 200, response.text
-    return StudioTrialAuthoring.model_validate(response.json())
 
 
 def _made(project, change) -> list:
@@ -313,12 +312,11 @@ def test_a_problem_about_a_name_carries_the_name_s_place_in_the_field_s_text(tmp
 
         row = next(row for row in project.plan().rows if row.kind == "train")
         text = "where(scale, start, target)"
-        response = project.client.post(f"{URL}/authoring/trials", json={
+        view = invoked(project.client, f"{URL}/op/readTrialAuthoring", {
             "revision": project.snapshot()["revision"],
             "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
             "change": {"kind": "expression", "path": path, "edit": {"kind": "text", "text": text}},
         })
-        view = StudioTrialAuthoring.model_validate(response.json())
         held = next(field for field in view.fields if field.path == path)
         assert view.files, view.problems
         (problem,) = held.problems

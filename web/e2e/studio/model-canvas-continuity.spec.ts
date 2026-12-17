@@ -29,7 +29,7 @@ async function projected(model: Locator) {
  */
 test('a dragged Model card keeps its place and shape from release until its move has saved', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const move = await hold(page, `${projectPath}/model/edit`, (body) =>
+  const move = await hold(page, `${projectPath}/op/editModel`, (body) =>
     (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'place_cards');
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="@inputs"]');
@@ -55,7 +55,7 @@ test('a dragged Model card keeps its place and shape from release until its move
     state.stopCardFrames = () => cancelAnimationFrame(frame);
   });
   await move.sent;
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/edit`);
+  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   move.release();
   const response = await saved;
   expect(response.ok(), await response.text()).toBe(true);
@@ -91,7 +91,7 @@ type CardFrames = Window & { addFrames?: Record<string, Box | null>[]; droppedAt
  */
 test('a Model card added from the Library moves and redraws no other card', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const add = await hold(page, `${projectPath}/model/edit`, (body) =>
+  const add = await hold(page, `${projectPath}/op/editModel`, (body) =>
     (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'add_component');
   const model = await openModel(page, snapshot.project_id);
   await expect(model.locator('.react-flow__node[data-id="cell"]')).toHaveClass(/\bdraggable\b/);
@@ -131,7 +131,7 @@ test('a Model card added from the Library moves and redraws no other card', asyn
   await expect.poll(markPending).toBeTruthy();
   await animationFrames(page, 10);
   const pending = await markPending();
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/edit`);
+  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   add.release();
   const { result } = await (await saved).json();
   expect(result.status).toBe('applied');
@@ -202,7 +202,7 @@ test('Model cards added from the Library overlap no other card and stay put acro
  */
 test('a moved Model card is stored under its compact address and is drawn there after a reload', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const projection = await hold(page, `${projectPath}/model/projection`, () => true);
+  const projection = await hold(page, `${projectPath}/op/readModelProjection`, () => true);
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="cell"]');
   await projection.sent;
@@ -212,7 +212,7 @@ test('a moved Model card is stored under its compact address and is drawn there 
   await projected(model);
 
   const header = (await card.locator('header').boundingBox())!;
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/edit` &&
+  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/editModel` &&
     response.request().postDataJSON()?.command?.operation?.op === 'place_cards');
   await page.mouse.move(header.x + 20, header.y + header.height / 2);
   await page.mouse.down();
@@ -237,7 +237,7 @@ test('a Model card renamed while a later projection loads keeps the name field f
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const model = await openModel(page, snapshot.project_id);
   await projected(model);
-  const projection = await hold(page, `${projectPath}/model/projection`, (body) =>
+  const projection = await hold(page, `${projectPath}/op/readModelProjection`, (body) =>
     (body as { revision?: string }).revision !== snapshot.revision);
   const card = model.locator('.react-flow__node[data-id="cell"]');
   await card.locator('header').click();
@@ -262,7 +262,7 @@ test('a Model card renamed while a later projection loads keeps the name field f
 /** A field stays editable while another edit saves, and an edit made in it then lands once that save completes. */
 test('a Model field edited while a card move saves stays editable and saves after it', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const move = await hold(page, `${projectPath}/model/edit`, (body) =>
+  const move = await hold(page, `${projectPath}/op/editModel`, (body) =>
     (body as { command?: { operation?: { op?: string } } }).command?.operation?.op === 'place_cards');
   const model = await openModel(page, snapshot.project_id);
   const card = model.locator('.react-flow__node[data-id="cell"]');

@@ -1,11 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { newestRead } from '@/api/queryClient';
-import { answerKind } from '@/api/request';
+import { answerKind, call } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
-  catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
+  catalogEntries, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { studioBytes, studioName } from '@/components/activity/studioVocabulary';
 import { helpAttributes, type HelpId } from '@/help/studioHelp';
@@ -23,7 +23,7 @@ import type { PlanStepView } from '@/features/pipeline/planView';
 import { coversStep, selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import type {
   AuthoredFileAddress, FieldResetEdit, JsonValue, StudioAuthoringField, StudioClassField, StudioSavedTrainKey, StudioTrainAuthoringRequest,
-  TrainFieldRequest, TrainFieldView,
+  TrainFieldRequest, TrainFieldResponse, TrainFieldView,
 } from '@/generated/studioContracts';
 import { UpdateRuleSchema } from '@/generated/studioContracts';
 import type { ChangeMark, FieldCommit, FieldKindOffer, FieldModel } from '@/components/values/fieldModel';
@@ -178,15 +178,15 @@ const trainAuthoringQuery = (
   editor: ProjectEditController, projectId: string, stepId: string | undefined, revision: string, scope: RunSelection,
 ) => ({
   queryKey: ['train-authoring', projectId, stepId, revision, scope],
-  ...stepRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, stepId!, { revision, ...scope }, signal)),
+  ...stepRead(editor, revision, (signal) => readStudioTrainAuthoring(projectId, { step: stepId!, revision, ...scope }, signal)),
 });
 
 /** The read of a step's numeric fields for the runs `body` names. */
 const trainFieldsQuery = (
-  editor: ProjectEditController, projectId: string, stepId: string | undefined, body: TrainFieldRequest,
+  editor: ProjectEditController, projectId: string, stepId: string | undefined, body: Omit<TrainFieldRequest, 'step'>,
 ) => ({
   queryKey: ['train-fields', projectId, stepId, body],
-  ...stepRead(editor, body.revision, (signal) => projectTrainFields(projectId, stepId!, body, signal)),
+  ...stepRead(editor, body.revision, (signal) => call('readTrainFields', { ...body, step: stepId! }, { project: projectId, signal })),
 });
 
 function useTrainFieldsQuery(
@@ -198,7 +198,7 @@ function useTrainFieldsQuery(
   return { body, fields: useQuery({
     ...trainFieldsQuery(editor, projectId, stepId, body),
     enabled: stepId !== undefined && !runPending,
-    placeholderData: () => newestRead<Awaited<ReturnType<typeof projectTrainFields>>>(queries, ['train-fields', projectId, stepId]),
+    placeholderData: () => newestRead<TrainFieldResponse>(queries, ['train-fields', projectId, stepId]),
   }) };
 }
 
@@ -247,8 +247,9 @@ function useTrainFields(
     const from = document.activeElement;
     return forScope((scope) => editor.command(async (saved) => {
       const answer = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
-        (store_choice) => projectTrainFields(
-          saved.project_id, stepId, { ...scope, revision: saved.revision, field, edit: change, store_choice }, editor.signal),
+        (store_choice) => call('readTrainFields', {
+          ...scope, step: stepId, revision: saved.revision, field, edit: change, store_choice,
+        }, { project: saved.project_id, signal: editor.signal }),
         (projected) => projected.store_choices);
       if (!answer) return undefined;
       const { problems = [], files = [], created = [], dependencies = [], removed_values: removedValues } = answer;
@@ -405,7 +406,7 @@ function useTrainForm(props: Props) {
       if (lifetime.signal.aborted && !unplanned) return undefined;
       const { revision } = saved;
       const recipe = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
-        (store_choice) => readStudioTrainAuthoring(saved.project_id, stepId, { revision, ...scope, ...change, store_choice }, editor.signal),
+        (store_choice) => readStudioTrainAuthoring(saved.project_id, { step: stepId, revision, ...scope, ...change, store_choice }, editor.signal),
         (answer) => answer.store_choices);
       if (!recipe) return undefined;
       if (!recipe.files.length && !recipe.created?.length ||
