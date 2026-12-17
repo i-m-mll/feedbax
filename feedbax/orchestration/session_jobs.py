@@ -20,7 +20,7 @@ from feedbax.host.protocol import HostDefect
 from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
-from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
+from feedbax.contracts.jobs import HeldBesideResult, JobStatus, StudioJobSubmission
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
@@ -36,7 +36,7 @@ from feedbax.orchestration.session import (
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, DELEGATION_SHOWN, JOURNAL_INDEXES,
     UNSETTLED_OPENINGS, recorded_db, recorded_tables,
 )
-from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
+from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
@@ -797,7 +797,7 @@ class SessionJobs:
             if attempt["state"] != "succeeded":
                 taken = attempt | {"train_entry": ref.model_dump(mode="json")}
             elif custody.held_beside:
-                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
+                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": HeldBesideResult().model_dump(mode="json")}}
             else:
                 taken = attempt
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
