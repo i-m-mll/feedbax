@@ -125,17 +125,14 @@ def inputs(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any
 def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
     """Each job of the Store ``store_id`` that is live or reads a request in `job_reads`, with its request and what
     its inputs hold in the Store, and the receipt of each producer its edges name that succeeded. A job that ended and
-    reads nothing holds nothing: it never runs again, and what a later attempt reads is bound at its admission. Nor
-    does a job from before a conversion of the Store (`feedbax.host.conversions`), submitted before its record and
-    with a request the record does not list as unchanged, which nothing decodes: its reads are deleted when it is
-    marked, and a Train it stopped resumes from the plan and the Store. Two statements, whose rows are those jobs and
-    their edges."""
+    reads nothing holds nothing: it never runs again, and what a later attempt reads is bound at its admission. Two
+    statements, whose rows are those jobs and their edges."""
     jobs = db.execute(
         f"""SELECT job.id, {requests_column("job.id")}, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
-            FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE} AND NOT job.before_conversion
+            FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE}
             UNION
             SELECT job.id, {requests_column("job.id")}, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
-            FROM jobs job WHERE job.id IN (SELECT job FROM job_reads WHERE store_id = ?) AND NOT job.before_conversion
+            FROM jobs job WHERE job.id IN (SELECT job FROM job_reads WHERE store_id = ?)
             ORDER BY 6""",
         (store_id, store_id),
     ).fetchall()

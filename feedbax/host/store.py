@@ -130,8 +130,7 @@ CREATE TABLE jobs (
     bound_inputs_sha256 TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
         state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
-    ) VIRTUAL,
-    before_conversion INTEGER NOT NULL DEFAULT 0
+    ) VIRTUAL
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 {ladder.SHOWN_JOBS.strip()}
@@ -181,7 +180,6 @@ CREATE TABLE address_requests (
     PRIMARY KEY (project, root, address)
 ) WITHOUT ROWID;
 CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE conversions (store_id TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE policy (
     slot TEXT PRIMARY KEY,
     capacity INTEGER NOT NULL CHECK (capacity > 0)
@@ -492,11 +490,11 @@ class Store:
         delivery, where its worker writes the outputs it does not keep."""
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.create_function("makes_not_kept", 1, _makes_not_kept, deterministic=True)
         ladder.prepare(self.db, SCHEMA)
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
         self.scratch = scratch
@@ -2150,7 +2148,6 @@ class Store:
             view["continued"] = bool(row["continued"])
             view["resumable"] = bool(row["resumable"])
             view["unpublished"] = bool(row["unpublished"])
-            view["before_conversion"] = bool(row["before_conversion"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2388,13 +2385,7 @@ class Store:
         retained = {}
         if include_producers:
             trains = {request for request in requests if request.startswith("train:")}
-            earlier = {job for (job,) in self.db.execute(
-                "SELECT id FROM jobs WHERE before_conversion AND id IN (SELECT value FROM json_each(?))",
-                (dump([job["id"] for job in rows]),),
-            )}
-            trains.update(
-                job["request"] for job in rows if job["request"].startswith("train:") and job["id"] not in earlier
-            )
+            trains.update(job["request"] for job in rows if job["request"].startswith("train:"))
             for request in trains:
                 published = selection.publications(request)
                 job = selection.host_facts(request).jobs.get(request)
@@ -2522,7 +2513,7 @@ class Store:
                 f"""SELECT request FROM job_requests WHERE job IN (SELECT value FROM json_each(?))
                    UNION SELECT r.request FROM jobs JOIN job_requests r ON r.job = jobs.id
                    WHERE json_extract(jobs.data, '$.run_key') IN (SELECT value FROM json_each(?))
-                     AND (jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE})) AND NOT jobs.before_conversion""",
+                     AND (jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))""",
                 (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
             ))
         if standing_root is None:
@@ -2547,7 +2538,7 @@ class Store:
 
     def bindings(self, store_id: str, root: StoreRoot) -> list[dict]:
         """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`).
-        The Host settles the Store's conversion at ``root`` before it answers."""
+"""
         return [binding.model_dump(mode="json") for binding in bindings(self.db, store_id)]
 
     def _latest_attempts(self, requests: set[str]) -> set[str]:
@@ -2644,7 +2635,7 @@ class Store:
         for job, address in self.db.execute(
             """SELECT job, address FROM attempt_addresses JOIN jobs ON jobs.id=attempt_addresses.job
                WHERE attempt_addresses.project=? AND root=? AND address IN (SELECT value FROM json_each(?))
-                 AND NOT jobs.before_conversion""",
+""",
             (project, root, dump(addresses)),
         ):
             result.setdefault(job, []).append(address)
@@ -2818,8 +2809,7 @@ class Store:
         return self.record_get_many([key]).get(key)
 
     def hold_output(self, store_id: str, root: StoreRoot, request: str) -> dict[str, dict[str, str]]:
-        """Place or renew a viewer's hold on the outputs of `request` in the Store `store_id` at `root`, whose conversion
-        the Host settles first; the held objects' paths (`HeldOutputs.hold`)."""
+        """Place or renew a viewer's hold on the outputs of `request` in the Store `store_id` at `root`; the held objects' paths (`HeldOutputs.hold`)."""
         return self.held.hold(store_id, request)
 
     def keep_success(self, job: str, receipt: dict) -> None:

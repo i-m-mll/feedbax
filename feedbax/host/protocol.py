@@ -25,9 +25,8 @@ type State = Literal[
 type Disposition = Literal["admitted", "attached", "reused", "rejected"]
 type ReusePolicy = Literal["selected", "automatic", "prerequisite", "unconfirmed"]
 type StoreRoot = str
-"""The path of a Store a Host call reads or writes. The Host settles that Store's conversion before the call
-(`feedbax.host.conversions`); a call's parameter states that it names a Store by this type, as `StoreAt` or as
-`AdmissionItems`."""
+"""The path of a Store a Host call reads or writes; a call's parameter states that it names a Store by this type,
+as `StoreAt` or as `AdmissionItems`, which tells the Host a read derives something from a Store (`_is_keyed`)."""
 type StoreAt = tuple[StoreRoot, list[str]]
 """A Store's path and the names a call reads in it."""
 type AdmissionItems = list[dict]

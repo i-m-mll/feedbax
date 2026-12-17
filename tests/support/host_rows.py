@@ -1,7 +1,6 @@
 """Host job rows a fixture writes into a Host database directly, as it wrote them when a job answered one request."""
 
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Sequence
 import sqlite3
 
 
@@ -27,17 +26,3 @@ def insert_jobs(db: sqlite3.Connection, columns: str, rows: Iterable[Sequence]) 
     job_rows(db).executemany(
         f"INSERT INTO job_rows({columns}) VALUES ({','.join('?' * len(columns.split(',')))})", [tuple(row) for row in rows],
     )
-
-
-@contextmanager
-def request_column(db: sqlite3.Connection) -> Iterator[None]:
-    """Within, `jobs` has the ``request`` column an earlier ladder step reads, holding each job's request; after, it
-    has none again, nor the indexes made on it."""
-    db.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
-    db.execute("UPDATE jobs SET request=(SELECT min(request) FROM job_requests WHERE job=jobs.id)")
-    yield
-    for (index,) in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs' AND sql LIKE '%request%'"
-    ).fetchall():
-        db.execute(f"DROP INDEX {index}")
-    db.execute("ALTER TABLE jobs DROP COLUMN request")

@@ -170,32 +170,3 @@ def test_a_running_attempt_of_any_kind_is_starting_until_its_work_runs_and_then_
         {"fraction": 0.5, "completed": 1, "total": 2, "remaining_seconds": 3.0, "metrics": {}},
     )
     assert counted.progress is not None and (counted.progress.fraction, counted.progress.remaining_seconds) == (0.5, 3.0)
-
-
-def test_the_ladder_reads_a_trains_progress_in_updates_as_the_one_record(tmp_path):
-    import json
-
-    from feedbax.contracts.jobs import JobProgress
-    from feedbax.host import ladder
-    from feedbax.host.store import Store
-
-    path = tmp_path / "host.sqlite"
-    old = json.dumps({"completed_updates": 3, "total_updates": 12, "metrics": {"loss": 1.0}})
-    store = Store(path)
-    store.db.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
-    store.db.execute(
-        "INSERT INTO jobs (id, project, request, launch, slot, data, state, progress) VALUES (?,?,?,?,?,?,?,?)",
-        ("stopped", "project", "train:request", "{}", "compute", "{}", "stopped", old),
-    )
-    store.db.execute(
-        "INSERT INTO events (job, project, kind, data, time) VALUES (?,?,?,?,?)", ("stopped", "project", "progress", old, 0),
-    )
-    store.db.commit()
-    with store.db:
-        ladder.STEPS[0](store.db)
-    (progress,) = store.db.execute("SELECT progress FROM jobs").fetchone()
-    (event,) = store.db.execute("SELECT data FROM events").fetchone()
-    for record in (json.loads(progress), json.loads(event)):
-        assert JobProgress.model_validate({name: record[name] for name in JobProgress.model_fields if name in record}) \
-            == JobProgress(fraction=0.25, completed=3, total=12)
-        assert record["metrics"] == {"loss": 1.0} and "completed_updates" not in record

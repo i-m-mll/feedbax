@@ -13,7 +13,6 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
-import sqlite3
 from threading import Semaphore
 
 import pytest
@@ -23,7 +22,7 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
-from feedbax.host import AdmissionItem, Edge, HostClient, ladder
+from feedbax.host import AdmissionItem, Edge, HostClient
 from feedbax.host.store import Store
 from feedbax.host_evidence import KeptHostEvidence
 from feedbax.jobs import JobService, resumed_run, take_custody
@@ -46,7 +45,7 @@ from tests.support.store_damage import writable_store_object
 from tests.support.exact_operation_checkpoint import PROBE
 from tests.support.saved_project import save_project
 from tests.support.probe_plugin import install_plugin
-from tests.support.host_rows import job_rows, request_column
+from tests.support.host_rows import job_rows
 
 pytestmark = pytest.mark.count
 
@@ -289,28 +288,24 @@ def test_an_activity_page_reads_what_it_shows_and_not_the_other_jobs_or_earlier_
 
 def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path):
     """Caught: the row of request B stays the current definition after a later run reuses A's result at its
-    address, or a Host upgraded from before jobs carried their actor loses who submitted each."""
+    address."""
     project, store, address = "probe", str(tmp_path / "results"), "row"
     root = tmp_path / "host"
     with inline_host_at(root) as host:
         (a,) = _admit_rows(host, "a", project, store, [address], actor=False)
         (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
-    with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
-        database.execute("DROP TABLE address_requests")
-        with request_column(database):
-            ladder.STEPS[0](database)
 
     def activity(host):
         rows = JobService(host, new_application_registry_bundle()).activity(None).rows
         return {row.job_id: (row.earlier_definition, row.actor and row.actor.label) for row in rows}
 
     with inline_host_at(root) as host:
-        assert activity(host) == {a.id: (True, "probe"), b.id: (False, "probe")}
+        assert activity(host) == {a.id: (True, None), b.id: (False, None)}
         host.admit(
             token("reuse-a"), [AdmissionItem(address, disposition="reused")],
             record=_studio_record(project, store, {address: {"request_id": request_of(a), "reused_job_id": a.id}}),
         )
-        assert activity(host) == {a.id: (False, "probe"), b.id: (True, "probe")}
+        assert activity(host) == {a.id: (False, None), b.id: (True, None)}
 
 
 def test_a_window_following_activity_holds_what_a_fresh_read_gives_after_each_submission(tmp_path):
@@ -562,14 +557,9 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
 
     from datetime import UTC, datetime
 
-    import inspect
-
-    from feedbax.host import conversions
     from feedbax.host_evidence import _LAUNCH_READ
     from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.conversion_record import RECORD_REF
-    from tests.support.conversion_record import write_conversion
 
     name = f"{asked}-{others}-{history}"
     project, root = "probe", tmp_path / f"results-{name}"
@@ -593,31 +583,6 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         receipts[ref.sha256] += 1
         return read_receipt(view, ref)
 
-    settling: Counter[str] = Counter()
-    init, read_store_id, read_named_ref, settle = (
-        ImmutableArtifactBlobProvider.__init__, ImmutableArtifactBlobProvider.read_store_id,
-        ImmutableArtifactBlobProvider.read_ref, conversions.settle_conversion,
-    )
-
-    def in_settling() -> bool:
-        return any(frame.function == "recorded_conversion" for frame in inspect.stack(0)[1:4])
-
-    def opened(provider, *args, **kwargs):
-        settling["opens"] += in_settling()
-        return init(provider, *args, **kwargs)
-
-    def identified(provider):
-        settling["id reads"] += in_settling()
-        return read_store_id(provider)
-
-    def read_ref(provider, name):
-        settling["record reads"] += name == RECORD_REF
-        return read_named_ref(provider, name)
-
-    def settled(*args):
-        settling["settles"] += 1
-        return settle(*args)
-
     with inline_host_at(tmp_path / f"host-{name}") as host:
         jobs = [job for made in attempts.values() for job in made]
         for attempt in range(history):
@@ -640,14 +605,9 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
             )
         for request, made in attempts.items():
             store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
-        write_conversion(store)
         host.output_facts(project=project, manifest_root=str(root), requests=[])
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
-            patch.setattr(ImmutableArtifactBlobProvider, "__init__", opened)
-            patch.setattr(ImmutableArtifactBlobProvider, "read_store_id", identified)
-            patch.setattr(ImmutableArtifactBlobProvider, "read_ref", read_ref)
-            patch.setattr(conversions, "settle_conversion", settled)
             reply = host.jobs_snapshot(
                 project=project, include_launch=True, launch_states=_LAUNCH_READ, requests=requests[:asked],
                 standing_root=str(root), checkpoint_admission=(str(root), requests[:asked]),
@@ -658,7 +618,6 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         *(attempts[request][-1].id for request in requests[:asked]), live.id, gate.id,
     }
     return {
-        **settling,
         "jobs": len(rows), "launches": sum("launch" in row for row in rows), "receipts": sum(receipts.values()),
         "bytes": len(json.dumps({**reply, "cursor": None, "jobs": [
             {key: value for key, value in row.items() if key not in _VOLATILE} for row in rows
@@ -670,13 +629,8 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
     tmp_path, monkeypatch,
 ):
     """Caught: a standing read returns, reads the receipt of, or sends the launch of every earlier attempt of a
-    request or the jobs of requests it did not ask for, so that its cost follows the project's history; or settling
-    the conversion of the Store it names, which the Host has settled, costs more than one open, one id read and one read
-    of the record's ref, or writes."""
+    request or the jobs of requests it did not ask for, so that its cost follows the project's history."""
     base = _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=1)
-    assert {key: base.get(key, 0) for key in ("opens", "id reads", "record reads", "settles")} == {
-        "opens": 1, "id reads": 1, "record reads": 1, "settles": 0,
-    }, base
     assert _standing_read(tmp_path, monkeypatch, asked=3, others=0, history=1)["jobs"] == base["jobs"] + 1
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=3, history=1) == base
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=3) == base

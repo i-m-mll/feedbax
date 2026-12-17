@@ -659,8 +659,7 @@ class HostClient:
         return {(project, root, address): request for project, root, address, request in rows}
 
     def bindings(self, store_id: str, root: str) -> "list[JobBinding]":
-        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`).
-        The Host settles the Store's conversion first."""
+        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`)."""
         from feedbax.contracts.job_bindings import JobBinding
 
         return [
