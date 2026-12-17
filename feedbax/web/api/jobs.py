@@ -940,13 +940,13 @@ async def job_events(
                         followed = remote.journal.appends(machines_cursor, 0)
                         if isinstance(followed, ReadAgain):
                             watermark = StudioEventWatermark(cursor=studio_cursor(cursor or journal.cursor))
-                            yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
+                            yield f"event: read_again\ndata: {sent_json(watermark)}\n\n"
                             return
                         machines_cursor = followed.cursor
                         version = remote.followed_version
                         if version is not None and any(MACHINES in append.names for append in followed.appends):
                             changed = StudioMachinesChanged(version=version)
-                            yield f"event: machines_changed\ndata: {changed.model_dump_json()}\n\n"
+                            yield f"event: machines_changed\ndata: {sent_json(changed)}\n\n"
                         for append in followed.appends if projects else ():
                             for value in append.values.values():
                                 if not isinstance(value, VenuesMoved):
@@ -959,14 +959,14 @@ async def job_events(
                                         )
                                         position = history.cursor
                                         for event in history.events:
-                                            yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
+                                            yield f"event: venue_event\ndata: {sent_json(event)}\n\n"
                     if not appends.done():
                         continue
                     answer = appends.result()
                     appends = None
                     if isinstance(answer, ReadAgain):
                         watermark = StudioEventWatermark(cursor=studio_cursor(answer.cursor))
-                        yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
+                        yield f"event: read_again\ndata: {sent_json(watermark)}\n\n"
                         return
                     wait = _JOURNAL_WAIT
                     sent = cursor
@@ -976,7 +976,7 @@ async def job_events(
                                 if not follows_jobs:
                                     continue
                                 for event in stream_events((value.entry,), projects=projects, machine=machine):
-                                    yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
+                                    yield f"id: {_frame_id(append.cursor)}\ndata: {sent_json(event)}\n\n"
                                     sent = append.cursor
                             elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
                                 if value.project_id in folders:
@@ -1018,4 +1018,4 @@ def plan_step_event(event: PlanStepEvent, cursor: Cursor) -> str:
 
 def _watermark_event(kind: str, cursor: Cursor) -> str:
     watermark = StudioEventWatermark(cursor=studio_cursor(cursor))
-    return f"id: {_frame_id(cursor)}\nevent: {kind}\ndata: {watermark.model_dump_json()}\n\n"
+    return f"id: {_frame_id(cursor)}\nevent: {kind}\ndata: {sent_json(watermark)}\n\n"
