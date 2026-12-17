@@ -485,7 +485,7 @@ class ControlRouter(_Transport):
         self, is_stopping: Callable[[], bool], *, backends: Backends, locations: ProjectLocations,
         windows: ScriptedWindows | None = None, outdated: Callable[[], bool] = lambda: False,
     ) -> None:
-        """Serve tickets and ``represented-project`` by routing each to a backend. With ``windows``, a ticket that names
+        """Serve tickets by routing each to a backend. With ``windows``, a ticket that names
         its client holds a window, and no ticket becomes ready while a stop decides. Each ticket first asks
         ``outdated``, on a thread, whether this process's code has changed, and is refused as stopping when it has."""
 
