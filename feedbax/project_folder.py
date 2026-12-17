@@ -45,13 +45,14 @@ from feedbax.contracts.refusal import (
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload,
 )
 from feedbax.contracts.project import (
     DOCUMENT, BasedDocument, Document, DocumentEdit, Step, LoadedModelDocument, OrderDocumentMembers, OrderProjectValue, Project, RootDocument, Sha256,
-    Differences, ProjectValueEdit, RemoveDocumentValue, apply_document_edit, diff, json_pointer_parts, member_name, same_json, value_at,
+    Differences, ProjectValueEdit, RemoveDocumentValue, apply_document_edit, diff, json_pointer_parts, member_name, value_at,
 )
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_storage import (
@@ -463,7 +464,7 @@ def document_file(
     held = {path: value.model_dump(mode="json") for path, value in document.differences.items()}
     patches: list[SetProjectValue | RemoveProjectValue] = [
         SetProjectValue(op="replace" if path in held else "add", path=pointer(("differences", path)), value=value)
-        for path, value in stored.items() if path not in held or not same_json(held[path], value)
+        for path, value in stored.items() if path not in held or content_key(held[path]) != content_key(value)
     ]
     patches += [RemoveProjectValue(op="remove", path=pointer(("differences", path))) for path in held if path not in stored]
     return StudioProjectFilePatch(address=address, patches=patches) if patches else None
