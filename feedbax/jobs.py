@@ -2259,15 +2259,12 @@ class JobService(PlanJobReader):
         than the one the attempt was admitted over, which then arrived after it. A job states what it was admitted
         over in its data (`attempt_predecessor`); for an attempt with no job here, ``over`` is what the caller's
         record states, such as a machine's delegation. An attempt with no such statement, admitted by an earlier
-        release or under another Host home, was admitted over none. No clock is compared. A job from before its Store's
-        conversion is not this Host's job: the attempt resumes from its entry, which the conversion restated."""
+        release or under another Host home, was admitted over none. No clock is compared."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
         rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
-        row = rows[0] if (
-            rows and is_studio_job(rows[0]) and rows[0]["project"] == project and not rows[0]["before_conversion"]
-        ) else None
+        row = rows[0] if rows and is_studio_job(rows[0]) and rows[0]["project"] == project else None
         if row is not None:
             if not row["request"].startswith("train:"):
                 raise _not_resumable(row["request"])

@@ -1,12 +1,14 @@
-"""Count what ladder step 19 will meet in a Host's record, and change nothing.
+"""Count what ladder step 19 will meet in a Host's record, or what it left, and change nothing.
 
 Run `uv run python -m scripts.host_census [host.sqlite]` from a Feedbax checkout. The record is the one Studio's
-Host keeps at `~/.feedbax/host/host.sqlite`, or a copy of it. The database is opened read-only; a record that has no
+Host keeps at `~/.feedbax/host/host.sqlite`, or a copy of it, before the step or after it: each question is asked in
+the form the record has. The database is opened read-only; a record that has no
 write-ahead log is opened as immutable, which creates no file beside it, so the Host should not be running on it.
 The output is plain text, one section for each question the step asks of the record:
 
 - what is there: size, tables, rows, the bytes each table and the columns of a job take;
-- the jobs: by project, state and kind; those not ended; those that may be resumed; those marked before a conversion;
+- the jobs: by project, state and kind; those not ended; those that may be resumed; those marked before a conversion
+  (before the step only);
 - the ended jobs: seen or not, by age; Dismiss's records of those no job has;
 - the errors a job holds: by code, whether the code is declared, and the keys of its record, with the sizes of the
   texts the conversion keeps as detail; the other places a failure is stored;
@@ -17,6 +19,7 @@ The output is plain text, one section for each question the step asks of the rec
 """
 
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 import argparse
 import sqlite3
@@ -31,7 +34,6 @@ KIND = """CASE json_extract(launch, '$.warm_entrypoint')
     WHEN 'feedbax.host.evaluate_worker:main' THEN 'evaluate'
     WHEN 'feedbax.host.light_worker:main' THEN 'light'
     ELSE coalesce(json_extract(launch, '$.warm_entrypoint'), 'command') END"""
-SEEN = "EXISTS (SELECT 1 FROM records WHERE records.key = 'activity/seen/' || jobs.id)"
 NOW_MS = "(SELECT max(coalesce(ended_at_ms, submitted_at_ms)) FROM jobs)"
 """The newest time the record holds, so that ages are the record's own and the same on every day it is read."""
 AGES = (("a day", 86_400_000), ("a week", 7 * 86_400_000), ("a month", 30 * 86_400_000), ("three months", 90 * 86_400_000))
@@ -58,7 +60,36 @@ def show(title: str, header: tuple[str, ...], rows: list[tuple]) -> None:
         print("  " + "  ".join(cell.rjust(width) if number and cell.replace(",", "").isdigit() else cell.ljust(width) for cell, width in zip(row, widths)))
 
 
+@dataclass(frozen=True, slots=True)
+class Form:
+    """The SQL by which a record, before step 19 or after it, states what the census asks of a job."""
+
+    jobs: str
+    """The jobs, each with its ``request``."""
+    seen: str
+    """Whether a job was seen."""
+    before_conversion: str
+    """Whether a job is marked as from before a conversion of a Store; always false after the step."""
+    columns: frozenset[str]
+    """The columns of a job."""
+    tables: frozenset[str]
+
+
+def form_of(db: sqlite3.Connection) -> Form:
+    columns = frozenset(name for _, name, *_ in db.execute("PRAGMA table_info(jobs)"))
+    tables = frozenset(name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+    return Form(
+        jobs="jobs" if "request" in columns else "(SELECT jobs.*, (SELECT min(request) FROM job_requests WHERE job = jobs.id) AS request FROM jobs) jobs",
+        seen="jobs.seen_at_ms IS NOT NULL" if "seen_at_ms" in columns else "EXISTS (SELECT 1 FROM records WHERE records.key = 'activity/seen/' || jobs.id)",
+        before_conversion="jobs.before_conversion" if "before_conversion" in columns else "0",
+        columns=columns, tables=tables,
+    )
+
+
 def census(db: sqlite3.Connection) -> None:
+    form = form_of(db)
+    SEEN, MARKED = form.seen, form.before_conversion
+
     def rows(sql: str, *params) -> list[tuple]:
         return db.execute(sql, params).fetchall()
 
@@ -76,15 +107,16 @@ def census(db: sqlite3.Connection) -> None:
     show("bytes of a job's columns", ("column", "total", "largest"), [
         (column, one(f"SELECT coalesce(sum(length({column})), 0) FROM jobs"), one(f"SELECT coalesce(max(length({column})), 0) FROM jobs"))
         for column in ("launch", "data", "outcome", "progress", "checkpoint", "phase", "event_error", "train_entry", "train_entry_error")
+        if column in form.columns
     ])
 
     show("jobs by project and state", ("project", "state", "jobs"), rows("SELECT project, state, count(*) FROM jobs GROUP BY 1, 2 ORDER BY 1, 3 DESC"))
     show("jobs by kind and state", ("kind", "state", "jobs"), rows(f"SELECT {KIND}, state, count(*) FROM jobs GROUP BY 1, 2 ORDER BY 1, 3 DESC"))
     show("jobs the step ends (not ended), and those that may be resumed", ("what", "jobs"), [
         ("not ended", one(f"SELECT count(*) FROM jobs WHERE state IN {LIVE}")),
-        ("not ended, before a conversion", one(f"SELECT count(*) FROM jobs WHERE state IN {LIVE} AND before_conversion")),
+        ("not ended, before a conversion", one(f"SELECT count(*) FROM jobs WHERE state IN {LIVE} AND {MARKED}")),
         ("resumable", one("SELECT count(*) FROM jobs WHERE resumable")),
-        ("marked before a conversion (deleted by the step)", one("SELECT count(*) FROM jobs WHERE before_conversion")),
+        ("marked before a conversion (deleted by the step)", one(f"SELECT count(*) FROM jobs WHERE {MARKED}")),
         ("continuing another attempt", one("SELECT count(*) FROM jobs WHERE continues IS NOT NULL")),
         ("continuing an attempt collected from another Host", one("SELECT count(*) FROM jobs WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL")),
         ("without a Store id", one("SELECT count(*) FROM jobs WHERE store_id IS NULL")),
@@ -93,9 +125,9 @@ def census(db: sqlite3.Connection) -> None:
 
     ended = f"state NOT IN {LIVE}"
     show("ended jobs, seen or not, by project", ("project", "seen", "unseen"), rows(
-        f"SELECT project, sum({SEEN}), sum(NOT {SEEN}) FROM jobs WHERE {ended} AND NOT before_conversion GROUP BY 1 ORDER BY 1"
+        f"SELECT project, sum({SEEN}), sum(NOT {SEEN}) FROM jobs WHERE {ended} AND NOT {MARKED} GROUP BY 1 ORDER BY 1"
     ))
-    show("ended jobs by how long before the newest they ended", ("ended within", "seen", "unseen"), age_rows(db, ended))
+    show("ended jobs by how long before the newest they ended", ("ended within", "seen", "unseen"), age_rows(db, form, ended))
     show("records", ("kind", "rows"), rows(
         """SELECT CASE WHEN key LIKE 'activity/seen/%' THEN 'seen' ELSE substr(key, 1, instr(key || '/', '/') - 1) END, count(*)
            FROM records GROUP BY 1 ORDER BY 2 DESC"""
@@ -116,8 +148,14 @@ def census(db: sqlite3.Connection) -> None:
     ))
     show("other places a failure is stored", ("where", "rows", "bytes"), [
         ("jobs.event_error", one("SELECT count(*) FROM jobs WHERE event_error IS NOT NULL"), one("SELECT coalesce(sum(length(event_error)), 0) FROM jobs")),
-        ("jobs.train_entry_error", one("SELECT count(*) FROM jobs WHERE train_entry_error IS NOT NULL"), one("SELECT coalesce(sum(length(train_entry_error)), 0) FROM jobs")),
-        ("completion_rejections", one("SELECT count(*) FROM completion_rejections"), one("SELECT coalesce(sum(length(error)), 0) FROM completion_rejections")),
+        *(
+            [("jobs.train_entry_error", one("SELECT count(*) FROM jobs WHERE train_entry_error IS NOT NULL"), one("SELECT coalesce(sum(length(train_entry_error)), 0) FROM jobs"))]
+            if "train_entry_error" in form.columns else []
+        ),
+        *(
+            [("completion_rejections", one("SELECT count(*) FROM completion_rejections"), one("SELECT coalesce(sum(length(error)), 0) FROM completion_rejections"))]
+            if "completion_rejections" in form.tables else []
+        ),
         ("events of kind 'terminal' with an error", one("SELECT count(*) FROM events WHERE kind='terminal' AND json_type(data, '$.error') IS NOT NULL"), one("SELECT coalesce(sum(length(data)), 0) FROM events WHERE kind='terminal' AND json_type(data, '$.error') IS NOT NULL")),
     ])
 
@@ -134,14 +172,14 @@ def census(db: sqlite3.Connection) -> None:
     show("jobs with no events", ("jobs",), [(one("SELECT count(*) FROM jobs WHERE NOT EXISTS (SELECT 1 FROM events WHERE events.job = jobs.id)"),)])
 
     show("attempts per request (jobs sharing a Store and a request)", ("attempts", "requests"), rows(
-        "SELECT n, count(*) FROM (SELECT count(*) AS n FROM jobs GROUP BY coalesce(store_id, project), request) GROUP BY 1 ORDER BY 1"
+        f"SELECT n, count(*) FROM (SELECT count(*) AS n FROM {form.jobs} GROUP BY coalesce(store_id, project), request) GROUP BY 1 ORDER BY 1"
     ))
     show("attempts per address (jobs recorded for a project, Store and run key)", ("attempts", "addresses"), rows(
         "SELECT n, count(*) FROM (SELECT count(*) AS n FROM attempt_addresses GROUP BY project, root, address) GROUP BY 1 ORDER BY 1"
     ))
     show("addresses whose current request names no attempt", ("addresses",), [(one(
-        """SELECT count(*) FROM address_requests a WHERE NOT EXISTS (
-               SELECT 1 FROM attempt_addresses t JOIN jobs ON jobs.id = t.job
+        f"""SELECT count(*) FROM address_requests a WHERE NOT EXISTS (
+               SELECT 1 FROM attempt_addresses t JOIN {form.jobs} ON jobs.id = t.job
                WHERE t.project = a.project AND t.root = a.root AND t.address = a.address AND jobs.request = a.request)"""
     ),)])
 
@@ -155,17 +193,17 @@ def census(db: sqlite3.Connection) -> None:
     show("deferred reuses", ("policy", "confirmed", "rows"), rows("SELECT policy, confirmed, count(*) FROM deferred_reuses GROUP BY 1, 2"))
     show("other tables that grow with use", ("table", "rows"), [
         (table, one(f'SELECT count(*) FROM "{table}"')) for table in ("submissions", "publications", "evaluation_points", "live_evaluations", "memory_claims", "viewer_holds", "conversions")
-        if table in tables
+        if table in form.tables
     ])
 
 
-def age_rows(db: sqlite3.Connection, ended: str) -> list[tuple]:
+def age_rows(db: sqlite3.Connection, form: Form, ended: str) -> list[tuple]:
     cases = " ".join(f"WHEN {NOW_MS} - ended_at_ms <= {span} THEN {number}" for number, (_, span) in enumerate(AGES))
     labels = [label for label, _ in AGES] + ["older"]
     found = {
         bucket: (seen, unseen) for bucket, seen, unseen in db.execute(
-            f"""SELECT CASE {cases} ELSE {len(AGES)} END, sum({SEEN}), sum(NOT {SEEN}) FROM jobs
-                WHERE {ended} AND NOT before_conversion AND ended_at_ms IS NOT NULL GROUP BY 1"""
+            f"""SELECT CASE {cases} ELSE {len(AGES)} END, sum({form.seen}), sum(NOT {form.seen}) FROM jobs
+                WHERE {ended} AND NOT {form.before_conversion} AND ended_at_ms IS NOT NULL GROUP BY 1"""
         )
     }
     return [(label, *found.get(number, (0, 0))) for number, label in enumerate(labels)]

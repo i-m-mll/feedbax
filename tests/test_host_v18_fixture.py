@@ -85,7 +85,7 @@ def test_the_dump_loads_and_keeps_every_job_not_from_before_a_conversion_that_na
     host = Store(restored(tmp_path))
     with closing(host.db):
         jobs = host.jobs(project=None, request=None, job_id=None, include_launch=False)
-    assert {job["state"] for job in jobs} == STATES
+    assert {job["state"] for job in jobs} == STATES - {"queued", "assigned", "running", "stopping"}
     assert len(jobs) == 35
 
 

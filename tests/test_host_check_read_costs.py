@@ -5,14 +5,12 @@ they return, not the project's other jobs, however large their launches, nor the
 """
 
 from collections import Counter
-from contextlib import closing
 import json
 import sqlite3
 
 import pytest
 
 from feedbax.desktop.release import AppPaths
-from feedbax.host import ladder
 from feedbax.host.store import Store
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -21,7 +19,7 @@ from tests.support.inline_host import inline_host_at
 from tests.support.open_requests import CountedHost
 from tests.support.asking_makes_current import saved_responses
 from tests.support.train_dataset_inputs import run_budgets
-from tests.support.host_rows import job_rows, request_column
+from tests.support.host_rows import job_rows
 
 pytestmark = pytest.mark.count
 
@@ -118,18 +116,6 @@ def test_the_check_read_does_not_grow_with_other_jobs_or_earlier_submissions(sav
     assert sqlite3.connect(database).execute("SELECT count(*) FROM attempt_addresses").fetchone()[0] == addresses
     # An index one level deeper may add a step; a step per added job is a scan.
     assert after - before < OUTSIDE // 10, (before, after)
-
-
-def test_an_older_host_database_gains_the_addresses_its_submissions_recorded(saved):
-    """Caught: a Host upgraded from before the address record shows no earlier attempt at its authored row."""
-    database, arguments = saved
-    _, shown = _counted(database, arguments)
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute("DROP TABLE attempt_addresses")
-        with request_column(db):
-            ladder.STEPS[0](db)
-    _, upgraded = _counted(database, arguments)
-    assert upgraded["attempt_addresses"] == shown["attempt_addresses"] != {}
 
 
 def _earlier_attempts(database, requests, attempts: int) -> None:

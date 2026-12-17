@@ -37,7 +37,7 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host.job_requests import sole_request
-from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
+from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError, refused_error
@@ -313,7 +313,6 @@ class Host:
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
         self.database = root / "host.sqlite"
         self.writer = ThreadPoolExecutor(1, thread_name_prefix="feedbax-host-writer")
-        self.unreadable_stores: set[str] = set()
         try:
             self.store = self.writer.submit(self._open_store).result()
             self.database_identity = _identity(self.database)
@@ -373,10 +372,6 @@ class Host:
         try:
             if ended := store.settle_place(self.root):
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
-            # The record of each converted Store's conversion the Host has settled, by the Store's key.
-            self.conversions = conversions.settled(store.db)
-            self._settle_reached(store.db, conversions.unfinished_roots(store.db))
-            self.queued_stores = conversions.QueuedStores(store.db)
             settle_custody(store, self.deliveries)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
@@ -1103,7 +1098,6 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
-        self._settle_reached(self.store.db, self.queued_stores.roots())
         for stopped in self.store.stopping_live_evaluations():
             stop = self._paths(stopped, delivery=0)["stop_file"]
             if not stop.exists():
@@ -1361,8 +1355,6 @@ class Host:
             permit()
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
-        for root in _named_roots(op, message):
-            await self._settle_conversion(root)
         if operation.writes:
             write = _WRITERS[op](self, message, fence) if op in _WRITERS else partial(self._store_write, op, message)
 
@@ -1394,40 +1386,6 @@ class Host:
                 return await self._shutdown(**message)
             case _:
                 return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
-
-    async def _settle_conversion(self, root: str) -> None:
-        """Settle the conversion of the Store at ``root`` before a call reads or writes it, when its record is not the
-        one the Host settled."""
-        found = await asyncio.to_thread(conversions.recorded_conversion, root)
-        if found is None or self.conversions.get(found[0]) == found[1]:
-            return
-        await self._write("settle_conversion", lambda: self._settle(self.store.db, root))
-
-    def _settle(self, db: sqlite3.Connection, root: str) -> None:
-        """Settle the conversion of the Store at ``root``, on the writer thread."""
-        self._settled(db, root, conversions.settle_conversion(db, root))
-
-    def _settle_reached(self, db: sqlite3.Connection, roots: list[str]) -> None:
-        """Settle the Stores at ``roots``, which job rows name, without converting them, on the writer thread. A Store
-        this release cannot read is logged once and its rows are left."""
-        for root in roots:
-            ended = conversions.settle_reached(db, root)
-            if isinstance(ended, conversions.StoreUnreadable):
-                if root not in self.unreadable_stores:
-                    self.unreadable_stores.add(root)
-                    _log.warning(
-                        "Host database: left the jobs of the Store at %s, which is unreadable: %s",
-                        root, ended.reason,
-                    )
-                continue
-            self._settled(db, root, ended)
-
-    def _settled(self, db: sqlite3.Connection, root: str, ended: int | None) -> None:
-        if ended is None:
-            return
-        self.conversions = conversions.settled(db)
-        if ended:
-            _log.info("Host database: ended %d jobs from before the conversion of the Store at %s.", ended, root)
 
     def _admit(self, message: dict, **context) -> dict:
         if self.exiting or any(

@@ -19,7 +19,6 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec, ReportRequestSpec
 from feedbax.dataset import Dataset, Variable
-from feedbax.host import ladder
 from feedbax.host.protocol import Edge, Job, Launch, LIGHT_ENTRYPOINT
 from feedbax.host.records import AdmissionItem, DeferredReuse
 from feedbax.host.store import Store
@@ -171,39 +170,6 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert [row["id"] for row in store.ready()] == [dependent.id]
         reader = store.get(dependent.id)
         assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
-        if action == "reuse":
-            # An earlier release made the retained attempt's row as one collected from another Host; step 9 deletes
-            # it, and its reader binds to the reservation's receipt. Version 8 keyed a job by the Store's own id;
-            # step 13 joins that to the path.
-            with store.db:
-                store.db.execute(
-                    "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
-                )
-                store.db.execute("DROP TABLE conversions")
-                store.db.execute("ALTER TABLE jobs DROP COLUMN before_conversion")
-                store.db.execute("DROP INDEX jobs_by_collected_resume")
-                store.db.execute("DROP INDEX jobs_by_store_state")
-                store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
-                store.db.execute("DROP TABLE job_reads")
-                store.db.execute("ALTER TABLE jobs DROP COLUMN resumable")
-                store.db.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
-                store.db.execute("UPDATE jobs SET request=(SELECT request FROM job_requests WHERE job=jobs.id)")
-                store.db.execute("DROP TABLE job_requests")
-                store.db.execute("CREATE INDEX jobs_by_request ON jobs(request, seq)")
-                store.db.executescript(ladder._STEP_1_INDEXES)
-                store.db.execute("ALTER TABLE jobs DROP COLUMN bound_inputs_sha256")
-                store.db.execute("ALTER TABLE jobs ADD COLUMN train_entry_error TEXT")
-                store.db.execute(
-                    "CREATE TABLE completion_rejections (job TEXT NOT NULL, anchor TEXT NOT NULL, candidate TEXT NOT NULL,"
-                    " stage TEXT NOT NULL, error TEXT NOT NULL, PRIMARY KEY (job, anchor, candidate, stage))"
-                )
-                store.db.execute("PRAGMA user_version=8")
-                store.db.execute("UPDATE jobs SET store_id=? WHERE store_id IS NOT NULL", (blobs.read_stored_id(),))
-            store.db.close()
-            store = Store(path)
-            assert store.get(old_plot.id) is None and store.get(new_plot.id)["state"] == "reused"
-            reader = store.get(dependent.id)
-            assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
     elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:
