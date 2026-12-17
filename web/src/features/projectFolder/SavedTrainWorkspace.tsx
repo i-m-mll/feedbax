@@ -1,3 +1,4 @@
+import { ProjectStateContext } from '@/project/projectState';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { stepAddressId } from './planSteps';
 import { resultsRead, type EvaluationRow, type ShownPlan } from './shownPlan';
@@ -102,7 +103,7 @@ import { useStoreCollection } from './storeCollection';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
-import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, patchedStep, PlanViews, planVariants, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, drawnPlanView, patchedStep, PlanViews, planVariants, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { savedRunId, sharesOf } from './planShares';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
@@ -566,7 +567,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
    * The run the window draws the step's views of: of the drawn plan, which draws a pending step from an earlier plan, so
    * the views stay while the saved revision's plan has yet to name the run.
    */
-  const drawnRun = pickedRow(drawnStepPlan(plans.drawn, variant, step?.id)).row?.key ?? namedRow?.key;
+  const drawnRun = pickedRow(plans.drawn.plan).row?.key ?? namedRow?.key;
   /** The runs the shown plan names for a step, as last rendered; a held gesture reads them when it runs. */
   const shownRuns = useRef<(id: string) => StudioSavedTrainKey[]>(undefined);
   shownRuns.current = (id) => shown?.window_map?.rows.filter(({ key }) => key.step === id).map(({ key }) => key) ?? [];
@@ -2410,7 +2411,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       connect: connectSteps,
     } : undefined,
     wireMenu: wireCommands,
-    plan: mapPlan, state, problemSteps, rename: renameStep, onEnterStep: enterStep, stepMenu: stepCommands,
+    plan: mapPlan, variant: variant ?? '', state, problemSteps, rename: renameStep, onEnterStep: enterStep, stepMenu: stepCommands,
     onSelectionChange: (value: PipelineSelectionState) => {
       setResultAttempt(undefined);
       setProblemReveal(undefined);
@@ -2553,6 +2554,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ])} />;
 
   return (
+    <ProjectStateContext.Provider value={plans.state}>
     <RunRemovalContext.Provider value={runRemoval.confirm}><AskStoreContext.Provider value={askStore}>
     <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureDrawnFrom }}>
       <ProjectWindow
@@ -3000,6 +3002,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       {storeCollection.dialog}
       {choiceMenu.menu}
     </FigureClockContext.Provider></AskStoreContext.Provider></RunRemovalContext.Provider>
+    </ProjectStateContext.Provider>
   );
 }
 

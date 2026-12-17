@@ -51,9 +51,9 @@ const at = (ops: readonly Op[], part: Part, step: number, position: number) =>
   ops.filter((op) => op.part === part && op.step === step && op.position <= position).at(-1)?.state;
 
 function incoming(step: number, state: State): Incoming {
-  if (state.kind === 'failed') return { kind: 'failed', defect: state.defect };
+  if (state.kind === 'failed') return { kind: 'failed', revision: 'r', defect: state.defect };
   const items = [...state.runs].map(([row, token]) => ({ key: key(step, row), token }));
-  return { kind: 'part', held: { part: state.num, rows: items, map: { requests: items.map((item) => ({ ...item })) } } };
+  return { kind: 'part', revision: 'r', held: { part: state.num, rows: items, map: { requests: items.map((item) => ({ ...item })) } } };
 }
 
 /** What the entries ought to hold and how many times each was told of a change, worked out from the journal alone. */
@@ -128,8 +128,7 @@ describe('ProjectState', () => {
     const next = random(seed);
     const length = 24;
     const ops = journal(next, length);
-    const requests: string[][] = [];
-    const state = new ProjectState((names) => requests.push(names.map(nameId)));
+    const state = new ProjectState();
     const model = new Model();
     const calls = new Map<string, number>();
     const everyName: Name[] = parts.flatMap((part) => addresses.flatMap((address, step) => [
@@ -158,17 +157,14 @@ describe('ProjectState', () => {
           const value = at(ops, delivery.reply, step, delivery.at);
           return value ? [{ address, incoming: incoming(step, value) }] : [];
         });
-        state.read(delivery.reply, steps, addresses, cursor(delivery.at));
+        state.read(delivery.reply, steps.map((step) => ({ ...step, position: cursor(delivery.at) })), addresses);
         addresses.forEach((_, step) => {
           const value = at(ops, delivery.reply, step, delivery.at);
           if (value) model.deliver(delivery.reply, step, value, delivery.at, 'read');
         });
       } else {
-        const before = requests.length;
-        state.readAgain();
-        const names = model.readAgain();
-        expect(requests.length - before).toBe(names.length ? 1 : 0);
-        if (names.length) expect([...requests.at(-1)!].sort()).toEqual([...names].sort());
+        const read = state.readAgain().map(nameId);
+        expect(read.sort()).toEqual(model.readAgain().sort());
       }
       expect(Object.fromEntries(calls)).toEqual(Object.fromEntries(model.told));
     }

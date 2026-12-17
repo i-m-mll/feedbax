@@ -316,6 +316,8 @@ interface PlanLookups {
   authoredAxes(step: string): NonNullable<NonNullable<Project['steps']>[string]['sweep']>['axes'] | undefined;
   /** The Problems on the step that name no variant, as JSON. */
   sharedProblems(step: string): string;
+  /** Whether the variant names step `step`. */
+  knows(step: string): boolean;
 }
 
 const runNames = ofShare(({ map }) => new Map(map.rows.map(({ key, name }) => [savedRunId(key), name])));
@@ -343,6 +345,7 @@ function planLookups(project: Project, names: VariantNames, saved: ShownPlan, sc
       const shared = header.problems.filter(({ at }) => at?.step === id && at.variant == null);
       return shared.length ? JSON.stringify(shared) : '';
     },
+    knows: (id) => named.steps[id] !== undefined,
   };
 }
 
@@ -367,7 +370,7 @@ interface StepDrawing {
 }
 
 /** Each share's drawing, with what it read of the rest of the plan: it stands while that is answered the same. */
-const drawings = new WeakMap<ShownShare, StepDrawing & { readonly lookups: readonly Lookup[] }>();
+const drawings = new WeakMap<ShownShare, StepDrawing & { readonly lookups: readonly Lookup[]; readonly earlier: boolean }>();
 
 /**
  * The views a window has drawn. A step whose share and whose names are unchanged keeps its view, the same object, and
@@ -377,15 +380,15 @@ export class PlanViews {
   private steps = new Map<string, StepDrawing>();
   private plans = new Map<string, { readonly parts: readonly StepDrawing[]; readonly view: PlanView }>();
 
-  /** The drawing of `share`, a step of the plan `lookups` reads. */
-  step(share: ShownShare, lookups: PlanLookups): StepDrawing {
+  /** The drawing of `share`, a step of the plan `lookups` reads, or of an earlier revision when `earlier`. */
+  step(share: ShownShare, lookups: PlanLookups, earlier = false): StepDrawing {
     const held = drawings.get(share);
-    if (held?.lookups.every((lookup) => asked(lookups, lookup) === lookup.answer)) return held;
+    if (held?.earlier === earlier && held.lookups.every((lookup) => asked(lookups, lookup) === lookup.answer)) return held;
     const made = new Map<string, Lookup>();
-    const drawn = stepDrawing(share, noting(lookups, made));
+    const drawn = stepDrawing(share, noting(lookups, made), earlier);
     const { id } = drawn.step;
     const { step, edges } = replaceEqualDeep(this.steps.get(id), drawn) as StepDrawing;
-    const drawing = { step, edges, lookups: [...made.values()] };
+    const drawing = { step, edges, lookups: [...made.values()], earlier };
     this.steps.set(id, drawing);
     drawings.set(share, drawing);
     return drawing;
@@ -423,26 +426,31 @@ export function projectWindowPlan(
 
 function planDrawings(
   project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null, views: PlanViews,
+  earlier: (id: string) => boolean = () => false,
 ): readonly StepDrawing[] {
   const scope = variant ?? planVariants(saved)[0] ?? null;
   if (!saved || scope === null) return [];
   const lookups = planLookups(project, names, saved, scope);
-  return [...sharesOf(saved).steps.values()].flatMap((share) =>
-    share.map.steps[0]?.variant === scope ? [views.step(share, lookups)] : []);
+  return [...sharesOf(saved).steps].flatMap(([id, share]) =>
+    share.map.steps[0]?.variant === scope ? [views.step(share, lookups, earlier(id))] : []);
 }
 
-/** The view of one step and of the edges into it, from its share and what `plan` answers of the rest. */
-function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
+/**
+ * The view of one step and of the edges into it, from its share and what `plan` answers of the rest. A step of an
+ * earlier revision, still pending in this one, draws no reference to a step or run this revision does not have.
+ */
+function stepDrawing(share: ShownShare, plan: PlanLookups, earlier = false): StepDrawing {
   const { map } = share;
   const [projected] = map.steps;
   const { step_id: id, variant: scope, kind, group } = projected;
   const resultsOf = runResults(share, plan.notice);
   const evaluations = new Map(map.evaluations.map((row) => [savedRunId(row.key), row]));
   const subjects = new Map(map.evaluations.flatMap(({ bound_subject: subject }) => subject ? [[subject.key, subject] as const] : []));
+  const knownRun = (key: SavedTrainRow['key']) => plan.knows(key.step)
+    ? plan.runName(stepAddressId(key.variant, key.step), savedRunId(key)) : undefined;
   const rowName = (key: SavedTrainRow['key']) => {
-    const run = savedRunId(key);
-    const name = plan.runName(stepAddressId(key.variant, key.step), run);
-    if (name === undefined) throw new Error(`The plan has no run ${run}.`);
+    const name = knownRun(key);
+    if (name === undefined) throw new Error(`The plan has no run ${savedRunId(key)}.`);
     return name;
   };
   const sourceStep = projected.inputs.find((input) => input.id === 'subject')?.source_step_id;
@@ -482,13 +490,17 @@ function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
         return { label, members: ranks.map((key, index) => {
           const bound = subjects.get(key);
           const rank = index + 1;
-          return { id: key, label: bound ? studioFormat('boundRankedMember', {
-            rank, producer: rowName({ variant: bound.variant, row: bound.row, step: producer }),
-          }) : studioFormat('rankedMember', { rank }) };
+          const named = bound && (earlier ? knownRun : rowName)({ variant: bound.variant, row: bound.row, step: producer });
+          return { id: key, label: named !== undefined ? studioFormat('boundRankedMember', { rank, producer: named })
+            : studioFormat('rankedMember', { rank }) };
         }) };
       });
     }
-    return subset.members?.length ? [{ members: subset.members.map((key) => ({ id: savedRunId(key), label: rowName(key) })) }] : undefined;
+    const members = subset.members?.flatMap((key) => {
+      const label = earlier ? knownRun(key) : rowName(key);
+      return label === undefined ? [] : [{ id: savedRunId(key), label }];
+    });
+    return members?.length ? [{ members }] : undefined;
   }
   const authoredAxes = plan.authoredAxes(id);
   const optional = Object.entries(authoredAxes ?? {}).flatMap(([axis, read]) => read && 'optional' in read && read.optional ? [axis] : []);
@@ -502,7 +514,7 @@ function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
   const carries = new Map<string, Set<string>>();
   const shared = plan.sharedProblems(id);
   const stepProblems = [...shared ? JSON.parse(shared) as Refusal[] : [], ...map.problems];
-  const inputs = projected.inputs.map((input): PlanStepView['inputs'][number] => ({
+  const inputs = projected.inputs.filter((input) => !earlier || plan.knows(input.source_step_id)).map((input): PlanStepView['inputs'][number] => ({
     id: input.id, sourceStepId: input.source_step_id, sourceLabel: plan.stepName(input.source_step_id),
     ...input.definition && { definition: true },
     subset: input.subset ? {
@@ -524,7 +536,7 @@ function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
   const runs = map.rows.map((row): PlanRunView => {
     const values: Record<string, string> = {};
     const model = modelOf(row);
-    if (model !== undefined && !(gatheredModelAxis in row.coordinates)) {
+    if (model !== undefined && !(gatheredModelAxis in row.coordinates) && (!earlier || plan.knows(model))) {
       modelAxis.set(model, plan.stepName(model));
       values[gatheredModelAxis] = model;
     }
@@ -561,7 +573,8 @@ function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
       : row.reason ?? undefined;
     const results = resultsOf(run);
     const rowProblems = stepProblems.filter(({ at }) => at?.row == null || at.row === row.key.row);
-    const blocking = rowProblems.flatMap((problem) => problem.code === 'blocked_input' ? [problem.blocked_by] : [])[0];
+    const blocking = rowProblems.flatMap((problem) => problem.code === 'blocked_input' &&
+      (!earlier || knownRun(problem.blocked_by) !== undefined) ? [problem.blocked_by] : [])[0];
     /** A run's own problems; the run it waits on is its link, `blockedBy`. */
     const problems = rowProblems.filter(({ code }) => code !== 'blocked_input');
     const rank = evaluation?.subject_rank_key;
@@ -619,24 +632,19 @@ function stepDrawing(share: ShownShare, plan: PlanLookups): StepDrawing {
   return { step: view, edges };
 }
 
-/** One revision's drawing: its plan, with the project and the names that plan was compiled from. */
-export interface PlanSource {
-  readonly plan: ShownPlan | undefined;
-  readonly project: Project;
-  readonly names: VariantNames;
-}
-
-/** A step pending in the drawn revision: how it is marked, and the drawing of another plan it is drawn from, if any. */
+/** A step pending in the drawn revision: drawn from an earlier revision (`earlier`), or from no compile of its own (`first`). */
 export interface PendingStep {
   readonly mark: RegionPending;
-  readonly source?: PlanSource;
 }
 
 /**
- * What the window draws: one revision's plan without its pending steps, and each pending step, by `stepAddressId`.
- * A pending step with no source is drawn from its files by the caller.
+ * What the window draws: a plan, with the project and names of the saved revision, and its pending steps by
+ * `stepAddressId`. A pending step the plan does not hold is drawn from its files by the caller.
  */
-export interface DrawnPlan extends PlanSource {
+export interface DrawnPlan {
+  readonly plan: ShownPlan | undefined;
+  readonly project: Project;
+  readonly names: VariantNames;
   readonly pending: ReadonlyMap<string, PendingStep>;
 }
 
@@ -655,30 +663,14 @@ export function patchedStep(step: PlanStepView, patch: Partial<PlanStepView>): P
   return held.view;
 }
 
-/** The plan `drawn` holds of `step` of `variant`: its source's while the step is pending, else its own. */
-export function drawnStepPlan(drawn: DrawnPlan, variant: string | null, step: string | undefined): ShownPlan | undefined {
-  const source = variant === null || step === undefined ? undefined : drawn.pending.get(stepAddressId(variant, step))?.source;
-  return (source ?? drawn).plan;
-}
-
-/**
- * The view of `drawn` for `variant`: its own plan's, joined with each pending step's view in the plan it is drawn
- * from, and the edges into that step there. Such a step keeps its label and group from the drawn revision's files.
- */
+/** The view of `drawn` for `variant`; each step still pending from an earlier revision keeps its group from the files. */
 export function drawnPlanView(drawn: DrawnPlan, variant: string | null, views = new PlanViews()): PlanView {
   const scope = variant ?? planVariants(drawn.plan)[0] ?? null;
-  const own = planDrawings(drawn.project, drawn.names, drawn.plan, scope, views);
+  const earlier = (id: string) => drawn.pending.get(id)?.mark === 'earlier';
+  const own = planDrawings(drawn.project, drawn.names, drawn.plan, scope, views, earlier);
   if (scope === null || !drawn.pending.size) return views.plan('', own);
-  const sources = new Set([...drawn.pending.values()].flatMap(({ source }) => source ? [source] : []));
-  const named = variantNames(drawn.names, scope);
-  return views.plan('', [...own, ...[...sources].flatMap((source) =>
-    planDrawings(source.project, source.names, source.plan, scope, views).flatMap((drawing) => {
-      const { id } = drawing.step;
-      if (drawn.pending.get(stepAddressId(scope, id))?.source !== source) return [];
-      return [{ edges: drawing.edges, step: patchedStep(drawing.step, {
-        label: nameIn(named.steps, id), group: drawn.project.steps?.[id]?.group,
-      }) }];
-    }))]);
+  return views.plan('', own.map((drawing) => earlier(stepAddressId(scope, drawing.step.id))
+    ? { ...drawing, step: patchedStep(drawing.step, { group: drawn.project.steps?.[drawing.step.id]?.group }) } : drawing));
 }
 
 /** The step's runs by state, of those that count; none while any run's results are unread. */
