@@ -48,7 +48,7 @@ test('freezes one measured selection of a listed Evaluate subject and leaves the
   await close();
   await expect(rule(2)).toHaveCount(0);
 
-  const preparing = mutation('POST', path + '/authoring/subset-to-rows');
+  const preparing = mutation('POST', path + '/op/prepareSubsetToRows');
   const saving = mutation('PATCH', path);
   await (await menu(0)).click();
   expect((await preparing).request().postDataJSON()).toMatchObject({ step: 'baseline', input: 'subject.0' });

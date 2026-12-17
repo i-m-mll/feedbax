@@ -44,7 +44,7 @@ def shipped_replay(inline_host, tmp_path, monkeypatch, request):
         return response.json()
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = require(client.get(url))["revision"]
+        revision = require(client.post(url + "/op/readProject", json={}))["revision"]
         start = require(client.post(f"{url}/train-runs", json={
             "revision": revision, "token": token(project),
             "run_keys": [key | {"step": "train"}, key],

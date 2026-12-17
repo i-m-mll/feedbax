@@ -108,8 +108,8 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkey
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"
-        revision = client.get(route).json()["revision"]
-        response = client.post(f"{route}/authoring/analyze", json={
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
+        response = client.post(f"{route}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "recorded", "row": "default"},
         })
     assert response.status_code == 200, response.text
@@ -173,8 +173,8 @@ def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"
-        revision = client.get(route).json()["revision"]
-        response = client.post(f"{route}/authoring/analyze", json={
+        revision = client.post(route + "/op/readProject", json={}).json()["revision"]
+        response = client.post(f"{route}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "compare", "row": "default"},
         })
     assert response.status_code == 200, response.text

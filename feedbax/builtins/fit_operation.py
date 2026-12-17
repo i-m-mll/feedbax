@@ -20,9 +20,10 @@ SCHEMA = "feedbax.analysis.fit.v1"
 _STATIC = {"feedbax": {"static": True}}
 _FLOAT = FieldDescriptor(dims=(), dtype="float")
 _INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selected_variables={"y": _FLOAT},
     selectors={
-        "over": "dimension", "x": DependentDatasetSelector(setting="over", selector="field"), "features": "dimension",
+        "over": "dimension", "x": DependentDatasetSelector(kind="by_setting", setting="over", selector="field"), "features": "dimension",
     },
     reads_across=ReadsAcross(settings=("over", "features"), accepts_counts=True),
 )

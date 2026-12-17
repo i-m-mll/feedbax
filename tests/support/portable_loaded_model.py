@@ -34,7 +34,7 @@ def expect(response, status=200):
 
 def load(client, project, raw, *, name="portable", model="point-mass", revision=None):
     url = f"/api/projects/{project}"
-    revision = revision or expect(client.get(url))["revision"]
+    revision = revision or expect(client.post(url + "/op/readProject", json={}))["revision"]
     return client.post(f"{url}/loaded-models/import", params={
         "revision": revision, "name": name, "model": model,
     }, content=raw, headers={"Content-Type": "application/octet-stream"})

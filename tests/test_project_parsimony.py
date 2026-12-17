@@ -32,7 +32,6 @@ from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.contracts.project_storage import stored_keyed_collection, stored_project_value, write_project_file
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.store_collection import COLLECTION_LIST_SCHEMA, CollectionList
 from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
@@ -55,6 +54,9 @@ from feedbax.training.methods import TrainingMethodRegistry, TrainingState, regi
 from feedbax.web import app as studio_app
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
+from tests.support.harness_fixtures import (
+    ANALYSIS, DOCUMENT_FIXTURES, FIGURE, METHOD, MODEL, SHA, STEP_FIXTURES, TASK,
+)
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 from tests.support.project_files import changing
 from tests.support import project_parsimony as parsimony
@@ -62,130 +64,6 @@ from tests.support.project_parsimony import _meaning, read, verify_essential_key
 from tests.support.saved_project import save_project
 from tests.support.refusals import placed
 
-_SHA = "d" * 64
-_OBJECT = {"sha256": _SHA, "size_bytes": 42}
-_TASK = {
-    "id": "task", "variables": {}, "signals": {}, "fixed_steps": None,
-    "epochs": {"trial": {"label": "Trial", "end": {"kind": "length", "length": "1 st"}}},
-}
-_FIGURE = {
-    "data": ["summary"], "theme": "plotly_white",
-    "layout": {"velocity": {"row": 1, "col": 1}, "markers": {"row": 1, "col": 2}},
-    "layers": {
-        "mean": {"mark": "line", "role": "summary", "panel": "velocity", "encode": {"x": "time", "y": "mean"}},
-        "bounds": {
-            "mark": "band", "role": "summary", "panel": "velocity", "style": {"band_alpha": 0.2},
-            "encode": {"x": "time", "y": "mean", "lower": "lower", "upper": "upper"},
-        },
-        "zero": {"mark": "rule", "role": "summary", "panel": "markers", "encode": {"axis": "x", "at": 0.0}},
-    },
-}
-_TIME = "200 ms"
-_MODEL = {
-    "step_seconds": "0.01 s", "ports": {}, "interior": {"components": {
-        "cell": {"kind": "leaf", "label": "Cell", "type": "feedbax.VanillaRNN", "fields": {"hidden_size": 4, "tau": _TIME}},
-    }},
-}
-_METHOD = "feedbax.supervised_gradient"
-_TRAIN_SETTINGS = {
-    "grad_clip": 1.0,
-    "optimizer": {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.01}, "b1": 0.9},
-}
-_ANALYSIS = {
-    "inputs": {"states": {"kind": "dataset", "cardinality": "many"}, "adversary": {"kind": "definition"}},
-    "operations": {"summary": {
-        "label": "Velocity", "operation": "feedbax.summarize",
-        "params": {
-            "ddof": 0, "bounds_scale": {"of": "adversary", "value": "settings.grad_clip"},
-            "variable": "parallel_velocity", "over": ["trial"],
-        },
-        "inputs": {"dataset": {"input": "states"}}, "keep": False,
-    }},
-    "views": {
-        "profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}},
-        "table": {"label": "Velocity by condition", "table": {
-            "rows": ["condition"],
-            "columns": [
-                {"value": "condition", "header": None, "format": None},
-                {"value": "mean", "header": "Velocity", "format": ".2f"},
-            ],
-            "select": {},
-        }, "inputs": {"summary": {"element": "summary", "product": "summary"}}},
-    },
-}
-_COMPOSITE = {
-    "inputs": {"states": {"kind": "dataset"}},
-    "operations": {"align": {
-        "label": "Align", "operation": "feedbax.summarize", "params": {"variable": "velocity", "over": ["trial"], "ddof": 0},
-        "inputs": {"dataset": {"input": "states"}}, "keep": True,
-    }},
-    "outputs": {"aligned": {"element": "align", "product": "summary"}},
-}
-_COMPOSED_ANALYSIS = _ANALYSIS | {"operations": _ANALYSIS["operations"] | {
-    "inline": {
-        "base": {"inline": _COMPOSITE}, "inputs": {"states": {"input": "states"}}, "label": "Reach frame", "keep": False,
-    },
-    "named": {
-        "base": {"document": "fixture"}, "inputs": {"states": {"element": "inline", "product": "aligned"}},
-        "differences": {"/operations/align/params/over": {"value": ["condition"]}},
-    },
-    "packaged": {
-        "base": {"document": "feedbax.change-against-the-undisturbed-trial"},
-        "inputs": {"dataset": {"element": "inline", "product": "aligned"}},
-        "differences": {"/operations/change/params/pair_by": {"value": ["level"]}},
-    },
-}}
-"""An Analysis that places one composite inline, names another by document, and names one a package ships, each with
-its differences."""
-_REPORT = {
-    "title": "Report", "blocks": [
-        {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},
-        {"figure": "gains", "caption": None, "repeat": {"axis": "ensemble", "layout": "stacked"}},
-    ],
-    "completeness": "complete",
-}
-_DOCUMENT_FIXTURES = {
-    STORED_MODEL_DOCUMENT_SCHEMA_ID: _MODEL,
-    STORED_TASK_DOCUMENT_SCHEMA_ID: _TASK,
-    "feedbax.spec.python_task": {"type": REACHING_TASK, "params": {"n_steps": 50, "x": 0.15, "y": 0.0}},
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID: {"id": "score", "terms": {
-        "effort": {"enabled": True, "weight": 1, "measure": 2, "reduction": "mean"},
-    }},
-    "feedbax.spec.training_document": {
-        "method": _METHOD, "settings": _TRAIN_SETTINGS,
-        "training_config": {"batch_size": 128, "checkpoints": [{"at": 10}, {"every": 50, "from": 100}], "replicates": 1},
-    },
-    LOADED_MODEL_SCHEMA_ID: {
-        "model": {"document": "model"}, "model_revision": _OBJECT, "archive": None,
-        "weights": {"sha256": "e" * 64, "size_bytes": 54}, "encoding_sha256": "f" * 64,
-    },
-    "feedbax.set_document.v2": {"entries": {"nominal": {
-        "label": "Nominal",
-        "differences": {
-            "/interior/components/cell/fields/tau": {"value": _TIME},
-            "/interior/components/cell/fields/hidden_size": {"value": 4},
-        },
-        "training": {"/settings/grad_clip": {"value": 0.5}},
-    }}},
-    ANALYSIS_SCHEMA: _COMPOSED_ANALYSIS,
-    STORED_FIGURE_DOCUMENT_SCHEMA_ID: _FIGURE,
-    "feedbax.report_document.v1": _REPORT,
-    "subset": {"rule": "", "clauses": [{"noise": [{"id": "nominal", "label": "Nominal"}]}]},
-}
-
-_TRIALS = {"model": _MODEL, "task": _TASK, "objective": _DOCUMENT_FIXTURES[STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID]}
-_STEP_FIXTURES = {
-    "train": {"method": _METHOD, "training_config": {"n_batches": 3, "replicates": 1, "checkpoints": [{"at": 2}]},
-              "settings": _TRAIN_SETTINGS,
-              "trial_documents": _TRIALS | {"input_bindings": {}}},
-    "synthesize": _TRIALS | {"method": "feedbax.constant_parameters", "settings": {"value": 0.0}},
-    "evaluate": {"evaluation_type": ROLLOUT_TYPE, "params": {
-        "seed": 7, "trial_policy": "paired", "variation": [],
-        "trial_set": {"kind": "every_condition"},
-    }},
-    "analyze": _ANALYSIS,
-    "report": _REPORT,
-}
 
 
 def _variants(project: Project) -> dict[str, Project]:
@@ -250,7 +128,7 @@ def test_train_settings_rule_stays_compact_and_round_trips(tmp_path, sequence_me
             path, fields = "documents/training.json", ("payload", "settings", "prices")
         else:
             step = Step.model_validate({"label": "Train", "kind": "train", "base": {"inline": (
-                _STEP_FIXTURES["train"] | payload
+                STEP_FIXTURES["train"] | payload
             )}})
             project = Project(steps={"train": step})
             path, fields = "steps/train.json", ("base", "inline", "settings", "prices")
@@ -310,10 +188,11 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
     original = step.read_bytes()
     route = "/api/projects/sequence-fixture"
     with TestClient(studio_app.create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        snapshot = client.get(route).json()
+        snapshot = client.post(route + "/op/readProject", json={}).json()
         revision = snapshot["revision"]
         for field, invalid in (("knots", "linspace(-1, 1, 3)"), ("ratio", -1)):
-            refused = client.post(f"{route}/authoring/train/train", json={
+            refused = client.post(f"{route}/op/readTrainAuthoring", json={
+                "step": "train",
                 "revision": revision,
                 "change": {"field": f"/settings/prices/{field}", "value": invalid},
             })
@@ -328,7 +207,7 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             seeded["base"]["inline"]["settings"]["prices"][field] = invalid
             with changing(step):
                 step.write_text(json.dumps(seeded))
-            seeded_revision = client.get(route).json()["revision"]
+            seeded_revision = client.post(route + "/op/readProject", json={}).json()["revision"]
             plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]
             problem, = (problem for problem in plan["problems"] if placed(problem, "step") == "train")
@@ -339,8 +218,8 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
 @pytest.mark.usefixtures("reaching_python_task")
 @pytest.mark.parametrize("schema", sorted(document_kinds()))
 def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
-    assert schema in _DOCUMENT_FIXTURES, f"Register a document harness fixture for {schema}."
-    document = RootDocument(schema=schema, label="Fixture", payload=_DOCUMENT_FIXTURES[schema])
+    assert schema in DOCUMENT_FIXTURES, f"Register a document harness fixture for {schema}."
+    document = RootDocument(schema=schema, label="Fixture", payload=DOCUMENT_FIXTURES[schema])
     files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
     if schema == STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
         term = json.loads(files["documents/fixture.json"])["payload"]["terms"]["effort"]
@@ -362,7 +241,7 @@ def test_documents_name_only_the_store_objects_their_payloads_pin():
         "model" if schema == STORED_MODEL_DOCUMENT_SCHEMA_ID else f"fixture-{index}": RootDocument(
             schema=schema, label=f"Fixture {index}", payload=payload,
         )
-        for index, (schema, payload) in enumerate(_DOCUMENT_FIXTURES.items())
+        for index, (schema, payload) in enumerate(DOCUMENT_FIXTURES.items())
     }
     roots, errors = document_roots(Project(documents=documents), parsimony.regions)
     assert errors == ()
@@ -370,11 +249,11 @@ def test_documents_name_only_the_store_objects_their_payloads_pin():
     assert [
         (root.name, [(target.ref_kind, (target.object or target.tree.descriptor).sha256) for target in root.targets])
         for root in roots
-    ] == [(f"document:{loaded}", [("object", _SHA), ("tree", "e" * 64)])]
+    ] == [(f"document:{loaded}", [("object", SHA), ("tree", "e" * 64)])]
 
 
 def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
-    payload = deepcopy(_MODEL)
+    payload = deepcopy(MODEL)
     payload["interior"]["components"]["cell"] = {
         "kind": "leaf", "label": "Cell", "type": "feedbax.GRU",
         "fields": {"hidden_size": 4, "trainable": ["recurrent_kernel", "input_kernel"]},
@@ -393,9 +272,9 @@ _STEP_KEEP = {
 
 @pytest.mark.parametrize("kind", get_args(StepKind.__value__))
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
-    assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
+    assert kind in STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
     step = Step.model_validate({
-        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
+        "kind": kind, "label": kind.title(), "base": {"inline": STEP_FIXTURES[kind]},
         "group": ["Hold pilot", "Test bank", "Responses"],
     } | _STEP_KEEP.get(kind, {}))
     verify_parsimony(tmp_path, Project(steps={kind: step}))
@@ -403,10 +282,10 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
 
 @pytest.mark.parametrize("sequence", ["0..{last}", "linspace(1, 2, {count})"])
 @pytest.mark.parametrize(("schema", "payload", "path", "expression"), [
-    pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, _TASK | {"variables": {"sample": {
+    pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, TASK | {"variables": {"sample": {
         "label": "Sample", "type": {"base": "real"}, "value": None,
     }}}, ("variables", "sample", "value"), "choice({rule})", id="sequence-expression"),
-    pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, _TASK | {"validation_trials": {"reach": {
+    pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, TASK | {"validation_trials": {"reach": {
         "label": "Reach", "over": {"k": None},
     }}}, ("validation_trials", "reach", "over", "k"), "{rule}", id="trial-family"),
     pytest.param(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, {"id": "score", "terms": {"effort": {
@@ -434,12 +313,12 @@ def test_set_fields_deltas_and_variant_refinements_are_parsimonious(tmp_path):
         "documents": {"perturbations": {
             "schema": "feedbax.set_document.v2",
             "label": "Perturbations",
-            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+            "payload": DOCUMENT_FIXTURES["feedbax.set_document.v2"],
         }},
         "steps": {"train": {
             "kind": "train",
             "label": "Train",
-            "base": {"inline": _STEP_FIXTURES["train"] | {"seed": 0}},
+            "base": {"inline": STEP_FIXTURES["train"] | {"seed": 0}},
             "set_fields": {"perturbation": {
                 "axis": {"set": "perturbations", "optional": False},
                 "sampling": {"kind": "weighted", "weights": {"nominal": 2.0}, "none": 1.0},
@@ -468,9 +347,9 @@ def test_set_fields_deltas_and_variant_refinements_are_parsimonious(tmp_path):
 def test_followed_bindings_and_input_patches_are_parsimonious(tmp_path):
     task = {"kind": "task", "source": {"document": "task"}}
     project = Project.model_validate({
-        "documents": {"task": {"schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Task", "payload": _TASK}},
+        "documents": {"task": {"schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Task", "payload": TASK}},
         "steps": {"analyze": {
-            "kind": "analyze", "label": "Analyze", "base": {"inline": _ANALYSIS},
+            "kind": "analyze", "label": "Analyze", "base": {"inline": ANALYSIS},
             "inputs": {
                 "model": {"step": "train"}, "adversary": {"of": "model"},
                 "states": {"of": "adversary", "input": "states"}, "task": task,
@@ -495,7 +374,7 @@ def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
 
     def evaluate(binding, axis: dict) -> dict:
         return {
-            "kind": "evaluate", "label": "Evaluate", "base": {"inline": _STEP_FIXTURES["evaluate"]},
+            "kind": "evaluate", "label": "Evaluate", "base": {"inline": STEP_FIXTURES["evaluate"]},
             "inputs": {"subject": binding}, "sweep": {"axes": {"ensemble": axis}},
         }
 
@@ -511,13 +390,13 @@ def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
 
 def test_a_conditioned_update_axis_on_a_listed_subject_is_stored_as_written(tmp_path):
     def train(label: str) -> dict:
-        return {"kind": "train", "label": label, "base": {"inline": _STEP_FIXTURES["train"]}}
+        return {"kind": "train", "label": label, "base": {"inline": STEP_FIXTURES["train"]}}
 
     update = {"optional": True, "where": {"rule": "network=adversary"}, "checkpoint_rule": [{"at": 1}, {"at": 2}]}
     project = Project.model_validate({"steps": {
         "nominal": train("Nominal"), "adversary": train("Adversary"),
         "bank": {
-            "kind": "evaluate", "label": "Bank", "base": {"inline": _STEP_FIXTURES["evaluate"]},
+            "kind": "evaluate", "label": "Bank", "base": {"inline": STEP_FIXTURES["evaluate"]},
             "inputs": {"subject": [{"step": "nominal", "checkpoint": "last"}, {"step": "adversary", "checkpoint": "last"}]},
             "sweep": {"axes": {"network": {"input": "subject"}, "update": update}},
         },
@@ -531,11 +410,11 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     project = Project.model_validate({
         "documents": {"perturbations": {
             "schema": "feedbax.set_document.v2", "label": "Perturbations",
-            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+            "payload": DOCUMENT_FIXTURES["feedbax.set_document.v2"],
         }},
         "steps": {
             "train": {
-                "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+                "kind": "train", "label": "Train", "base": {"inline": STEP_FIXTURES["train"]},
                 "set_fields": {"kept": field, "replaced": field, "removed": field},
             },
             "derived": {
@@ -555,7 +434,7 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
 
 def test_a_based_analyze_step_writes_keep_only_where_it_differs_from_its_base(tmp_path):
     project = Project.model_validate({"steps": {
-        "analyze": {"kind": "analyze", "label": "Analyze", "base": {"inline": _ANALYSIS}, "keep": False},
+        "analyze": {"kind": "analyze", "label": "Analyze", "base": {"inline": ANALYSIS}, "keep": False},
         "inherits": {"kind": "analyze", "label": "Inherits", "base": {"step": "analyze"}},
         "differs": {"kind": "analyze", "label": "Differs", "base": {"step": "analyze"}, "keep": True},
         "follows": {"kind": "analyze", "label": "Follows", "base": {"step": "differs"}},
@@ -583,7 +462,7 @@ def test_a_based_analyze_step_writes_keep_only_where_it_differs_from_its_base(tm
 def test_a_based_evaluate_writes_only_the_outputs_it_keeps_differently_from_its_base(tmp_path, member, value):
     """Catches a based Evaluate that restates its base's keep, one of its base's marked outputs, or what the kind
     keeps by default."""
-    evaluate = {"kind": "evaluate", "base": {"inline": _STEP_FIXTURES["evaluate"]}}
+    evaluate = {"kind": "evaluate", "base": {"inline": STEP_FIXTURES["evaluate"]}}
     project = Project.model_validate({"steps": {
         "bank": evaluate | {"label": "Bank", "keep": False, "keep_outputs": {"/v1/model/state/plant/": True}},
         "hidden": {"kind": "evaluate", "label": "Hidden", "base": {"step": "bank"},
@@ -611,10 +490,10 @@ def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
     project = Project.model_validate({
         "documents": {"perturbations": {
             "schema": "feedbax.set_document.v2", "label": "Perturbations",
-            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+            "payload": DOCUMENT_FIXTURES["feedbax.set_document.v2"],
         }},
         "steps": {"train": {
-            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "kind": "train", "label": "Train", "base": {"inline": STEP_FIXTURES["train"]},
             "set_fields": {"kept": use},
             "sweep": {
                 "axes": {"bank": {"optional": True, "values": {"on": {
@@ -634,7 +513,7 @@ def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
 def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_path):
     project = Project.model_validate({"steps": {
         "train": {
-            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "kind": "train", "label": "Train", "base": {"inline": STEP_FIXTURES["train"]},
             "sweep": {"axes": {"arm": {"values": {"a": {"patches": {"seed": {"value": 1}}}, "b": {}}}}},
         },
         "derived": {"kind": "train", "label": "Derived", "base": {"step": "train", "where": {"rule": " arm = b "}, "optional": True}},
@@ -647,9 +526,9 @@ def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_pat
 
 def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path):
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-    term = deepcopy(_DOCUMENT_FIXTURES[schema]["terms"]["effort"])
+    term = deepcopy(DOCUMENT_FIXTURES[schema]["terms"]["effort"])
     project = Project.model_validate({"documents": {
-        "objective": {"schema": schema, "label": "Objective", "payload": _DOCUMENT_FIXTURES[schema]},
+        "objective": {"schema": schema, "label": "Objective", "payload": DOCUMENT_FIXTURES[schema]},
         "alternative": {"schema": schema, "label": "Alternative", "base": {"document": "objective"},
                         "differences": {"/terms/alternate": {"value": term}}},
     }})
@@ -678,10 +557,10 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
 ])
 def test_the_harness_refuses_a_restated_registry_default(tmp_path, family, name, path, value):
     if family == "documents":
-        document = RootDocument(schema=name, label="Fixture", payload=_DOCUMENT_FIXTURES[name])
+        document = RootDocument(schema=name, label="Fixture", payload=DOCUMENT_FIXTURES[name])
         project = Project(documents={"fixture": document})
     else:
-        step = Step.model_validate({"kind": name, "label": "Fixture", "base": {"inline": _STEP_FIXTURES[name]}})
+        step = Step.model_validate({"kind": name, "label": "Fixture", "base": {"inline": STEP_FIXTURES[name]}})
         project = Project(steps={"fixture": step})
     files = verify_parsimony(tmp_path, project)
     relative = f"{family}/fixture.json"
@@ -701,7 +580,7 @@ def test_stored_defaults_have_a_pinned_schema_contract():
 def test_a_based_figure_writes_one_layer_edit_and_keeps_member_order(tmp_path):
     schema = STORED_FIGURE_DOCUMENT_SCHEMA_ID
     keyed = partial(stored_keyed_collection, schema)
-    base = stored_project_value(StoredFigureDocument.model_validate(_FIGURE))
+    base = stored_project_value(StoredFigureDocument.model_validate(FIGURE))
     assert isinstance(base, dict)
     target = deepcopy(base)
     target["layers"]["bounds"]["encode"]["upper"] = "upper95"
@@ -773,7 +652,7 @@ def test_refinement_keeps_the_default_an_author_explicitly_set(tmp_path):
 def test_a_default_retains_its_presence_when_other_files_observe_it(tmp_path):
     project = Project.model_validate({
         "documents": {
-            "base": {"schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Base", "payload": _TASK},
+            "base": {"schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Base", "payload": TASK},
             "derived": {
                 "schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Derived", "base": {"document": "base"},
                 "differences": {"/fixed_steps": {"op": "remove"}},
@@ -796,7 +675,7 @@ def test_a_default_retains_its_presence_when_other_files_observe_it(tmp_path):
 
 def test_based_and_variant_patches_read_stored_objective_expressions(tmp_path):
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-    base = _DOCUMENT_FIXTURES[schema]
+    base = DOCUMENT_FIXTURES[schema]
     terms = deepcopy(base["terms"])
     terms["effort"]["measure"] = "abs(-2)"
     path = "documents.base.payload.terms.effort.measure"
@@ -881,7 +760,7 @@ def test_project_layout_counts_code_points_and_keeps_long_strings_intact():
     ("subset", "/rule", "loss < 1"),
 ])
 def test_each_registered_based_document_reads_defaults_without_rewriting_its_base(tmp_path, schema, path, value):
-    base_payload = deepcopy(_DOCUMENT_FIXTURES[schema])
+    base_payload = deepcopy(DOCUMENT_FIXTURES[schema])
     if schema == "feedbax.spec.training_document":
         base_payload["settings"] = {}
     if schema == ANALYSIS_SCHEMA:
@@ -910,7 +789,7 @@ def test_each_registered_based_document_reads_defaults_without_rewriting_its_bas
 ])
 def test_based_defaults_do_not_create_missing_members_or_descend_into_atomic_arrays(schema, path):
     documents = {
-        "base": RootDocument(schema=schema, label="Base", payload=_DOCUMENT_FIXTURES[schema]),
+        "base": RootDocument(schema=schema, label="Base", payload=DOCUMENT_FIXTURES[schema]),
         "derived": BasedDocument(
             schema=schema, label="Derived", base={"document": "base"}, differences={path: {"value": {}}},
         ),
@@ -923,7 +802,7 @@ def test_based_defaults_do_not_create_missing_members_or_descend_into_atomic_arr
 def test_based_default_objects_preserve_authored_overrides_through_a_chain():
     schema = "feedbax.spec.training_document"
     root = RootDocument(schema=schema, label="Base", payload={
-        "method": _METHOD, "settings": {"optimizer": {"type": "adam", "b1": 0.8}}, "training_config": {},
+        "method": METHOD, "settings": {"optimizer": {"type": "adam", "b1": 0.8}}, "training_config": {},
     })
     first = BasedDocument(
         schema=schema, label="Rate", base={"document": "base"},
@@ -942,7 +821,7 @@ def test_based_default_objects_preserve_authored_overrides_through_a_chain():
 
 
 def test_known_analysis_defaults_do_not_resolve_opaque_operation_shapes():
-    base = deepcopy(_ANALYSIS)
+    base = deepcopy(ANALYSIS)
     operations = base["operations"]
     operations["summary"].pop("params")
     operations["unavailable"] = operations["summary"] | {"operation": "example.missing", "params": {"raw": 42}}
@@ -969,7 +848,7 @@ def test_known_analysis_defaults_do_not_resolve_opaque_operation_shapes():
 def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
     schema = "feedbax.spec.training_document"
     base = RootDocument(schema=schema, label="Base", payload={
-        "method": _METHOD, "settings": {"optimizer": {"type": "adadelta"}}, "training_config": {},
+        "method": METHOD, "settings": {"optimizer": {"type": "adadelta"}}, "training_config": {},
     })
     optimizer = {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.002}}
     documents = {
@@ -1016,7 +895,7 @@ _RECORD_FIXTURES = {
     COLLECTION_LIST_SCHEMA: (
         CollectionList.model_validate, lambda stored: json.loads(CollectionList.model_validate(stored).stored()), {
             "schema_version": COLLECTION_LIST_SCHEMA, "store": "6d0e4a0e-8f0b-4c53-9d0e-0f6f0f2f8c11",
-            "path": "/projects/reach/results", "keep": "none", "attempts": ["c" * 32], "objects": [_SHA],
+            "path": "/projects/reach/results", "keep": "none", "attempts": ["c" * 32], "objects": [SHA],
             "leftovers": ["artifacts/sha256/aa/.partial.tmp"], "removals": ["d" * 64],
         },
     ),
@@ -1066,7 +945,7 @@ def test_a_side_run_writes_no_default():
 def test_a_train_steps_guards_are_parsimonious(tmp_path, path, value):
     guards = [{"holds": "train_loss < 50", "from": 3, "through": 9}, {"holds": "finite(train_loss)"}]
     step = Step.model_validate({
-        "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]}, "guards": guards,
+        "kind": "train", "label": "Train", "base": {"inline": STEP_FIXTURES["train"]}, "guards": guards,
     })
     files = verify_parsimony(tmp_path, Project(steps={"train": step}))
     authored = json.loads(files["steps/train.json"])

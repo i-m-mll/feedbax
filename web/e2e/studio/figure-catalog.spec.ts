@@ -25,7 +25,7 @@ async function openFigure(page: Page, request: APIRequestContext, studio: Studio
   const catalog = () => analyzeCatalog(request, path, 'analyze');
   return {
     path, inspector, rows, catalog,
-    authoring: path + '/authoring/analyze',
+    authoring: path + '/op/readAnalyzeAuthoring',
     document: join(studio.home, 'state', 'web', 'projects', name, 'documents', 'analysis.json'),
     addGroup: inspector.getByRole('combobox', { name: 'Add Group', exact: true }),
     groups: inspector.getByRole('group', { name: studioName('group'), exact: true }).getByRole('listitem'),

@@ -132,7 +132,7 @@ test('a Loaded Model Evaluate chooses its trials', { tag: '@jobs' }, async ({ pa
   await trials.getByRole('checkbox').nth(1).check();
   expect((await saving).ok()).toBe(true);
   await editsSaved(page);
-  const opened = await request.get(`${projectPath}/open`);
+  const opened = await request.post(`${projectPath}/op/readProjectOpened`, { data: {} });
   const step = storedStep((await opened.json() as StudioProjectDocument).snapshot, 'loaded-check')!;
   expect(step.base).toMatchObject({ inline: { params: { trial_set: { kind: 'conditions', ids: [offered[1].id] } } } });
 });

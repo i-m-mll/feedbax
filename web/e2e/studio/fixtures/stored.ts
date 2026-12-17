@@ -132,7 +132,7 @@ async function atCurrentRevision(revision: string, read: (revision: string) => P
 
 /** The revision the project is saved at. */
 async function savedRevision(request: APIRequestContext, projectPath: string) {
-  const saved = await request.get(projectPath);
+  const saved = await request.post(projectPath + '/op/readProject', { data: {} });
   expect(saved.ok(), await saved.text()).toBe(true);
   return (await saved.json() as StudioProjectSnapshot).revision;
 }
@@ -159,7 +159,7 @@ async function withDetails(request: APIRequestContext, projectPath: string, runs
  * refusal that names a later revision is read again at that revision, as `atCurrentRevision` does.
  */
 export async function trainPlan(request: APIRequestContext, projectPath: string, revision?: string): Promise<DetailedTrainRuns> {
-  const saved = await request.get(projectPath);
+  const saved = await request.post(projectPath + '/op/readProject', { data: {} });
   expect(saved.ok(), await saved.text()).toBe(true);
   const origin = new URL(saved.url()).origin;
   let at = revision ?? (await saved.json() as StudioProjectSnapshot).revision;
@@ -284,7 +284,7 @@ export function documentPayload<S extends keyof Payloads>(document: Document | u
  */
 export async function trainField(request: APIRequestContext, projectPath: string, step: string, label: string) {
   const response = await atCurrentRevision(await savedRevision(request, projectPath),
-    (revision) => request.post(`${projectPath}/authoring/train/${step}`, { data: { revision } }));
+    (revision) => request.post(`${projectPath}/op/readTrainAuthoring`, { data: { step, revision } }));
   const field = (await response.json() as StudioTrainAuthoring).fields.find((item) => item.label === label);
   if (!field) throw new Error(`Train step ${step} shows no field ${label}`);
   return field.value;

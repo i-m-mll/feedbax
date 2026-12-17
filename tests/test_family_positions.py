@@ -153,7 +153,8 @@ def test_labelling_sampled_trials_binds_at_most_one_member_each_and_names_the_me
 
 
 def test_the_route_answers_a_range_and_a_key_of_a_stored_family_and_refuses_what_is_not_one(studio):
-    """Catches a route that lists the members in another order than the Set view does, or answers for a plain entry."""
+    """Catches a route whose range lists the members in another order than its whole family, or answers for a plain
+    entry."""
     folders, client = studio
     revision = folders.read(PROJECT).revision
 
@@ -162,15 +163,15 @@ def test_the_route_answers_a_range_and_a_key_of_a_stored_family_and_refuses_what
             "revision": revision, "set": "bank", "entry": entry, "members": members,
         })
 
-    seen = {member["key"]: member for member in client.post(f"{BASE}/op/readSetView", json={
-        "revision": revision, "step": "kick-check", "set": "bank",
-    }).json()["models"][0]["entries"][1]["members"]}
+    whole = ask("pulse", {}).json()["members"]
+    assert [member["ordinal"] for member in whole] == [0, 1, 2, 3]
+    seen = {member["key"]: member for member in whole}
     window = ask("pulse", {"first": 1, "count": 2})
     assert window.status_code == 200, window.text
     assert window.json()["count"] == 4
     assert [member["ordinal"] for member in window.json()["members"]] == [1, 2]
     assert all(
-        {name: member[name] for name in ("key", "label", "indices", "variables")} == seen[member["key"]]
+        member == seen[member["key"]]
         for member in window.json()["members"]
     )
     (keyed,) = ask("pulse", {"key": window.json()["members"][1]["key"]}).json()["members"]

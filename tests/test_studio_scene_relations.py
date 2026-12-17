@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.support.operations import invoked
 from tests.support.trial_replay import trial_rows
 from feedbax.application.composition import load_application
 from feedbax.contracts.expression_values import LENGTH, CallValue, LiteralValue, NameValue, ValueBase, ValueType
@@ -12,7 +13,6 @@ from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.objective_document import ObjectiveTerm, StoredObjectiveTerm
 from feedbax.contracts.rollout import RolloutParameters
-from feedbax.contracts.studio_trials import StudioTrialAuthoring
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _rollouts
@@ -25,14 +25,14 @@ from feedbax.web.app import create_app
 @pytest.fixture
 def project(tmp_path):
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
-        response = client.post("/api/projects", json={"name": "relation", "example": "point-mass-reaching"})
-        assert response.status_code == 201, response.text
+        response = client.post("/api/op/newProject", json={"name": "relation", "example": "point-mass-reaching"})
+        assert response.status_code == 200, response.text
         snapshot = response.json()["snapshot"]
         url = f"/api/projects/{snapshot['project_id']}"
         body = {"revision": snapshot["revision"], "run": {
             "variant": "default", "step": "simple-reaches", "row": "default",
         }}
-        geometry = client.post(f"{url}/scene/geometry", json={
+        geometry = client.post(f"{url}/op/readSceneGeometry", json={
             "revision": snapshot["revision"], "document_id": "point-mass", "draw": {"kind": "rest"},
         })
         assert geometry.is_success, geometry.text
@@ -47,7 +47,7 @@ def project(tmp_path):
 
 def test_relate_uses_the_root_output_and_edits_only_the_objective(project):
     client, url, body, snapshot, anchor = project
-    related = client.post(f"{url}/authoring/trials", json=body | {"change": {
+    related = client.post(f"{url}/op/readTrialAuthoring", json=body | {"change": {
         "kind": "relate", "first": {"kind": "anchor", "address": anchor["address"]},
         "second": {"kind": "variable", "id": "target"},
     }})
@@ -57,7 +57,7 @@ def test_relate_uses_the_root_output_and_edits_only_the_objective(project):
     term_id = change["created_term"]
     saved = client.patch(url, json={"revision": body["revision"], "files": change["files"]})
     assert saved.is_success, saved.text
-    after = client.get(url).json()
+    after = client.post(url + "/op/readProject", json={}).json()
     assert after["project"]["documents"]["point-mass"] == snapshot["project"]["documents"]["point-mass"]
     terms = after["project"]["documents"]["simple-reaches-objective"]["payload"]["terms"]
     related_term = StoredObjectiveTerm.model_validate(terms[term_id])
@@ -82,7 +82,7 @@ def test_term_added_from_a_component_port_uses_its_root_output(project):
         }},
         "path": ["force"],
     }
-    related = client.post(f"{url}/authoring/trials", json=body | {"change": {
+    related = client.post(f"{url}/op/readTrialAuthoring", json=body | {"change": {
         "kind": "relate", "first": {"kind": "port", "address": {"composites": [], "element": field}},
     }})
     assert related.is_success, related.text
@@ -98,9 +98,7 @@ def test_term_added_from_a_component_port_uses_its_root_output(project):
 
 def test_recorded_relation_uses_the_drawn_anchor_and_computed_point(project, tmp_path):
     client, url, body, snapshot, anchor = project
-    shown = client.post(f"{url}/authoring/trials", json=body)
-    assert shown.is_success, shown.text
-    pairing = StudioTrialAuthoring.model_validate(shown.json())
+    pairing = invoked(client, f"{url}/op/readTrialAuthoring", body)
     model = StoredModelDocument.model_validate(snapshot["project"]["documents"]["point-mass"]["payload"]).lower()
     assert isinstance(pairing.task, StoredTaskDocument) and pairing.objective is not None
     task = pairing.task.lower()

@@ -45,8 +45,8 @@ _PROBE = DatasetPort(
 
 
 def _objective_probe(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task")],
     params: _ProbeParameters,
 ) -> Annotated[Dataset, DatasetOutput("probe", _PROBE, label="Probe")]:
     return Dataset.from_arrays(
@@ -97,7 +97,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         return {"variant": "default", "step": step, "row": "default"}
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = expect(client.get(url))["revision"]
+        revision = expect(client.post(url + "/op/readProject", json={}))["revision"]
 
         def run(name, *steps):
             items = expect(client.post(f"{url}/train-runs", json={
@@ -119,9 +119,9 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         revision = expect(client.post(f"{url}/loaded-models/import", params={
             "revision": revision, "name": "imported", "model": documents["model"]["document"],
         }, content=archive.content, headers={"Content-Type": "application/octet-stream"}), 201)["members"]["revision"]
-        revision = expect(client.post(f"{url}/files", json={
+        revision = expect(client.post(f"{url}/op/createProjectFiles", json={
             "revision": revision, "files": [{"kind": "step", "id": "loaded", "step": loaded}],
-        }), 201)["revision"]
+        }), 200)["revision"]
 
         def window():
             return whole_train_runs(client, project, revision)["window_map"]

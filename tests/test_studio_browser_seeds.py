@@ -333,14 +333,14 @@ def test_browser_evaluate_expression_argument_survives_repair(tmp_path):
 
     app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
-        created = client.post("/api/projects", json={"name": "evaluate-fixture"})
-        assert created.status_code == 201, created.text
+        created = client.post("/api/op/newProject", json={"name": "evaluate-fixture"})
+        assert created.status_code == 200, created.text
         snapshot = created.json()["snapshot"]
         project_id = snapshot["project_id"]
         route = f"/api/projects/{project_id}"
         for file in files():
-            reply = client.post(f"{route}/files", json={"revision": snapshot["revision"], "files": [file]})
-            assert reply.status_code == 201, reply.text
+            reply = client.post(f"{route}/op/createProjectFiles", json={"revision": snapshot["revision"], "files": [file]})
+            assert reply.status_code == 200, reply.text
             snapshot = reply.json()
 
         folders = app.state.project_folders

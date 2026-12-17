@@ -22,7 +22,7 @@ class PlanReader:
 
     def __init__(self, client: Any, url: str) -> None:
         self.client, self.url = client, url
-        self.project = client.get(url).json()["project_id"]
+        self.project = client.post(url + "/op/readProject", json={}).json()["project_id"]
         self.parts: dict[str, dict[At, tuple[int, dict]]] = {kind: {} for kind in KINDS}
         self.headers: dict[str, dict] = {}
         self.order: list[At] = []
@@ -37,7 +37,7 @@ class PlanReader:
         for reader in readers:
             reader.rows_sent.clear()
             reader.bytes_sent = reader.read_again = 0
-        revision = self.client.get(self.url).json()["revision"]
+        revision = self.client.post(self.url + "/op/readProject", json={}).json()["revision"]
         arrived = Event()
         with subscribed_steps(self.client.app.state.project_folders.step_events, [self.project], arrived.set) as events:
             pending = [reader._asked(revision) for reader in readers]

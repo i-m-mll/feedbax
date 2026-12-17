@@ -20,7 +20,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_provenance
 from feedbax.project_location import ProjectFolderLocation
-from tests.support.checked_runs import checked_train_runs
+from tests.support.checked_runs import checked_train_runs, window_request
 from tests.support.bytecode_store import share_store
 from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
@@ -50,8 +50,8 @@ class _Studio:
         with self.client.open(url + (f"?{urlencode(query)}" if query else ""), timeout=HANG_SECONDS) as response:
             return json.load(response)
 
-    def open(self, path: str):
-        return self.client.open(self.base + path, timeout=HANG_SECONDS)
+    def open(self, path: str, body: dict | None = None):
+        return self.client.open(window_request(self.base + path, body, self.origin), timeout=HANG_SECONDS)
 
     def answering(self) -> bool:
         try:
@@ -60,7 +60,8 @@ class _Studio:
             return False
 
     def window(self) -> tuple[str, dict]:
-        revision = self.get(self.project)["revision"]
+        with self.open(f"/projects/{self.project_id}/op/readProject", {}) as response:
+            revision = json.load(response)["revision"]
         return revision, checked_train_runs(self.open, self.project_id, revision)["window_map"]
 
     def problems(self) -> list | None:

@@ -48,7 +48,7 @@ def campaign(tmp_path, request):
 
 def _post(view, step, campaign, *, row="default", **kwargs):
     client, revision, *_ = campaign
-    response = client.post(f"/api/projects/hold-campaign/{view}", json={
+    response = client.post(f"/api/projects/hold-campaign/op/{view}", json={
         "revision": revision, "run": {"variant": "default", "step": step, "row": row}, **kwargs,
     })
     assert response.status_code == 200, response.text
@@ -57,7 +57,7 @@ def _post(view, step, campaign, *, row="default", **kwargs):
 
 @pytest.mark.parametrize("step", ["train", "kick-check"])
 def test_task_choices_pair_without_generated_set_inputs(campaign, step):
-    view = _post("authoring/trials", step, campaign)
+    view = _post("readTrialAuthoring", step, campaign)
     assert not view["problems"], view["problems"]
     choices = {choice["document"]: choice["problem_indices"] for choice in view["tasks"]}
     assert choices[view["task_document"] or "level-task"] == []
@@ -82,13 +82,13 @@ def _model_keys(model):
 @pytest.mark.parametrize("step", ["train", "kick-check"])
 def test_task_and_model_project_the_authored_model_members(campaign, step):
     *_prefix, authored, _entries = campaign
-    view = _post("authoring/trials", step, campaign)
+    view = _post("readTrialAuthoring", step, campaign)
     inputs = authored["ports"]["inputs"]
     assert [(port["id"], port["name"]) for port in view["inputs"]] == [
         (id, port["label"]) for id, port in inputs.items()
     ]
     assert {output["address"]["element"]["end"]["port"] for output in view["outputs"]} == set(authored["ports"]["outputs"])
-    model = _post("model/projection", step, campaign, document="heavy-point-mass")
+    model = _post("readModelProjection", step, campaign, document="heavy-point-mass")
     assert _model_keys(model["resolved_model"]) == _model_keys(authored)
     ports = [
         place["element"]["end"] for port in model["ports"] if not (place := port["address"]).get("composites")
@@ -112,13 +112,13 @@ def test_task_and_model_project_the_authored_model_members(campaign, step):
 ], indirect=["campaign"])
 def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, row, local_axis, origins):
     *_prefix, authored = campaign
-    view = _post("authoring/trials", step, campaign, row=row)
+    view = _post("readTrialAuthoring", step, campaign, row=row)
     assert [placement["axis"] for placement in view["set_fields"]] == ([local_axis] if local_axis else [])
     for placement in view["set_fields"]:
         for entry in placement["entries"]:
             key = entry["entry"]
             assert entry["label"] == (authored[key]["label"] if key is not None else None)
-            assert entry["member_count"] == (4 if key == "pulse" else None)
+            assert entry.get("member_count") == (4 if key == "pulse" else None)
     variables = {}
     for variable in view["variables"]:
         if (origin := variable.get("set_entry")) is None:
@@ -137,7 +137,7 @@ def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, r
         for entry in entries for variable in authored[entry]["task_variables"]
     }
     if step == "swept":
-        model = _post("model/projection", step, campaign, document="heavy-point-mass", row=row)["resolved_model"]
+        model = _post("readModelProjection", step, campaign, document="heavy-point-mass", row=row)["resolved_model"]
         assert set(model["interior"]["wires"]["drive"]["attachments"]) == {"kick-pulse"}
     for site in view["sites"].values():
         for named in site["names"]:
@@ -153,7 +153,7 @@ def test_set_variables_carry_the_label_of_their_authored_entry(campaign, step, r
 @pytest.mark.parametrize("campaign", ["evaluate-sets"], indirect=True)
 @pytest.mark.parametrize("store", ["set_entry", "selected_readers"])
 def test_editing_an_evaluate_set_variable_respects_the_chosen_readers(campaign, store):
-    view = _post("authoring/trials", "kick-check", campaign)
+    view = _post("readTrialAuthoring", "kick-check", campaign)
     local = next(variable for variable in view["variables"] if (
         (origin := variable.get("set_entry")) is not None
         and origin["step"] == "kick-check" and origin["entry"] == "pulse"
@@ -162,13 +162,13 @@ def test_editing_an_evaluate_set_variable_respects_the_chosen_readers(campaign, 
         "kind": "expression", "path": f"/task/variables/{local['id']}/value",
         "edit": {"kind": "text", "text": "0.7 * sign * axis"},
     }
-    prepared = _post("authoring/trials", "kick-check", campaign, change=change)
+    prepared = _post("readTrialAuthoring", "kick-check", campaign, change=change)
     assert not prepared["files"] and not prepared["created"]
     choices = {choice["kind"]: choice for choice in prepared["store_choices"]}
     assert {kind: {run["step"] for run in choice["runs"]} for kind, choice in choices.items()} == {
         "set_entry": {"train", "kick-check"}, "selected_readers": {"kick-check"},
     }
-    edited = _post("authoring/trials", "kick-check", campaign, change=change, store_choice=choices[store]["id"])
+    edited = _post("readTrialAuthoring", "kick-check", campaign, change=change, store_choice=choices[store]["id"])
     client, revision, *_rest, entries = campaign
     response = client.patch("/api/projects/hold-campaign", json={
         "revision": revision, "files": edited["files"], "created": edited["created"],

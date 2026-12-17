@@ -6,7 +6,7 @@ import { chooseStepKind } from './fixtures/studioKeyboard';
 import { modelEdit, outlineRow, pick, placeFromLibrary } from './fixtures/controls';
 import { baseOf, documentKeys, mappedStep, payloadOf, storedDocument } from './fixtures/stored';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { readSaved, tab, windowInspector } from './fixtures/page';
+import { readSaved, tab, windowInspector, modelOperation } from './fixtures/page';
 
 /** The first attachment on the wire `wire` of `model`. */
 const firstAttachment = (model: ModelDocument, wire: string) => Object.values(model.interior.wires?.[wire]?.attachments ?? {})[0];
@@ -17,7 +17,7 @@ async function addIntervention(page: Page, projectPath: string, selection: { row
   const button = page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true });
   const [edited] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === `${projectPath}/model/edit`),
+      new URL(response.url()).pathname === `${projectPath}/op/editModel`),
     button.click(),
   ]);
   const body = edited.request().postDataJSON();
@@ -33,7 +33,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const inspector = windowInspector(page);
   const mutation = (kind: 'edit' | 'undo') => page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${kind}`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/${modelOperation[kind]}`);
   async function apply(action: () => Promise<unknown>, kind: 'edit' | 'undo' = 'edit') {
     const [response] = await Promise.all([mutation(kind), action()]);
     expect(response.ok(), await response.text()).toBe(true);
@@ -50,7 +50,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   await expect(model.locator('[data-boundary="true"]')).toHaveCount(2);
   await mapStep(page, 'train').click();
   await expect(inspector.getByRole('textbox', { name: studioName('step'), exact: true })).toBeEnabled();
-  const start = await request.get(`${projectPath}/open`);
+  const start = await request.post(`${projectPath}/op/readProjectOpened`, { data: {} });
   const initial = (await start.json() as StudioProjectDocument).snapshot;
 
   await apply(() => enter(inspector.getByRole('textbox', { name: studioName('step'), exact: true }), '0.02 s'));
@@ -79,7 +79,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   expect(moved.members.files.map(({ kind }) => kind)).toEqual(['presentation']);
   await expect.poll(() => cell.evaluate((node) => node.style.transform)).not.toBe(initialPosition);
   const handle = (direction: 'input' | 'output', name: string) => cell.locator(`[data-handleid="${direction}:${name}"]`);
-  const reviewed = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/model/connections`);
+  const reviewed = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/op/reviewModelConnections`);
   await editableCard();
   const wired = await apply(async () => {
     await handle('output', 'hidden').hover();
@@ -201,7 +201,7 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   const edited = () => page.waitForResponse((response) => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === `${projectPath}/model/edit`);
+    new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   await outlineRow(page, 'Cell.Output → Readout.Input').click();
   await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
   const added = await modelEdit(page, projectPath,
@@ -255,7 +255,7 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
   const [added] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === `${projectPath}/model/edit`),
+      new URL(response.url()).pathname === `${projectPath}/op/editModel`),
     page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true }).click(),
   ]);
   expect(added.ok(), await added.text()).toBe(true);

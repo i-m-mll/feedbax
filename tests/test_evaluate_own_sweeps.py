@@ -125,7 +125,7 @@ def test_a_task_document_field_edit_on_some_evaluate_runs_reaches_their_requests
     before = folders.read_plan("fields", revision=None)
     far = next(run.key for run in before.plan.runs if run.kind == "evaluate" and run.key.row.endswith("far"))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reply = client.post("/api/projects/fields/authoring/trials", json={
+        reply = client.post("/api/projects/fields/op/readTrialAuthoring", json={
             "revision": before.revision, "run": {"variant": far.variant, "step": far.step, "row": far.row},
             "scope": {"kind": "rows", "rows": [far.row]},
             "change": {"kind": "task", "edits": [{"op": "replace", "path": "/variables/target/value", "value": target}]},
@@ -177,14 +177,14 @@ def test_a_list_typed_in_an_evaluate_s_trials_sweeps_them_across_its_subjects(tm
     before = folders.read_plan("trials", revision=None)
     assert sum(run.kind == "evaluate" for run in before.plan.runs) == 3
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        url = "/api/projects/trials/authoring/train/baseline/fields"
-        shown = client.post(url, json={"revision": before.revision})
+        url = "/api/projects/trials/op/readTrainFields"
+        shown = client.post(url, json={"step": "baseline", "revision": before.revision})
         assert shown.status_code == 200, shown.text
         view = shown.json()
         trials = next(field for field in view["fields"] if field["id"] == "/params/trial_set/count")
         assert "sweep" in view["sites"][trials["site"]]["kinds"]
         reply = client.post(url, json={
-            "revision": before.revision, "field": "/params/trial_set/count", "edit": {"kind": "text", "text": "1, 4"},
+            "step": "baseline", "revision": before.revision, "field": "/params/trial_set/count", "edit": {"kind": "text", "text": "1, 4"},
         })
         assert reply.status_code == 200, reply.text
         assert not reply.json().get("problems"), reply.json()["problems"]
@@ -233,7 +233,7 @@ def test_a_sweep_typed_in_an_evaluate_s_task_field_leaves_its_subject_alone(tmp_
     (run,) = (run.key for run in before.plan.runs if run.kind == "evaluate")
     field = "/task/signals/fixation/cells/hold-cue/value"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        url = "/api/projects/task-sweep/authoring/trials"
+        url = "/api/projects/task-sweep/op/readTrialAuthoring"
         selected = {"variant": run.variant, "step": run.step, "row": run.row}
         shown = client.post(url, json={"revision": before.revision, "run": selected}).json()
         assert next(item for item in shown["fields"] if item["path"] == field)["can_sweep"]

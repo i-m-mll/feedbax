@@ -234,12 +234,12 @@ DrawValue.model_rebuild()
 
 
 class SweepList(ValueRecord):
-    kind: Literal["list"] = "list"
+    kind: Literal["list"]
     members: tuple[Expression, ...] = Field(min_length=1)
 
 
 class SweepSample(ValueRecord):
-    kind: Literal["sample"] = "sample"
+    kind: Literal["sample"]
     draw: DrawValue
     count: Annotated[StrictInt, Field(gt=0)]
 

@@ -76,7 +76,7 @@ def test_a_noise_template_dropped_on_a_wire_needs_no_field_and_its_levels_are_on
         assert np.allclose(_rollout(project, "model", jnp.zeros(3)), 0.0) is zero_stays_zero
 
         owner = {"composites": [], "element": {"kind": "component", "id": "noise"}}
-        response = project.client.post("/api/projects/reach/model/fields", json={
+        response = project.client.post("/api/projects/reach/op/readModelFields", json={
             "revision": project.snapshot()["revision"], "document": "model", "owner": owner,
         })
         assert response.status_code == 200, response.text

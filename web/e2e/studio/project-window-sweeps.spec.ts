@@ -10,7 +10,7 @@ import { metricPlot } from './fixtures/metricPlot';
 import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 async function readPlan(request: APIRequestContext, path: string): Promise<{ snapshot: StudioProjectSnapshot; plan: StudioSavedTrainRuns }> {
-  const response = await request.get(path);
+  const response = await request.post(path + '/op/readProject', { data: {} });
   expect(response.ok(), await response.text()).toBe(true);
   const snapshot: StudioProjectSnapshot = await response.json();
   const plan = await trainPlan(request, path, snapshot.revision);
@@ -229,7 +229,7 @@ test('an addressed Model numeric field authors a step sweep from the inspector',
   await mapStep(page, 'train').click();
   await page.getByRole('navigation', { name: studioName('details'), exact: true }).getByRole('tab', { name: studioName('model'), exact: true }).click();
   // The inspector first projects the authored fields, then the selected run's; only the latter can sweep.
-  const runFields = page.waitForResponse((response) => response.url().endsWith('/model/fields')
+  const runFields = page.waitForResponse((response) => response.url().endsWith('/op/readModelFields')
     && 'run' in JSON.parse(response.request().postData() ?? '{}'));
   await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();

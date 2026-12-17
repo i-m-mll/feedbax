@@ -198,7 +198,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
         for operation, (body, result) in cases.items():
             ids[0] = count()
             response = client.post(
-                f"/api/projects/{operation}/model/edit", json=body.model_dump(mode="json", exclude_unset=True),
+                f"/api/projects/{operation}/op/editModel", json=body.model_dump(mode="json", exclude_unset=True),
             )
             assert response.status_code == 200, (operation, response.text)
             reply = response.json()["result"]
@@ -244,7 +244,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
             {"kind": "step", "id": "next", "step": {"label": "Step", "kind": "train", "base": {"step": "train"}}},
         ):
             body = StudioProjectCreateFiles.model_validate({"revision": snapshot.revision, "files": [file]})
-            snapshot = compare("POST", "/files", body, core.create_files("project", body))
+            snapshot = compare("POST", "/op/createProjectFiles", body, core.create_files("project", body))
         patch = {"address": {"kind": "document", "id": "settings"},
                  "patches": [{"op": "replace", "path": "/payload/id", "value": "two"}]}
         body = StudioProjectPatch.model_validate({"revision": snapshot.revision, **patch})
@@ -259,9 +259,9 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
         body = StudioPresentationWrite(
             revision=snapshot.presentation_revision, presentation=PresentationDocument(groups=[{"name": "An experiment", "hidden": True}]),
         )
-        snapshot = compare("PUT", "/presentation", body, core.write_presentation("project", body))
+        snapshot = compare("POST", "/op/writeProjectPresentation", body, core.write_presentation("project", body))
         rename = StudioProjectRename(revision=snapshot.revision, name="renamed")
-        renamed = compare("POST", "/rename", rename, core.rename("project", rename))
+        renamed = compare("POST", "/op/renameProject", rename, core.rename("project", rename))
         assert renamed.name == "renamed"
         assert [(file.kind, file.id) for file in renamed.files] == [("declaration", "declaration")]
         assert renamed.revision == core.read("project").revision

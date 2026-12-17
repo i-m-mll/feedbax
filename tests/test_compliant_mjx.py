@@ -116,21 +116,21 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     with TestClient(app) as client:
         studio_content = ImmutableArtifactBlobProvider((studio_data_root() / "content").absolute())
         studio_content.store_object(fixture.get_object(asset.lower()))
-        created = client.post("/api/projects", json={"name": "compliant-model"}).json()["snapshot"]
+        created = client.post("/api/op/newProject", json={"name": "compliant-model"}).json()["snapshot"]
         project_id = created["project_id"]
         path = f"/api/projects/{project_id}"
-        saved = client.post(path + "/files", json={
+        saved = client.post(path + "/op/createProjectFiles", json={
             "revision": created["revision"],
             "files": [{"kind": "document", "id": "model", "document": {
                 "label": "Document",
                 "schema": graph.schema_id, "payload": graph.model_dump(mode="json", exclude_none=True),
             }}],
         })
-        assert saved.status_code == 201, saved.text
+        assert saved.status_code == 200, saved.text
         content = model_artifact_provider(graph)
         assert content is not None
         assert asset.sha256 in held(content)
-        project = client.get(path + "/open")
+        project = client.post(path + "/op/readProjectOpened", json={})
         assert project.status_code == 200, project.text
         payload = project.json()["snapshot"]["project"]["documents"]["model"]["payload"]
         binding = payload["subgraphs"]["physics"]["mujoco_asset"]

@@ -69,7 +69,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     response.request().method() === method && new URL(response.url()).pathname === route);
 
   async function snapshot() {
-    const response = await request.get(path + '/open');
+    const response = await request.post(path + '/op/readProjectOpened', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioProjectDocument).snapshot;
   }
@@ -535,7 +535,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   async function successor(kind: 'Train' | 'Evaluate', id: string) {
     await openRuns('train');
     const creation = page.waitForResponse((response) => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === path + '/files'
+      && new URL(response.url()).pathname === path + '/op/createProjectFiles'
       && createdFiles(response.request()).some((file) => file.id === id));
     await train.getByRole('button', { name: 'New Step Train', exact: true }).click();
     await chooseStepKind(page, kind);
@@ -573,7 +573,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await pick(variants, 'Baseline');
   await selectPair();
   const creating = page.waitForResponse((response) => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === path + '/files'
+    && new URL(response.url()).pathname === path + '/op/createProjectFiles'
     && createdFiles(response.request()).some(({ kind }) => kind === 'step'));
   await palette.getByRole('option', { name: studioName('newStep'), exact: true }).press('Enter');
   await chooseStepKind(page, 'Analyze', true);
@@ -599,7 +599,8 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   const batches = stepInspector.getByRole('textbox', { name: studioName('batches'), exact: true });
   await expect(batches).toBeEditable();
   const prepared = page.waitForResponse((response) => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === path + '/authoring/train/' + childId + '/fields'
+    && new URL(response.url()).pathname === path + '/op/readTrainFields'
+    && response.request().postDataJSON().step === childId
     && response.request().postDataJSON().edit?.text === '4');
   const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === path

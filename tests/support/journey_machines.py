@@ -55,7 +55,7 @@ class Machines:
         self.transport = loopback_store(root / "transfer", root / "ssh").endpoint.connection
         self.profile = SessionTargetProfile(
             kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=self.provider.target,
-            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=720_000,
+            resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=720_000,
         )
         stack.callback(lambda: [self.provider.remove(resource) for resource in self.provider.inventory()])
         self.stack = stack

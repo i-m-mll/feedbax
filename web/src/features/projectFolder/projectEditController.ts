@@ -427,6 +427,27 @@ function isAcknowledgedAddition(
     });
 }
 
+/** The files an edit writes, reviewed at `revision`, and the files and steps they were made from. */
+export interface PreparedEdit {
+  readonly revision: string;
+  readonly files: readonly StudioProjectFilePatch[];
+  readonly dependencies?: readonly AuthoredFileAddress[];
+}
+
+/**
+ * An edit a gesture makes, named `name`: its `files`, or what `prepare` makes of the project as saved, which makes
+ * nothing when it answers undefined. `confirm` asks whether to remove the runs the files would remove, and the edit is
+ * made only on a yes.
+ */
+export type GestureEdit = {
+  readonly name: string;
+  readonly dependencies?: readonly AuthoredFileAddress[];
+  confirm?(files: readonly StudioProjectFilePatch[], revision: string): Promise<boolean>;
+} & (
+  | { readonly files: readonly StudioProjectFilePatch[] }
+  | { prepare(saved: StudioProjectSnapshot): Promise<PreparedEdit | undefined> }
+);
+
 export interface PlanStepListener {
   step(event: StudioPlanStepCompiled): void;
   checked(event: StudioPlanStepChecked): void;
@@ -629,6 +650,24 @@ export class ProjectEditController {
     return this.commands(async () => {
       if (this.queued.length || this.saving || this.transactionWriting) await this.flush();
       return command(this.saved);
+    });
+  }
+
+  /**
+   * Makes a gesture's edit as a command: prepares its files from the project as saved, confirms the runs they remove,
+   * writes them as one Undo entry, and saves. Answers whether it was made.
+   */
+  perform(edit: GestureEdit): Promise<boolean> {
+    return this.command(async (saved) => {
+      const prepared = 'files' in edit ? { revision: saved.revision, files: edit.files } : await edit.prepare(saved);
+      if (!prepared?.files.length) return false;
+      if (edit.confirm && !await edit.confirm(prepared.files, prepared.revision)) return false;
+      this.editFiles(edit.name, prepared.files, {
+        reviewedRevision: prepared.revision, reviewedPresentationRevision: saved.presentation_revision,
+        dependencies: prepared.dependencies ?? edit.dependencies,
+      });
+      await this.flush();
+      return true;
     });
   }
 

@@ -294,7 +294,7 @@ def _start_runs(ticket: dict) -> str:
     from http.cookiejar import CookieJar
     from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-    from tests.support.checked_runs import checked_train_runs
+    from tests.support.checked_runs import checked_train_runs, window_request
 
     client = build_opener(HTTPCookieProcessor(CookieJar()))
     origin = ticket["origin"]
@@ -303,9 +303,12 @@ def _start_runs(ticket: dict) -> str:
     with client.open(exchange, timeout=HANG_SECONDS) as response:
         project_id = response.headers["X-Feedbax-Project"]
     project = f"{origin}/api/projects/{project_id}"
-    with client.open(project, timeout=HANG_SECONDS) as response:
+    with client.open(window_request(f"{project}/op/readProject", {}, origin), timeout=HANG_SECONDS) as response:
         revision = json.load(response)["revision"]
-    plan = checked_train_runs(lambda path: client.open(f"{origin}/api{path}", timeout=HANG_SECONDS), project_id, revision)
+    plan = checked_train_runs(
+        lambda path, body=None: client.open(window_request(f"{origin}/api{path}", body, origin), timeout=HANG_SECONDS),
+        project_id, revision,
+    )
     assert plan["window_map"]["problems"] == []
     run = json.dumps({
         "revision": revision, "token": "release-feedbax", "run_keys": [row["key"] for row in plan["window_map"]["rows"]],

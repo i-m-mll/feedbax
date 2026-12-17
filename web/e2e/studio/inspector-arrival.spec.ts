@@ -30,7 +30,7 @@ async function holdReplies(page: Page, matches: (path: string) => boolean) {
 }
 
 async function fromExample(request: APIRequestContext, example: string) {
-  const created = await request.post('/api/projects', { data: { name: testProjectName(), example } });
+  const created = await request.post('/api/op/newProject', { data: { name: testProjectName(), example } });
   expect(created.status(), await created.text()).toBe(201);
   return (await created.json() as StudioProjectDocument).snapshot.project_id;
 }
@@ -84,7 +84,7 @@ for (const { name, steps, make, prepare } of cases) {
       await prepare?.(page, project);
 
       // The reloaded page has read nothing: the plan, the catalog and the step's own reads are all still to come.
-      const held = await holdReplies(page, (path) => path === '/api/projects/authoring/catalog'
+      const held = await holdReplies(page, (path) => path === '/api/op/readAuthoringCatalog'
         || isPlan(projectPath)(path) || path === `${projectPath}/step-trials`
         || path.startsWith(`${projectPath}/authoring/`));
       await page.reload();

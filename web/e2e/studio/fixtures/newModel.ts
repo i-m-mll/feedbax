@@ -29,7 +29,7 @@ export async function addFromLibrary(page: Page, model: Locator, name: string) {
 
 /** Runs `act` and expects the Model edit it sends to be applied; returns the edit's result. */
 export async function edited(page: Page, act: () => Promise<void>) {
-  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/model/edit'));
+  const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/op/editModel'));
   await act();
   const { result } = await (await saved).json();
   expect(result.status, result.problem?.detail).toBe('applied');

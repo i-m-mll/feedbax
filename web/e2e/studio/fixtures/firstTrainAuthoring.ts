@@ -103,7 +103,7 @@ export async function authorFirstTrain(
       expect(await model.evaluate((panel) => panel.contains(document.activeElement))).toBe(true);
     }
     await expect(source).toBeFocused();
-    const reviewed = post(page, projectPath + '/model/connections');
+    const reviewed = post(page, projectPath + '/op/reviewModelConnections');
     await page.keyboard.press('Enter');
     const review = await reviewed;
     expect(review.ok(), await review.text()).toBe(true);
@@ -115,7 +115,7 @@ export async function authorFirstTrain(
       await page.keyboard.press('ArrowRight');
     }
     await expect(target).toBeFocused();
-    const edit = post(page, projectPath + '/model/edit');
+    const edit = post(page, projectPath + '/op/editModel');
     await page.keyboard.press('Enter');
     const response = await edit;
     expect(response.ok(), await response.text()).toBe(true);

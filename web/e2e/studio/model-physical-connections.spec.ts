@@ -36,7 +36,7 @@ function storedConnections(current: Parameters<typeof payloadOf>[0]) {
 }
 
 async function openSaved(request: APIRequestContext, projectPath: string) {
-  const response = await request.get(projectPath + '/open');
+  const response = await request.post(projectPath + '/op/readProjectOpened', { data: {} });
   expect(response.ok(), await response.text()).toBe(true);
   return (await response.json() as StudioProjectDocument).snapshot;
 }
@@ -142,7 +142,7 @@ test('a Library element dropped on a physical connection is joined into it', { t
   const connections = model.locator('.react-flow__edge');
   const edited = async (action: () => Promise<void>) => {
     const [response] = await Promise.all([page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === `${projectPath}/model/edit`), action()]);
+      new URL(response.url()).pathname === `${projectPath}/op/editModel`), action()]);
     const { result } = await response.json() as ModelEditResponse;
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));
     return result;

@@ -1,7 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { appTip } from '@window-shell/browser/tooltip';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
 import { call } from '@/api/request';
@@ -31,8 +32,8 @@ import type { PlanStepView } from '@/features/pipeline/planView';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
 import {
-  stepKinds, type AuthoredExpressionValue, type Project, type StoredVariable, type StudioSetChange, type StudioSetMember,
-  type StudioSetVariable, type StudioSetView, type StudioSavedTrainKey, type StudioSetViewEntry, type StudioTrialReset,
+  stepKinds, type AuthoredExpressionValue, type Project, type StoredVariable, type StudioSetChange, type StudioSetPlacedMember,
+  type StudioSetVariable, type StudioSetView, type StudioSetViewRequest, type StudioSavedTrainKey, type StudioSetViewEntry, type StudioTrialReset,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -74,28 +75,60 @@ export interface SetViewModel {
   readonly resets?: readonly StudioTrialReset[];
 }
 
-const setViewKey = (project: string, revision: string, step: string, set: string, run?: StudioSavedTrainKey) =>
-  ['set-view', project, revision, step, set, run ?? null] as const;
+/** The entries of a Set a read asks for: a range of positions, or keys. */
+export type SetEntries = NonNullable<StudioSetViewRequest['entries']>;
+
+/** How many entries or members one read of a range asks for; a box asks for the ranges its rows in view fall in. */
+const readRange = 64;
+
+const setViewKey = (project: string, revision: string, step: string, set: string, run: StudioSavedTrainKey | undefined, entries: SetEntries) =>
+  ['set-view', project, revision, step, set, run ?? null, entries] as const;
 
 /**
- * The read of Set `set`'s projection on step `step`'s Model, made while `set` is given; with `run`, the first of the
- * selected runs, its uses in trials are those runs'.
+ * The read of `entries` of Set `set`'s projection on step `step`'s Model, made while `set` is given; with `run`, the
+ * first of the selected runs, its uses in trials are those runs'.
  */
-export function useSetProjectionOn(editor: ProjectEditController, step: string, set: string | undefined, run?: StudioSavedTrainKey) {
-  const queries = useQueryClient();
-  const { project_id: project, revision } = editor.getSnapshot().saved;
-  return useQuery({
-    queryKey: setViewKey(project, revision, step, set ?? '', run),
-    ...stepRead(editor, revision, (signal) => call('readSetView', { revision, step, set: set!, ...run && { run } }, { project, signal })),
-    placeholderData: () => newestRead<StudioSetView>(queries, ['set-view', project],
-      (key) => key[3] === step && key[4] === set),
-    enabled: set !== undefined,
-  });
+export function useSetProjectionOn(
+  editor: ProjectEditController, step: string, set: string | undefined, entries: SetEntries, run?: StudioSavedTrainKey,
+) {
+  return useQuery(setProjection(useQueryClient(), editor, step, set, entries, run));
 }
 
-/** The read of the shown Set's projection on the step's Model, made while the view is shown. */
-function useSetProjection({ editor, step, shown, sets }: Pick<SetViewModel, 'editor' | 'step' | 'shown' | 'sets'>) {
-  return useSetProjectionOn(editor, step.id, shown.set, sets.trialRuns(step.id)?.run ?? undefined);
+function setProjection(
+  queries: QueryClient, editor: ProjectEditController, step: string, set: string | undefined, entries: SetEntries,
+  run?: StudioSavedTrainKey,
+) {
+  const { project_id: project, revision } = editor.getSnapshot().saved;
+  const asked = JSON.stringify(entries);
+  return {
+    queryKey: setViewKey(project, revision, step, set ?? '', run, entries),
+    ...stepRead(editor, revision, (signal) => call('readSetView',
+      { revision, step, set: set!, entries, ...run && { run } }, { project, signal })),
+    placeholderData: () => newestRead<StudioSetView>(queries, ['set-view', project],
+      (key) => key[3] === step && key[4] === set && JSON.stringify(key[6]) === asked),
+    enabled: set !== undefined,
+  };
+}
+
+/** The selection's first run, whose uses of the Set in trials the view draws, on a step whose runs are selected. */
+const trialRun = ({ step, sets }: Pick<SetViewModel, 'step' | 'sets'>) => sets.trialRuns(step.id)?.run ?? undefined;
+
+/** The read of the shown Set's first range of entries, which states the Set's entry count and column labels. */
+function useSetProjection(model: Pick<SetViewModel, 'editor' | 'step' | 'shown' | 'sets'>) {
+  return useSetProjectionOn(model.editor, model.step.id, model.shown.set, { first: 0, count: readRange }, trialRun(model));
+}
+
+/** The ranges of `readRange` that `indices`, positions in a list, fall in, by their first position's index. */
+const rangesOf = (indices: readonly number[]) => [...new Set(indices.map((index) => Math.floor(index / readRange)))];
+
+/** The reads of the ranges of entries that `indices`, positions in the Set, fall in, by range. */
+function useSetRanges(model: SetViewModel, indices: readonly number[]) {
+  const queries = useQueryClient();
+  const ranges = rangesOf(indices);
+  return useQueries({
+    queries: ranges.map((range) => setProjection(queries, model.editor, model.step.id, model.shown.set,
+      { first: range * readRange, count: readRange }, trialRun(model))),
+  });
 }
 
 const valueText = (value: AuthoredExpressionValue | null | undefined) => value == null ? '' : String(value);
@@ -195,8 +228,16 @@ function columnLabels(view: StudioSetView, added: readonly string[]) {
   return [...view.variable_labels, ...added.filter((label) => !view.variable_labels.includes(label))];
 }
 
-/** The entries table: Name, Over, a column per variable label, then Alters, with a family's members beneath it. */
-function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioSetView; entries: readonly StudioSetViewEntry[] }) {
+/** A row's height before it is measured, and the most member lines a family shows before the rest scroll. */
+const rowEstimate = 28;
+const shownMembers = 8;
+const memberCell = '!h-auto !py-0 align-top';
+
+/**
+ * The entries table on the `drawn`-th Model: Name, Over, a column per variable label, then Alters, with a family's
+ * members beneath it. It mounts the rows in view, and reads the ranges of entries they fall in.
+ */
+function SetTable({ model, view, drawn }: { model: SetViewModel; view: StudioSetView; drawn: number }) {
   const edits = setEdits(model);
   const { marks } = model;
   const [added, setAdded] = useState<readonly string[]>([]);
@@ -205,12 +246,26 @@ function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioS
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [renaming, setRenaming] = useState<string>();
   const [refusals, setRefusals] = useState<Readonly<Record<string, string | undefined>>>({});
+  const scroll = useRef<HTMLDivElement>(null);
+  const getScrollElement = useCallback(() => scroll.current, []);
+  const virtual = useVirtualizer({
+    count: view.count, getScrollElement, estimateSize: () => rowEstimate, overscan: 8,
+    initialRect: { width: 0, height: 360 },
+  });
+  const items = virtual.getVirtualItems();
+  const ranges = useSetRanges(model, items.map(({ index }) => index));
+  const byOrdinal = new Map<number, StudioSetViewEntry>();
+  for (const read of [{ data: view }, ...ranges]) {
+    for (const entry of read.data?.models[drawn]?.entries ?? []) byOrdinal.set(entry.ordinal, entry);
+  }
+  const mounted = items.flatMap(({ index }) => byOrdinal.get(index) ?? []);
   const refuse = (key: string) => (reason: string | undefined) => setRefusals((current) => ({ ...current, [key]: reason }));
   const labels = columnLabels(view, added);
   const columns: TableColumn[] = [
     { least: '8rem', greatest: '18rem' }, { least: '4rem', greatest: '10rem' },
     ...[...labels, ...addingColumn ? [''] : []].map(() => ({ least: '6rem', greatest: '18rem' })), { least: '10rem', greatest: '32rem' },
   ];
+  const width = columns.length + 1;
   const applies = model.sets.applies;
   const toggle = (key: string) => setOpened((current) => {
     const next = new Set(current);
@@ -224,11 +279,15 @@ function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioS
     }
     void edits.renameLabel(label, name).then(refuse(`column:${label}`));
   };
-  return <Table aria-label={studioAccessibleName('set', view.label)} columns={columns} held={1}
+  const top = items[0]?.start ?? 0;
+  const bottom = items.length ? virtual.getTotalSize() - items[items.length - 1]!.end : 0;
+  return <Table aria-label={studioAccessibleName('set', view.label)} aria-rowcount={view.count + 1} columns={columns} held={1}
+    box={{ ref: scroll, axis: 'both', className: 'min-h-0 flex-1' }}
     addRow={applies ? { ...studioLabel('addEntry'), onAdd: () => setAdding(true), disabled: adding } : undefined}
     addColumn={applies ? { ...studioLabel('addVariable'), onAdd: () => setAddingColumn(true), disabled: addingColumn } : undefined}
-    moveRow={applies ? (key, index) => edits.entry(studioAccessibleName('move', key), 'move_set_entry', key, { index }).then(refuse(key)) : undefined}>
-    <thead><TableHeaderRow>
+    moveRow={applies ? (key, index) => edits.entry(studioAccessibleName('move', key), 'move_set_entry', key,
+      { index: mounted[index]?.ordinal ?? index }).then(refuse(key)) : undefined}>
+    <thead className="sticky top-0 z-10"><TableHeaderRow>
       <TableHeaderCell scope="col"><StudioName id="name" /></TableHeaderCell>
       <TableHeaderCell scope="col"><StudioName id="over" /></TableHeaderCell>
       {labels.map((label) => <TableHeaderCell key={label} scope="col" className="font-mono">
@@ -252,54 +311,87 @@ function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioS
       <TableHeaderCell scope="col"><StudioName id="alters" /></TableHeaderCell>
       <TableAddColumn />
     </TableHeaderRow></thead>
-    <tbody>
-      {entries.map((entry, index) => {
-        const open = opened.has(entry.key);
-        const chosen = marks.scope?.entry === entry.key;
-        return <Fragment key={entry.key}>
-          <EntryRow entry={entry} index={index} count={entries.length} labels={labels} adding={addingColumn}
-            open={open} toggle={() => toggle(entry.key)} chosen={chosen}
-            related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
-            renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
-            refusal={refusals[entry.key]} refuse={refuse(entry.key)} />
-          {open && !!entry.members?.length && <MemberRows entry={entry} labels={labels} adding={addingColumn}
-            marked={chosen ? marks.scope?.member : undefined} choose={(member) => model.choose(entry.key, member)} />}
-        </Fragment>;
-      })}
-      {adding && <NewEntry add={edits.addEntry} done={() => setAdding(false)} cells={labels.length + (addingColumn ? 1 : 0) + 2} />}
-    </tbody>
+    {top > 0 && <tbody aria-hidden="true"><tr><td colSpan={width} style={{ height: top }} /></tr></tbody>}
+    {items.map(({ index, key }) => {
+      const entry = byOrdinal.get(index);
+      if (!entry) return <tbody key={key} data-index={index} ref={virtual.measureElement}>
+        <TableRow aria-rowindex={index + 2}><TableCell colSpan={width} /></TableRow>
+      </tbody>;
+      const open = opened.has(entry.key);
+      const chosen = marks.scope?.entry === entry.key;
+      return <tbody key={key} data-index={index} ref={virtual.measureElement}>
+        <EntryRow entry={entry} count={view.count} labels={labels} adding={addingColumn}
+          open={open} toggle={() => toggle(entry.key)} chosen={chosen}
+          related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
+          renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
+          refusal={refusals[entry.key]} refuse={refuse(entry.key)} />
+        {open && !!entry.member_count && <MemberRows model={model} entry={entry} labels={labels} adding={addingColumn}
+          marked={chosen ? marks.scope?.member : undefined} choose={(member) => model.choose(entry.key, member)} />}
+      </tbody>;
+    })}
+    {bottom > 0 && <tbody aria-hidden="true"><tr><td colSpan={width} style={{ height: bottom }} /></tr></tbody>}
+    {adding && <tbody><NewEntry add={edits.addEntry} done={() => setAdding(false)} cells={labels.length + (addingColumn ? 1 : 0) + 2} /></tbody>}
   </Table>;
 }
 
-/** How many of a family's members show before the rest scroll. */
-const shownMembers = 8;
-const memberCell = '!h-auto !py-0 align-top';
+/** The reads of the ranges of family `entry`'s members that `indices`, positions in the family, fall in, by range. */
+function useSetMemberRanges(model: SetViewModel, entry: string, indices: readonly number[]) {
+  const { project_id: project, revision } = model.editor.getSnapshot().saved;
+  return useQueries({
+    queries: rangesOf(indices).map((range) => ({
+      queryKey: ['set-members', project, revision, model.shown.set, entry, range] as const,
+      ...stepRead(model.editor, revision, (signal) => call('readSetMembers',
+        { revision, set: model.shown.set, entry, members: { first: range * readRange, count: readRange } }, { project, signal })),
+    })),
+  });
+}
 
 /**
  * A family's members, beneath it, muted and read only: each column's lines scroll together inside a fixed height, so a
- * family of hundreds takes the room of a few. Choosing a member selects the family, with the member marked.
+ * family of hundreds takes the room of a few. It mounts the lines in view and reads the ranges of members they fall
+ * in. Choosing a member selects the family, with the member marked.
  */
-function MemberRows({ entry, labels, adding, marked, choose }: {
-  entry: StudioSetViewEntry; labels: readonly string[]; adding: boolean; marked?: string; choose(member: string): void;
+export function MemberRows({ model, entry, labels, adding, marked, choose }: {
+  model: SetViewModel; entry: StudioSetViewEntry; labels: readonly string[]; adding: boolean; marked?: string;
+  choose(member: string): void;
 }) {
   const row = useRef<HTMLTableRowElement>(null);
-  const members = entry.members ?? [];
+  const bar = useRef<HTMLDivElement>(null);
+  const getScrollElement = useCallback(() => bar.current, []);
+  const count = entry.member_count ?? 0;
+  const virtual = useVirtualizer({
+    count, getScrollElement, estimateSize: () => rowEstimate, overscan: 8,
+    initialRect: { width: 0, height: shownMembers * rowEstimate },
+  });
+  const items = virtual.getVirtualItems();
+  const reads = useSetMemberRanges(model, entry.key, items.map(({ index }) => index));
+  const byOrdinal = new Map<number, StudioSetPlacedMember>();
+  for (const read of reads) for (const member of read.data?.members ?? []) byOrdinal.set(member.ordinal, member);
+  const top = items[0]?.start ?? 0;
+  const bottom = items.length ? virtual.getTotalSize() - items[items.length - 1]!.end : 0;
   const follow = (from: HTMLElement) => {
     for (const box of row.current?.querySelectorAll<HTMLElement>('[data-member-scroll]') ?? []) {
       if (box !== from && box.scrollTop !== from.scrollTop) box.scrollTop = from.scrollTop;
     }
   };
-  const lines = (line: (member: StudioSetMember) => ReactNode, { bar = false, className }: { bar?: boolean; className?: string } = {}) =>
-    <div data-member-scroll="" onScroll={(event) => follow(event.currentTarget)}
-      style={{ maxHeight: `calc(var(--row-height) * ${shownMembers})` }}
-      className={clsx('overflow-y-auto', !bar && '[scrollbar-width:none]')}>
-      {members.map((member) => <div key={member.key} aria-current={member.key === marked || undefined}
-        className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
-        onPointerDown={() => choose(member.key)}>{line(member)}</div>)}
+  const lines = (line: (member: StudioSetPlacedMember) => ReactNode,
+    { bar: scrolls = false, measured = false, className }: { bar?: boolean; measured?: boolean; className?: string } = {}) =>
+    <div data-member-scroll="" ref={scrolls ? bar : undefined} onScroll={(event) => follow(event.currentTarget)}
+      style={{ height: `calc(var(--row-height) * ${Math.min(shownMembers, count)})` }}
+      className={clsx('overflow-y-auto', !scrolls && '[scrollbar-width:none]')}>
+      {top > 0 && <div aria-hidden="true" style={{ height: top }} />}
+      {items.map(({ index }) => {
+        const member = byOrdinal.get(index);
+        return <div key={index} data-index={index} ref={measured ? virtual.measureElement : undefined}
+          aria-current={member && member.key === marked || undefined}
+          className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
+          onPointerDown={member && (() => choose(member.key))}>{member && line(member)}</div>;
+      })}
+      {bottom > 0 && <div aria-hidden="true" style={{ height: bottom }} />}
     </div>;
   return <TableRow ref={row} className="text-shell-muted">
     <TableRowHeader className={memberCell} aria-label={studioAccessibleName('members', entry.label)}>
-      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5' })}
+      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5', measured: true })}
     </TableRowHeader>
     <TableCell className={memberCell}>{lines((member) => Object.values(member.indices).join(', '))}</TableCell>
     {labels.map((label) => <TableCell key={label} className={clsx(memberCell, 'font-mono')}>
@@ -311,8 +403,8 @@ function MemberRows({ entry, labels, adding, marked, choose }: {
 }
 
 /** An entry's row: its name with a family's count and disclosure, its indices, its variables' cells and its changes. */
-function EntryRow({ entry, index, count, labels, adding, open, toggle, chosen, related, model, edits, renaming, setRenaming, refusal, refuse }: {
-  entry: StudioSetViewEntry; index: number; count: number; labels: readonly string[]; adding: boolean;
+function EntryRow({ entry, count, labels, adding, open, toggle, chosen, related, model, edits, renaming, setRenaming, refusal, refuse }: {
+  entry: StudioSetViewEntry; count: number; labels: readonly string[]; adding: boolean;
   open: boolean; toggle(): void; chosen: boolean; related: boolean; model: SetViewModel; edits: Edits;
   renaming: boolean; setRenaming(editing: boolean): void; refusal?: string; refuse(reason: string | undefined): void;
 }) {
@@ -322,7 +414,8 @@ function EntryRow({ entry, index, count, labels, adding, open, toggle, chosen, r
   const Disclosure = open ? ChevronDown : ChevronRight;
   const problem = refusal ?? (entry.problems?.length ? entry.problems.join(' ') : undefined);
   const over = (entry.over ?? []).map(({ name }) => name).join(', ') + (entry.combination === 'zip' ? ` · ${studioName('zip')}` : '');
-  return <TableRow selected={chosen} related={related}
+  const index = entry.ordinal;
+  return <TableRow aria-rowindex={index + 2} selected={chosen} related={related}
     onPointerDown={() => { if (!chosen) model.choose(entry.key); }}
     sortable={applies ? { id: entry.key, label: studioAccessibleName('move', entry.label) } : undefined}
     menu={applies ? { label: studioAccessibleName('entry', entry.label), items: <>
@@ -464,10 +557,12 @@ function SetBody({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const view = read.data;
   return <StudioRegion state={studioReadState('set', view, read.error, () => { void read.refetch(); })}>
-    {view?.models.map((drawn, index) => <section key={drawn.label ?? index} className="space-y-1">
-      {drawn.label != null && <h2 className="font-medium">{drawn.label}</h2>}
-      <SetTable model={model} view={view} entries={drawn.entries} />
-    </section>)}
+    {view && <div className="flex h-full min-h-0 flex-col gap-2">
+      {view.models.map((drawn, index) => <section key={drawn.label ?? index} className="flex min-h-0 flex-1 flex-col gap-1">
+        {drawn.label != null && <h2 className="font-medium">{drawn.label}</h2>}
+        <SetTable model={model} view={view} drawn={index} />
+      </section>)}
+    </div>}
   </StudioRegion>;
 }
 
@@ -516,13 +611,8 @@ function SetDrawer({ model, sections }: { model: SetViewModel; sections: DrawerS
 /** The Inspector with no entry selected: the Set's name, the steps that use it and how, and how many entries fit in trials. */
 function SetInspector({ model }: { model: SetViewModel }) {
   const { project, shown } = model;
-  const read = useSetProjection(model);
   const label = labelOf(project.documents, shown.set);
   const steps = setSteps(model.steps, shown.set);
-  const models = read.data?.models ?? [];
-  const entries = models[0]?.entries ?? [];
-  const placed = entries.filter(({ key }) => models.every((drawn) =>
-    !drawn.entries.find((entry) => entry.key === key)?.changes?.some(({ between_runs }) => between_runs))).length;
   return <Inspector name={label} type={studioName('set')}>
     {steps.length > 0 && <FieldRow {...studioLabel('steps')}>
       <ul className="grid gap-0.5">
@@ -535,10 +625,24 @@ function SetInspector({ model }: { model: SetViewModel }) {
           </li>))}
       </ul>
     </FieldRow>}
-    {read.data && placed < entries.length && <span className="text-shell-muted">
-      {studioFormat('placedEntries', { count: placed, total: entries.length })}
-    </span>}
+    <TrialFit model={model} />
   </Inspector>;
+}
+
+/** How many of the Set's entries the step's trials can use, where some cannot; read while the Set's Inspector is shown. */
+function TrialFit({ model }: { model: SetViewModel }) {
+  const { editor, step, shown } = model;
+  const { project_id: project, revision } = editor.getSnapshot().saved;
+  const read = useQuery({
+    queryKey: ['set-trial-fit', project, revision, step.id, shown.set] as const,
+    ...stepRead(editor, revision, (signal) => call('readSetTrialFit', { revision, step: step.id, set: shown.set }, { project, signal })),
+  });
+  const fit = read.data;
+  return <StudioRegion state={studioReadState('set', fit, read.error, () => { void read.refetch(); })}>
+    {fit && fit.fitting < fit.entries && <span className="text-shell-muted">
+      {studioFormat('placedEntries', { count: fit.fitting, total: fit.entries })}
+    </span>}
+  </StudioRegion>;
 }
 
 /** An index's name, edited in place, and its menu. */
@@ -717,8 +821,8 @@ function VariableTask({ model, entry, variable: key }: { model: SetViewModel; en
 
 /** The Inspector: the selected entry's, or, with none selected, the Set's. */
 function SetViewInspector({ model }: { model: SetViewModel }) {
-  const read = useSetProjection(model);
   const scope = model.marks.scope;
+  const read = useSetProjectionOn(model.editor, model.step.id, scope && model.shown.set, { keys: scope ? [scope.entry] : [] }, trialRun(model));
   const drawn = scope ? entryOnModels(read.data?.models ?? [], scope.entry) : [];
   return drawn.length > 0 ? <EntryInspector key={scope!.entry} model={model} drawn={drawn} /> : <SetInspector model={model} />;
 }

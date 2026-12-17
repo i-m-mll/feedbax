@@ -24,7 +24,7 @@ from feedbax.contracts.project_io import (
     read_text_project_snapshot,
 )
 from feedbax.contracts.project_sweep import Sweep
-from feedbax.contracts.studio_authoring import AuthoringCatalog, StudioAuthoringCatalog
+from feedbax.contracts.studio_authoring import AuthoringCatalog
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.store_check import CheckResult, ProjectScope
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
@@ -34,6 +34,7 @@ from feedbax.contracts.refusal import Refused, RevisionChanged
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
+from tests.support.operations import invoked
 from tests.support.refusals import written_refusals
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
@@ -397,9 +398,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         assert comparable_status(StudioSavedTrainRuns.model_validate(external)) == comparable_status(external_status)
         (attempt,) = external_status.rows[0].attempts
         assert attempt.job_id == submission.items[0].job_id
-        response = client.get("/api/projects/authoring/catalog")
-        assert response.status_code == 200
-        studio_catalog = StudioAuthoringCatalog.model_validate(response.json())
+        studio_catalog = invoked(client, "/api/op/readAuthoringCatalog", {})
         assert studio_catalog.analyze_inputs == results["describe"].analyze_inputs
 
     selected, problems = call(["describe", "step:report", "--json"], 0, AuthoringCatalog)

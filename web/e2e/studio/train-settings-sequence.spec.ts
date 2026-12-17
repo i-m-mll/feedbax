@@ -29,10 +29,10 @@ test('a sequence setting stores a typed list as numbers and a typed rule as its 
   await expect.poll(stored).toBe('geomspace(0.02, 1, 14)');
   await page.reload();
   await expect(text).toHaveValue('geomspace(0.02, 1, 14)');
-  const revision = ((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).revision;
+  const revision = ((await (await request.post(projectPath + '/op/readProject', { data: {} })).json()) as StudioProjectSnapshot).revision;
   await enter(text, 'linspace(-1, 1, 3)');
   await expect(knots.getByRole('img', { name: studioName('problem'), exact: true })).toHaveAccessibleDescription(/\S/);
-  expect(((await (await request.get(projectPath)).json()) as StudioProjectSnapshot).revision).toBe(revision);
+  expect(((await (await request.post(projectPath + '/op/readProject', { data: {} })).json()) as StudioProjectSnapshot).revision).toBe(revision);
   expect(await stored()).toBe('geomspace(0.02, 1, 14)');
 });
 

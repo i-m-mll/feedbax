@@ -15,7 +15,7 @@ def _attempt(job_id: str, status: JobStatus, reason: str | None = None, validity
 
 
 def _stale() -> ReceiptValidity:
-    changed = InputDifference(role="task", member="document", before=None, after=None, detail="The task changed.")
+    changed = InputDifference(kind="input", role="task", member="document", before=None, after=None, detail="The task changed.")
     return ReceiptValidity(receipt=ContentObjectRef(("0" * 64, 1)), state="stale", reasons=(changed,))
 
 

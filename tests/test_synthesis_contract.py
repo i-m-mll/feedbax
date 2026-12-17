@@ -13,7 +13,7 @@ from tests.support.document_train_pair import authored_documents
 
 def test_served_catalog_offers_synthesis_beside_training_as_a_model_producer(tmp_path):
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
-        response = client.get("/api/projects/authoring/catalog")
+        response = client.post("/api/op/readAuthoringCatalog", json={})
     assert response.status_code == 200, response.text
     catalog = response.json()
     methods = {method["key"]: method for method in catalog["registries"]["synthesis_methods"]["entries"]}

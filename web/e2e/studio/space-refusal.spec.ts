@@ -18,7 +18,7 @@ const problems = (page: Page) => page.getByRole('dialog', { name: studioName('pr
 test('a space refusal lists in its step\'s Problems the outputs that could be not kept, and Show Keep reaches each one\'s Keep', async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.keep_result', 'seed', studio.home, 'space-refusal'));
   const path = '/api/projects/' + project;
-  const snapshot = await (await request.get(path)).json() as StudioProjectSnapshot;
+  const snapshot = await (await request.post(path + '/op/readProject', { data: {} })).json() as StudioProjectSnapshot;
   const align = payloadOf(snapshot, 'velocity-analysis', analysisDocumentSchemaId).operations!.align.label!;
   const planned = await request.post(path + '/result-keeping/planned-outputs', {
     data: { revision: snapshot.revision, variant: 'default', step: 'baseline' },

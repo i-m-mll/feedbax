@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 
 from feedbax import project_folder
+from feedbax.contracts.project import step_set_fields
 from feedbax.web.services import set_authoring, set_view
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files
 from tests.support.set_view import BASE, PROJECT, _push
@@ -38,6 +39,14 @@ def _edit(folders, client, command, *, store=None):
     return edit
 
 
+def _members(folders, client, name, entry):
+    reply = client.post(f"{BASE}/op/readSetMembers", json={
+        "revision": folders.read(PROJECT).revision, "set": name, "entry": entry,
+    })
+    assert reply.status_code == 200, reply.text
+    return reply.json()["members"]
+
+
 def _entries(folders, name):
     return folders.read(PROJECT).project.documents[name].payload["entries"]
 
@@ -53,7 +62,8 @@ def test_a_bank_shows_each_entry_once_with_its_members_bound_and_composite_chang
     assert [entry["key"] for entry in view["models"][0]["entries"]] == ["nominal", "pulse", "inner"]
     assert sum(entry["member_count"] or 1 for entry in view["models"][0]["entries"]) == 9
     assert view["variable_labels"] == ["Kick", "Amplitude"]
-    members = {member["label"]: member for member in rows["pulse"]["members"]}
+    assert "members" not in rows["pulse"]
+    members = {member["label"]: member for member in _members(folders, client, "bank", "pulse")}
     assert len(members) == 4
     values = {member["indices"]["sign"] + member["indices"]["axis"]: member["variables"][0]["value"]
               for member in members.values()}
@@ -172,7 +182,6 @@ def test_one_sets_view_reads_no_other_set_and_compiles_no_step(studio, monkeypat
     monkeypatch.setattr(set_view, "read_set", counted_read)
     monkeypatch.setattr(set_authoring, "read_set", counted_read)
     monkeypatch.setattr(project_folder, "open_compiler", counted_compile)
-    monkeypatch.setattr(project_folder.ProjectFolder, "candidate_plan", counted_compile)
     _view(folders, client, "train", "variants")
     _view(folders, client, "varied", "variants")
     assert set(read) == {"variants"} and not compiled
@@ -190,19 +199,19 @@ def test_a_model_edit_under_an_entry_is_stored_on_the_entry_for_a_step_that_does
     body = {"revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "heavy-point-mass", "command": {"operation": operation}, "step": "plain",
             "entry": {"set": "bank", "entry": "nominal"}}
-    reply = client.post(f"{BASE}/model/edit", json=body)
+    reply = client.post(f"{BASE}/op/editModel", json=body)
     assert reply.status_code == 200, reply.text
     result = reply.json()["result"]
     assert result["status"] == "asked"
     assert {choice["kind"] for choice in result["store_choices"]} == {"set_entry"}
-    reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": result["store_choices"][0]["id"]})
+    reply = client.post(f"{BASE}/op/editModel", json=body | {"store_choice": result["store_choices"][0]["id"]})
     assert reply.json()["result"]["status"] == "applied", reply.text
     project = folders.read(PROJECT).project
     assert project.documents["heavy-point-mass"] == model
     assert "/interior/components/gain" in _entries(folders, "bank")["nominal"]["differences"]
     assert not project.steps["plain"].set_fields
 
-    projection = client.post(f"{BASE}/model/projection", json={
+    projection = client.post(f"{BASE}/op/readModelProjection", json={
         "revision": folders.read(PROJECT).revision, "document": "heavy-point-mass",
         "run": {"variant": "default", "step": "plain", "row": "default"},
         "entry": {"set": "bank", "entry": "nominal"},
@@ -223,12 +232,12 @@ def test_an_entry_edit_counts_the_steps_that_use_the_set_in_trials_and_can_be_ke
     body = {"revision": snapshot.revision, "presentation_revision": snapshot.presentation_revision,
             "document": "heavy-point-mass", "command": {"operation": operation}, "step": "train",
             "entry": {"set": "bank", "entry": "pulse"}}
-    reply = client.post(f"{BASE}/model/edit", json=body)
+    reply = client.post(f"{BASE}/op/editModel", json=body)
     assert reply.status_code == 200, reply.text
     choices = {choice["kind"]: choice for choice in reply.json()["result"]["store_choices"]}
     assert set(choices["set_entry"]["steps"]) == {"train", "train-2", "kick-check", "check-2"}
     assert set(choices["selected_readers"]["steps"]) == {"train"}
-    reply = client.post(f"{BASE}/model/edit", json=body | {"store_choice": choices["selected_readers"]["id"]})
+    reply = client.post(f"{BASE}/op/editModel", json=body | {"store_choice": choices["selected_readers"]["id"]})
     assert reply.json()["result"]["status"] == "applied", reply.text
     after = folders.read(PROJECT).project
     assert _entries(folders, "bank") == before.documents["bank"].payload["entries"]
@@ -251,9 +260,15 @@ def test_chances_of_a_weighted_set_sum_to_one_over_its_members_and_none(studio):
     _edit(folders, client, {"kind": "set_field_weight", "step": "varied", "axis": "v", "entry": None, "weight": 70})
     for entry in ("heavy", "kicked"):
         _edit(folders, client, {"kind": "set_field_weight", "step": "varied", "axis": "v", "entry": entry, "weight": 15})
-    (placement,) = _view(folders, client, "varied", "variants")["placements"]
+    project = folders.read(PROJECT).project
+
+    def placed(step, name):
+        (placement,) = set_authoring.trial_set_fields(project, step_set_fields(project.steps, step), name)
+        return placement.model_dump(mode="json")
+
+    placement = placed("varied", "variants")
     assert [round(row["chance"], 6) for row in placement["entries"]] == [0.7, 0.15, 0.15]
-    (placement,) = _view(folders, client, "train", "bank")["placements"]
+    placement = placed("train", "bank")
     assert sum(row["chance"] * (row.get("member_count") or 1) for row in placement["entries"]) == pytest.approx(1)
 
 
@@ -271,12 +286,13 @@ def test_a_family_built_by_hand_has_a_member_per_combination_named_by_its_index_
                                    "value": "0.01 / 0.0509985154708 * sign * axis"})
     (row,) = _view(folders, client, "plain", name)["models"][0]["entries"]
     assert (row["label"], row["member_count"], [index["name"] for index in row["over"]]) == ("Process force", 4, ["axis", "sign"])
-    labels = [member["label"] for member in row["members"]]
+    members = _members(folders, client, name, key)
+    labels = [member["label"] for member in members]
     assert len(set(labels)) == 4 and all(label.startswith("Process force") for label in labels)
-    assert {(member["indices"]["axis"], member["indices"]["sign"]) for member in row["members"]} == {
+    assert {(member["indices"]["axis"], member["indices"]["sign"]) for member in members} == {
         ("x", "−"), ("x", "+"), ("y", "−"), ("y", "+"),
     }
-    for member in row["members"]:
+    for member in members:
         (amplitude,) = member["variables"]
         assert "sign" not in amplitude["value"] and "axis" not in amplitude["value"]
     assert _entries(folders, name)[key]["label"] == "Process force"

@@ -70,7 +70,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await runStep(page, projectPath, 'synthesize', { firstRow: true });
 
   await mapStep(page, 'synthesize').click();
-  const creating = post(page, `${projectPath}/files`);
+  const creating = post(page, `${projectPath}/op/createProjectFiles`);
   await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;

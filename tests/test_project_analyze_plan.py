@@ -203,9 +203,9 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
         body = {"revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"}}
-        initial = client.post(f"{url}/authoring/analyze", json=body)
+        initial = client.post(f"{url}/op/readAnalyzeAuthoring", json=body)
         assert initial.status_code == 200, initial.text
         before = initial.json()
         catalog = {item["key"]: item for item in before["operations"]}
@@ -224,7 +224,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
             "payload.views.summary.inputs.summary": "/inputs/summary",
         }
 
-        edit = client.post(f"{url}/authoring/analyze", json=body | {
+        edit = client.post(f"{url}/op/readAnalyzeAuthoring", json=body | {
             "change": {"kind": "edit", "edits": [{
                 "op": "add", "path": "/operations/trial_speed", "value": {
                     "label": "Operation",
@@ -241,7 +241,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
         assert fitting(after, "profile", "speed") == [{"element": "trial_speed", "product": "speed"}]
         assert fitting(after, "summary", "summary") == [{"element": "summarize", "product": "summary"}]
         assert {placed(problem, "part")["field"] for problem in after["problems"]} == {"/inputs/speed", "/inputs/summary"}
-        assert client.get(url).json()["revision"] == revision
+        assert client.post(url + "/op/readProject", json={}).json()["revision"] == revision
 
 
 def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkeypatch):
@@ -261,8 +261,8 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkey
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
-        response = client.post(f"{url}/authoring/analyze", json={
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        response = client.post(f"{url}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
             "change": {"kind": "add_figure_layer", "view": "profile", "layer": layer},
         })
@@ -292,14 +292,14 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        opened = client.get(url).json()
+        opened = client.post(url + "/op/readProject", json={}).json()
         revision = opened["revision"]
         stored = opened["project"]["documents"]["velocity-analysis"]["payload"]["views"]["profile"]["figure"]
         assert "style" not in stored["layers"]["hold"]
         assert stored["color_scales"]["speed"] == {"kind": "continuous"}
 
         body = {"revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"}}
-        response = client.post(f"{url}/authoring/analyze", json=body)
+        response = client.post(f"{url}/op/readAnalyzeAuthoring", json=body)
         assert response.status_code == 200, response.text
         values = response.json()["figure_values"]["profile"]
         assert response.json()["figure_roles"]["profile"]["summary"] != "summary"
@@ -314,7 +314,7 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp
             "panels": {"velocity": {}},
         }
 
-        prepared = client.post(f"{url}/authoring/analyze", json=body | {
+        prepared = client.post(f"{url}/op/readAnalyzeAuthoring", json=body | {
             "change": {"kind": "edit", "edits": [{
                 "op": "add", "path": "/views/profile/figure/layers/hold/style", "value": {"fill_alpha": 0.5},
             }]},
@@ -323,7 +323,7 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp
         change = prepared.json()
         saved = client.patch(url, json={"revision": revision, "files": change["files"], "created": change["created"]})
         assert saved.status_code == 200, saved.text
-        reopened = client.get(url).json()
+        reopened = client.post(url + "/op/readProject", json={}).json()
         stored = reopened["project"]["documents"]["velocity-analysis"]["payload"]["views"]["profile"]["figure"]
         assert stored["layers"]["hold"]["style"] == {"fill_alpha": 0.5}
         assert stored["color_scales"]["speed"] == {"kind": "continuous"}
@@ -670,8 +670,8 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
-        catalog = client.post(f"{url}/authoring/analyze", json={
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        catalog = client.post(f"{url}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
         assert catalog.status_code == 200, catalog.text
@@ -722,8 +722,8 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
-        response = client.post(f"{url}/authoring/analyze", json={
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
+        response = client.post(f"{url}/op/readAnalyzeAuthoring", json={
             "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
         })
     assert response.status_code == 200, response.text

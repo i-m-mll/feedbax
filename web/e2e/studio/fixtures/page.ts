@@ -89,8 +89,11 @@ export async function runStep(
   return items;
 }
 
+/** The operations a Model gesture asks the Service for: the review of a connection, an edit and its Undo. */
+export const modelOperation = { connections: 'reviewModelConnections', edit: 'editModel', undo: 'undoModel' } as const;
+
 /** The requests by which Studio writes a project's edits and their Undo and Redo. */
-const projectWrites = [['PATCH', ''], ['POST', '/history/replay'], ['POST', '/model/edit'], ['POST', '/model/undo']] as const;
+const projectWrites = [['PATCH', ''], ['POST', '/op/replayProject'], ['POST', '/op/editModel'], ['POST', '/op/undoModel']] as const;
 
 /**
  * Runs `action` and waits for the project write it makes, so that a read of the project after it, at a revision and
@@ -112,14 +115,14 @@ export const editsSaved = (page: Page) => expect(page.getByText(studioName('edit
 
 /** The project as it is saved. */
 export async function readSaved(request: APIRequestContext, projectPath: string) {
-  const response = await request.get(projectPath);
+  const response = await request.post(projectPath + '/op/readProject', { data: {} });
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as StudioProjectSnapshot;
 }
 
 /**
  * Records the requests `page` sends to a project, as their method and path, in the order sent. `readsAfter(method,
- * suffix)` is the project reads (`GET …/open`) sent after the last request of that method to a path ending in `suffix`.
+ * suffix)` is the project reads (`POST …/op/readProjectOpened`) sent after the last request of that method to a path ending in `suffix`.
  */
 export function recordProjectRequests(page: Page) {
   const sent: string[] = [];
@@ -131,7 +134,7 @@ export function recordProjectRequests(page: Page) {
     readsAfter(method: string, suffix: string) {
       const save = sent.map((line) => line.startsWith(`${method} `) && line.endsWith(suffix)).lastIndexOf(true);
       expect(save, `no ${method} …${suffix} was sent`).toBeGreaterThanOrEqual(0);
-      return sent.slice(save + 1).filter((line) => line.startsWith('GET ') && line.endsWith('/open'));
+      return sent.slice(save + 1).filter((line) => line.startsWith('POST ') && line.endsWith('/op/readProjectOpened'));
     },
   };
 }

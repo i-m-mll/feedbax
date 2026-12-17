@@ -110,7 +110,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
 
     with TestClient(create_app(projects_dir=projects)) as client:
         path = "/api/projects/exporter"
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         trained, evaluated, quiet_trained = run(client, path, revision, "train", "baseline", "quiet")
         coordinate = train_payload["training_config"]["n_batches"]
         export = {
@@ -171,15 +171,16 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         save_project(folders.root / "receiver", Project.model_validate(raw))
         rmtree(projects / "exporter")
         path = "/api/projects/receiver"
-        revision = expect(client.get(path))["revision"]
+        revision = expect(client.post(path + "/op/readProject", json={}))["revision"]
         imported = expect(client.post(f"{path}/loaded-models/import", params={
             "revision": revision, "name": "fitted", "model": model_name,
         }, content=output.content, headers={"Content-Type": "application/octet-stream"}), 201)
         revision = imported["members"]["revision"]
-        edit = expect(client.post(f"{path}/authoring/train/train/start", json={
+        edit = expect(client.post(f"{path}/op/prepareTrainStart", json={
+            "step": "train",
             "revision": revision, "source": inputs["subject"],
         }))
-        assert not edit["problems"] and edit["files"]
+        assert not edit.get("problems") and edit["files"]
         revision = expect(client.patch(path, json={"revision": revision, "files": edit["files"]}))["revision"]
 
         def set_edit(command):
@@ -191,14 +192,14 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         set_edit({"kind": "apply_set", "step": "perturbed", "set": "loads"})
         swept = folders.read_plan("receiver", revision=revision).plan
         assert [(row.key.row, row.problems) for row in swept.runs if row.key.step == "perturbed"] == [("loads=pulse", ())]
-        scoped = expect(client.post(f"{path}/model/evaluate-model", json={
+        scoped = expect(client.post(f"{path}/op/readEvaluateModel", json={
             "revision": revision, "run": key("perturbed") | {"row": "loads=pulse"}, "scope": {"kind": "step"},
         }))
         assert scoped["editable"] and not scoped["problems"], scoped["problems"]
         assert list(scoped["resolved_model"]["interior"]["wires"]["plant-wire"]["attachments"]) == ["pulse"]
         set_edit({"kind": "set_to_field", "step": "perturbed", "axis": "loads"})
         set_edit({"kind": "set_field_weight", "step": "perturbed", "axis": "loads", "entry": None, "weight": 0})
-        pairing = expect(client.post(f"{path}/authoring/trials", json={
+        pairing = expect(client.post(f"{path}/op/readTrialAuthoring", json={
             "revision": revision, "run": key("perturbed"),
         }))
         assert not pairing["problems"], pairing["problems"]

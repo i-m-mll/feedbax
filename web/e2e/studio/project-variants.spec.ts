@@ -11,7 +11,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
   const projectPath = `/api/projects/${id}`;
   const trainPath = `${projectPath}/train-runs`;
   async function snapshot(): Promise<StudioProjectSnapshot> {
-    const response = await request.get(projectPath);
+    const response = await request.post(projectPath + '/op/readProject', { data: {} });
     expect(response.ok(), await response.text()).toBe(true);
     return response.json();
   }

@@ -23,7 +23,7 @@ def test_a_restarted_app_returns_each_project_its_own_last_seen_record(tmp_path)
 
     with desktop(open_in_place(tmp_path, project)) as client:
         url = project_url(client)
-        opened = answered(client.get(url))
+        opened = answered(client.post(url + "/op/readProject", json={}))
         structure = whole_plan_structure(client, opened["project_id"], opened["revision"])
         (row,) = structure["window_map"]["rows"]
         record = {

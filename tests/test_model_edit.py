@@ -55,7 +55,7 @@ def _component_problem(component, domain):
 
 def _settled(client, url, result):
     """The result with the project a fresh read gives, after checking the reply's revisions against it."""
-    snapshot = client.get(url).json()
+    snapshot = client.post(url + "/op/readProject", json={}).json()
     members = result["members"]
     assert (members["revision"], members["presentation_revision"]) == (
         snapshot["revision"], snapshot["presentation_revision"],
@@ -374,7 +374,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
     save_project(path, project, name="project", store="store")
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         url = "/api/projects/project"
-        before = client.get(url).json()
+        before = client.post(url + "/op/readProject", json={}).json()
         patch = client.patch(url, json={
             "revision": before["revision"],
             "address": {"kind": "document", "id": "model"},
@@ -390,26 +390,26 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
                 "position": {"x": 2, "y": 3},
             }},
         }
-        response = client.post(url + "/model/edit", json=body)
+        response = client.post(url + "/op/editModel", json=body)
         assert response.status_code == 200, response.text
         result = response.json()["result"]
         assert result["status"] == "applied", result
         address = ModelAddress.model_validate(result["changed"][0])
-        reopened = client.get(url + "/open").json()["snapshot"]
+        reopened = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]
         payload = reopened["project"]["documents"]["model"]["payload"]
         outer = payload["interior"]["components"]["outer"]
         assert list(outer["interior"]["components"]) == [address.element.id]
         assert reopened["presentation"]["documents"]["model"]["positions"][address.to_authored_text()] == {
             "x": 2, "y": 3,
         }
-        assert client.post(url + "/model/edit", json=body).status_code == 409
-        later = client.put(url + "/presentation", json={
+        assert client.post(url + "/op/editModel", json=body).status_code == 409
+        later = client.post(url + "/op/writeProjectPresentation", json={
             "revision": reopened["presentation_revision"],
             "presentation": reopened["presentation"] | {"groups": [{"name": "A group", "hidden": True}]},
         }).json()
 
         def replay(snapshot, token, target=url):
-            return client.post(target + "/model/undo", json={
+            return client.post(target + "/op/undoModel", json={
                 "revision": snapshot["revision"],
                 "presentation_revision": snapshot["presentation_revision"],
                 "token": token,
@@ -434,12 +434,12 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
         assert reapplied["presentation"] == later["presentation"]
         retired = path.rename(tmp_path / "old-project")
         copytree(retired, path)
-        replacement = client.get(url).json()
+        replacement = client.post(url + "/op/readProject", json={}).json()
         assert replacement["revision"] == reapplied["revision"]
         assert replacement["project_id"] != reapplied["project_id"]
         rejected = replay(replacement, redone.json()["result"]["undo_token"])
         assert rejected.status_code == 422 and "another project" in rejected.text
-        assert client.get(url).json() == replacement
+        assert client.post(url + "/op/readProject", json={}).json() == replacement
 
 
 def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
@@ -453,7 +453,7 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def apply(snapshot, operation):
-            response = client.post(url + "/model/edit", json={
+            response = client.post(url + "/op/editModel", json={
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": "model", "command": {"operation": operation},
             })
@@ -462,7 +462,7 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
             assert result["status"] == "applied", result
             return _settled(client, url, result)["snapshot"]
 
-        before = client.get(url).json()
+        before = client.post(url + "/op/readProject", json={}).json()
         moved = apply(before, {"op": "place_cards", "placements": [{"address": address, "position": position}]})
         assert moved["presentation"]["documents"]["model"]["positions"] == {"component.plant": position}
         renamed = apply(moved, {"op": "rename", "address": address, "name": "Hand"})
@@ -472,28 +472,28 @@ def test_card_move_and_relabel_keep_compact_position_on_reopen(tmp_path):
         assert plant.to_text().encode() not in stored.read_bytes()
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        reopened = client.get(url + "/open").json()["snapshot"]
+        reopened = client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"]
         assert reopened == renamed
-        projection = client.post(url + "/model/projection", json={
+        projection = client.post(url + "/op/readModelProjection", json={
             "revision": reopened["revision"], "document": "model",
         })
         assert projection.status_code == 200, projection.text
         assert projection.json()["address_texts"][plant.to_text()] == "component.plant"
-        legacy = client.put(url + "/presentation", json={
+        legacy = client.post(url + "/op/writeProjectPresentation", json={
             "revision": reopened["presentation_revision"],
             "presentation": {"documents": {"model": {"positions": {plant.to_text(): position}}}},
         })
         assert legacy.status_code == 422, legacy.text
-        assert client.get(url + "/open").json()["snapshot"] == renamed
+        assert client.post(url + "/op/readProjectOpened", json={}).json()["snapshot"] == renamed
 
 
 def test_batch_created_model_recovers_its_original_file_revision_after_undo(tmp_path):
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        response = client.post("/api/projects", json={"name": "model-edits"})
+        response = client.post("/api/op/newProject", json={"name": "model-edits"})
         assert response.is_success, response.text
         empty = response.json()["snapshot"]
         url = f"/api/projects/{empty['project_id']}"
-        response = client.post(url + "/files", json={
+        response = client.post(url + "/op/createProjectFiles", json={
             "revision": empty["revision"],
             "files": [
                 {"kind": "document", "id": "model", "document": {
@@ -507,10 +507,10 @@ def test_batch_created_model_recovers_its_original_file_revision_after_undo(tmp_
                 }},
             ],
         })
-        assert response.status_code == 201, response.text
-        original = client.get(url).json()
+        assert response.status_code == 200, response.text
+        original = client.post(url + "/op/readProject", json={}).json()
         assert response.json()["revision"] == original["revision"]
-        response = client.post(url + "/model/edit", json={
+        response = client.post(url + "/op/editModel", json={
             "revision": original["revision"], "presentation_revision": original["presentation_revision"],
             "document": "model",
             "command": {"operation": {
@@ -524,7 +524,7 @@ def test_batch_created_model_recovers_its_original_file_revision_after_undo(tmp_
         assert result["status"] == "applied", result
         edited = _settled(client, url, result)["snapshot"]
         assert edited["revision"] != original["revision"]
-        response = client.post(url + "/model/undo", json={
+        response = client.post(url + "/op/undoModel", json={
             "revision": edited["revision"], "presentation_revision": edited["presentation_revision"],
             "token": result["undo_token"],
         })
@@ -573,20 +573,20 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
     layout = {hold.to_authored_text(): [{"x": 2, "y": 3}], stale_layout.to_authored_text(): [{"x": 9, "y": 4}]}
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        before = client.get(url).json()
-        response = client.put(url + "/presentation", json={
+        before = client.post(url + "/op/readProject", json={}).json()
+        response = client.post(url + "/op/writeProjectPresentation", json={
             "revision": before["presentation_revision"],
             "presentation": {"documents": {"model": {"waypoints": layout}}},
         })
         assert response.status_code == 200, response.text
-        before = client.get(url).json()
+        before = client.post(url + "/op/readProject", json={}).json()
         context = {
             "revision": before["revision"], "presentation_revision": before["presentation_revision"],
             "document": "model",
         }
 
         def review(source):
-            response = client.post(url + "/model/connections", json={
+            response = client.post(url + "/op/reviewModelConnections", json={
                 "revision": before["revision"], "document": "model", "graph": _address(), "source": source,
             })
             assert response.status_code == 200, response.text
@@ -601,13 +601,13 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
         old_hold = next(item for item in verdict["replaced"] if item["address"]["element"]["id"] == "hold")
         assert [item["element"]["id"] for item in old_hold["attachments"]] == ["transform"]
 
-        response = client.post(url + "/model/edit", json=context | {"command": {"operation": {
+        response = client.post(url + "/op/editModel", json=context | {"command": {"operation": {
             "op": "connect", "graph": _address(), "source": replacement, "target": destination,
         }}})
         assert response.status_code == 200, response.text
         result = response.json()["result"]
         assert result["status"] == "applied", result
-        saved = client.get(url).json()
+        saved = client.post(url + "/op/readProject", json={}).json()
         assert saved["revision"] != before["revision"]
         saved_wires = saved["project"]["documents"]["model"]["payload"]["interior"]["wires"]
         (key, wire), = [(key, wire) for key, wire in saved_wires.items() if wire["target"] == destination]
@@ -623,7 +623,7 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
             assert key == "hold" and wire["attachments"] == original_wire["attachments"]
             assert saved_layout == layout
 
-        response = client.post(url + "/model/undo", json={
+        response = client.post(url + "/op/undoModel", json={
             "revision": saved["revision"], "presentation_revision": saved["presentation_revision"],
             "token": result["undo_token"],
         })
@@ -632,7 +632,7 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
         assert undone["project"] == before["project"]
         assert undone["presentation"] == before["presentation"]
 
-        response = client.post(url + "/model/edit", json=context | {
+        response = client.post(url + "/op/editModel", json=context | {
             "revision": undone["revision"], "presentation_revision": undone["presentation_revision"],
             "command": {"operation": {
                 "op": "rename", "address": _address(kind="port", end=replacement), "name": "Old",
@@ -641,10 +641,10 @@ def test_connection_review_edit_and_undo_keep_the_addressed_model(tmp_path, ambi
         assert response.status_code == 200, response.text
         renamed = response.json()["result"]
         assert renamed["status"] == "applied", renamed
-        snapshot = client.get(url).json()
+        snapshot = client.post(url + "/op/readProject", json={}).json()
         stored = snapshot["project"]["documents"]["model"]["payload"]
         assert [(key, port["label"]) for key, port in stored["ports"]["inputs"].items()] == [("old", "Old"), ("new", "Old")]
-        response = client.post(url + "/model/projection", json={"revision": snapshot["revision"], "document": "model"})
+        response = client.post(url + "/op/readModelProjection", json={"revision": snapshot["revision"], "document": "model"})
         assert response.status_code == 200, response.text
         projection = response.json()
         assert StoredModelDocument.model_validate(projection["resolved_model"]).interior.wires == (
@@ -669,10 +669,10 @@ def test_served_connect_adds_and_undoes_one_delay_and_can_move_it(tmp_path):
 
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        before = client.get(url).json()
+        before = client.post(url + "/op/readProject", json={}).json()
 
         def edit(snapshot, operation):
-            response = client.post(url + "/model/edit", json={
+            response = client.post(url + "/op/editModel", json={
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": "model", "command": {"operation": operation},
             })
@@ -696,7 +696,7 @@ def test_served_connect_adds_and_undoes_one_delay_and_can_move_it(tmp_path):
         duration = StoredDelayAttachment.model_validate(delay).delay
         assert (duration.value, duration.unit) == (1, "st")
 
-        undo = client.post(url + "/model/undo", json={
+        undo = client.post(url + "/op/undoModel", json={
             "revision": closed["revision"], "presentation_revision": closed["presentation_revision"],
             "token": result["undo_token"],
         })
@@ -961,7 +961,7 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def edit(snapshot, document, operation):
-            response = client.post(url + "/model/edit", json={
+            response = client.post(url + "/op/editModel", json={
                 "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
                 "document": document, "command": {"operation": operation},
             })
@@ -969,7 +969,7 @@ def test_exposing_a_member_stores_one_key_and_leaves_with_its_composite(tmp_path
                 return response.json()
             return _settled(client, url, response.json()["result"])
 
-        snapshot = client.get(url).json()
+        snapshot = client.post(url + "/op/readProject", json={}).json()
         shown = edit(snapshot, "derived", {"op": "set_field", "address": exposed, "value": True})
         assert shown["status"] == "applied", shown
         differences = shown["snapshot"]["project"]["documents"]["derived"]["differences"]
@@ -1005,9 +1005,9 @@ def test_a_composite_shows_and_edits_the_parameters_its_members_expose(tmp_path)
     save_project(tmp_path / "project", project, store="store")
     url = "/api/projects/project"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        snapshot = client.get(url).json()
+        snapshot = client.post(url + "/op/readProject", json={}).json()
         body = {"revision": snapshot["revision"], "document": "model", "owner": _address((), "component", id="outer")}
-        response = client.post(url + "/model/fields", json=body)
+        response = client.post(url + "/op/readModelFields", json=body)
         assert response.status_code == 200, response.text
         fields = {
             (*field["address"]["composites"], field["address"]["element"]["parent"]["id"]): field
@@ -1015,8 +1015,8 @@ def test_a_composite_shows_and_edits_the_parameters_its_members_expose(tmp_path)
         }
         assert set(fields) == {("outer", "shown"), ("outer", "inner", "deep")}
         edit = {"address": fields["outer", "inner", "deep"]["address"], "edit": {"kind": "text", "text": "3"}}
-        prepared = client.post(url + "/model/fields", json=body | edit).json()
-        applied = client.post(url + "/model/edit", json={
+        prepared = client.post(url + "/op/readModelFields", json=body | edit).json()
+        applied = client.post(url + "/op/editModel", json={
             "revision": snapshot["revision"], "presentation_revision": snapshot["presentation_revision"],
             "document": "model", "command": prepared["command"],
         })

@@ -3,13 +3,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, type PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { openProjectFolder } from '@/api/projectFolders';
-import { ApiRequestError } from '@/api/request';
+import { ApiRequestError, callReceived } from '@/api/request';
+import type { StudioProjectOpened } from '@/generated/studioContracts';
 import App from './App';
 import { studioName } from '@/components/activity/studioVocabulary';
 
 const { bindJobs } = vi.hoisted(() => ({ bindJobs: vi.fn() }));
-vi.mock('@/api/projectFolders', () => ({ openProjectFolder: vi.fn(), createProjectFolder: vi.fn() }));
+vi.mock('@/api/request', async (original) => ({ ...await original<object>(), callReceived: vi.fn() }));
+const opening = vi.mocked(callReceived) as unknown as ReturnType<typeof vi.fn<(id: string, request: object, options: { project: string; signal: AbortSignal }) => Promise<StudioProjectOpened>>>;
 vi.mock('@/hooks/useStudioJobs', () => ({
   StudioJobsProvider: ({ children, projectId }: PropsWithChildren<{ projectId: string }>) => {
     bindJobs(projectId);
@@ -34,7 +35,7 @@ HTMLDialogElement.prototype.close = function close() { this.open = false; };
 const opened = (project: string, id: string) => ({
   configuration: { project, store: 'results' },
   snapshot: { project_id: id },
-} as Awaited<ReturnType<typeof openProjectFolder>>);
+} as StudioProjectOpened);
 
 afterEach(() => {
   cleanup();
@@ -43,7 +44,7 @@ afterEach(() => {
 
 it('opens once through an alias and binds the window to the returned project', async () => {
   window.history.replaceState(null, '', '/?project=archive&another=value');
-  vi.mocked(openProjectFolder).mockResolvedValue(opened('Reaching', 'opened-project'));
+  opening.mockResolvedValue(opened('Reaching', 'opened-project'));
   render(
     <StrictMode>
       <QueryClientProvider client={new QueryClient()}>
@@ -54,14 +55,14 @@ it('opens once through an alias and binds the window to the returned project', a
   expect(await screen.findByText('Reaching')).toBeTruthy();
   await waitFor(() => expect(window.location.search).toBe('?project=opened-project&another=value'));
   // StrictMode mounts the window twice, and the first mount's read is aborted.
-  const kept = vi.mocked(openProjectFolder).mock.calls.filter(([, signal]) => !signal.aborted);
-  expect(kept.map(([id]) => id)).toEqual(['archive']);
+  const kept = opening.mock.calls.filter(([, , { signal }]) => !signal.aborted);
+  expect(kept.map(([, , { project }]) => project)).toEqual(['archive']);
   expect(new Set(bindJobs.mock.calls.flat())).toEqual(new Set(['opened-project']));
 });
 
 it('keeps Settings and a palette opened while the project loads open once the project window replaces the loading one', async () => {
   let release!: () => void;
-  vi.mocked(openProjectFolder).mockReturnValue(new Promise((resolve) => {
+  opening.mockReturnValue(new Promise((resolve) => {
     release = () => resolve(opened('Reaching', 'held-project'));
   }));
   render(
@@ -83,7 +84,7 @@ it('has the native host find the represented document once the project is read o
   const windowAction = vi.fn(async () => {});
   vi.stubGlobal('__FEEDBAX_STUDIO_MENU__', { publish: async () => {}, windowAction });
   const replaced = new ApiRequestError('http', '/open', 'Replaced', { status: 422, refusals: [{ code: 'project_folder_replaced' }] });
-  vi.mocked(openProjectFolder).mockRejectedValueOnce(replaced).mockResolvedValueOnce(opened('Reaching', 'reach'));
+  opening.mockRejectedValueOnce(replaced).mockResolvedValueOnce(opened('Reaching', 'reach'));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <App projectId="reach" />

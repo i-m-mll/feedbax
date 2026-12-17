@@ -120,7 +120,7 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
             with TestClient(create_app(
                 projects_dir=projects, host=HostClient(host.root, interpreter=None), automatic_run="off",
             )) as client:
-                opened = client.get(url).json()
+                opened = client.post(url + "/op/readProject", json={}).json()
                 project, revision = opened["project_id"], opened["revision"]
                 # The cursor is read first, so that every event after the statuses completes a part they hold.
                 read = client.get("/api/jobs", params={"project": project}).json()["cursor"]

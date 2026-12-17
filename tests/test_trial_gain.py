@@ -254,7 +254,7 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(inline_host
     save_project(folders.root / "gain", Project.model_validate(managed_project()))
     url = "/api/projects/gain"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        revision = client.get(url).json()["revision"]
+        revision = client.post(url + "/op/readProject", json={}).json()["revision"]
         admitted = client.post(f"{url}/train-runs", json={
             "revision": revision, "token": token("realised-gain"),
             "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],

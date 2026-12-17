@@ -32,7 +32,7 @@ async function readAtCurrent(request: APIRequestContext, projectPath: string, pa
 
 /** The settings a Train step's runs train with, the method's defaults filled in, as the Runs view draws them. */
 export async function trainSettings(request: APIRequestContext, projectPath: string, step = 'train', run?: StudioSavedTrainKey) {
-  const response = await readAtCurrent(request, projectPath, `/authoring/train/${step}`, run ? { run } : {});
+  const response = await readAtCurrent(request, projectPath, '/op/readTrainAuthoring', run ? { step, run } : { step });
   return (await response.json() as StudioTrainAuthoring).settings;
 }
 
@@ -40,7 +40,7 @@ export async function trainSettings(request: APIRequestContext, projectPath: str
 export async function modelFields(
   request: APIRequestContext, projectPath: string, document: string, component: string, run?: StudioSavedTrainKey,
 ): Promise<ModelFieldView[]> {
-  const response = await readAtCurrent(request, projectPath, '/model/fields', {
+  const response = await readAtCurrent(request, projectPath, '/op/readModelFields', {
     document, owner: { composites: [], element: { kind: 'component', id: component } }, ...(run && { run }),
   });
   return (await response.json() as ModelFieldResponse).fields ?? [];
@@ -63,14 +63,14 @@ export async function storedProject(request: APIRequestContext, files: readonly 
 /** The names the Service gives the declared inputs of the next Analyze the page reads: what each binds, or its kind. */
 export async function analyzeInputNames(page: Page): Promise<Readonly<Record<string, string>>> {
   const response = await page.waitForResponse((reply) => reply.request().method() === 'POST' &&
-    new URL(reply.url()).pathname.endsWith('/authoring/analyze') && reply.ok());
+    new URL(reply.url()).pathname.endsWith('/op/readAnalyzeAuthoring') && reply.ok());
   const names = (await response.json() as StudioAnalyzeAuthoring).input_names ?? {};
   return Object.fromEntries(Object.entries(names).map(([input, sources]) => [input, inputNameText(sources)]));
 }
 
 /** What the Service says of the Analyze `step` as saved: its data's choices, and its figures' names and statuses. */
 export async function analyzeCatalog(request: APIRequestContext, projectPath: string, step: string) {
-  const response = await readAtCurrent(request, projectPath, '/authoring/analyze', {
+  const response = await readAtCurrent(request, projectPath, '/op/readAnalyzeAuthoring', {
     key: { variant: 'default', step, row: 'default' },
   });
   return await response.json() as StudioAnalyzeAuthoring;

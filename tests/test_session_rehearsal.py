@@ -117,7 +117,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(private_inline_host, tm
     driver = _driver(tmp_path / "controller", provider)
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=120_000,
     )
     request = TargetRegistry((profile,), (provider,)).session_request(
         profile.id, session_id=uuid4(), environment=ENVIRONMENT,
@@ -218,7 +218,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
     attach = venue_attach(provider, loopback_store(tmp_path / "transfer", transport).endpoint.connection)
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=120_000,
     )
     registry = TargetRegistry((profile,), (provider,))
     request = registry.session_request(profile.id, session_id=uuid4(), environment=ENVIRONMENT)

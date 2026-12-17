@@ -43,11 +43,12 @@ from feedbax.tasks.document import PendingTrial
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=64)
-_LINEARIZATION_INPUT = DatasetInputPort(label="Linearization", takes="one", **LINEARIZATION.model_dump())
+_LINEARIZATION_INPUT = DatasetInputPort(kind="dataset", label="Linearization", takes="one", **LINEARIZATION.model_dump())
 _SPECTRUM_INPUT = _LINEARIZATION_INPUT.model_copy(update={
-    "selectors": {"states": CoordinateValues(coordinate=STATE_FIELD)},
+    "selectors": {"states": CoordinateValues(kind="coordinate_value", coordinate=STATE_FIELD)},
 })
 _ROOTS_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Fixed points", takes="one", **FIXED_POINTS.model_dump(),
 )
 _BATCH_AXES = tuple(axis for axis in LINEARIZATION_AXES if axis != "step")
@@ -79,12 +80,14 @@ _GAIN = DatasetPort(
 )
 _TRIAL_GAIN = _GAIN.for_dimensions(TRAJECTORY_AXES).model_copy(update={"optional_dimensions": ()})
 _TRAJECTORY_TASK = TaskPort(
+    kind="task",
     label="Task", objective=ObjectiveWhen(parameter="outputs", value="objective"), seed_parameter="seed",
 )
-_LINEARIZATION_MODEL = ModelPort(label="Model", selectors={
+_LINEARIZATION_MODEL = ModelPort(kind="model", label="Model", selectors={
     "inputs": "model_signals", "outputs": "model_signals", "openings": "model_wires",
 })
 _TRAJECTORY_MODEL = ModelPort(
+    kind="model",
     label="Model", selectors={**_LINEARIZATION_MODEL.selectors, "hold": "model_signals"},
     literal_choices={"outputs": (ModelLiteralChoice(value="objective", label="Objective"),)},
 )
@@ -200,7 +203,7 @@ def linearize(
 @operation(settings=LinearizeFixedPointsParameters, label="Linearize at fixed points", numerical=_CPU, signal_predicates=_LINEAR_SIGNALS)
 def linearize_fixed_points(
     model: Annotated[Graph, _LINEARIZATION_MODEL],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_input="roots")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task", seed_input="roots")],
     roots: Annotated[Dataset, _ROOTS_INPUT],
     params: LinearizeFixedPointsParameters,
 ) -> Annotated[Dataset, DatasetOutput(

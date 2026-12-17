@@ -58,7 +58,7 @@ async function outsideWrite(root: string, batch: number) {
 }
 
 test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow' }, async ({ page, request, studio }, info) => {
-  const created = await request.post('/api/projects', { data: { name: 'rename-validation' } });
+  const created = await request.post('/api/op/newProject', { data: { name: 'rename-validation' } });
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot, configuration } = await created.json();
   const projectId = snapshot.project_id;
@@ -128,7 +128,7 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
   expect(await readFile(join(root, 'renamed.feedbax'))).toEqual(bytes);
   // A Rename is answered with the members it changed and the new name, which the window takes: it reads no project.
   await page.waitForTimeout(500);
-  expect(requests.readsAfter('POST', '/rename')).toEqual([]);
+  expect(requests.readsAfter('POST', '/op/renameProject')).toEqual([]);
   expect(await moves()).toBe(loaded + 2);
   await expect(readFile(outside)).rejects.toMatchObject({ code: 'ENOENT' });
   await page.reload();
@@ -220,7 +220,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
 
   await open(page, alias);
   const { id: projectId } = await state(page);
-  const renamePath = `**/api/projects/${projectId}/rename`;
+  const renamePath = `**/api/projects/${projectId}/op/renameProject`;
   const renameSeen = page.waitForRequest(renamePath);
   let releaseRename!: () => void;
   const renameGate = new Promise<void>((resolve) => { releaseRename = resolve; });
@@ -253,7 +253,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
 
   await page.route(renamePath, async (route) => {
     const { revision } = route.request().postDataJSON() as { revision: string };
-    const competing = await request.post(`/api/projects/${projectId}/rename`, {
+    const competing = await request.post(`/api/projects/${projectId}/op/renameProject`, {
       data: { name: 'competing-name', revision },
     });
     expect(competing.ok()).toBe(true);
@@ -283,7 +283,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
   expect(requests).toBe(1);
   await page.unroute(renamePath);
 
-  const openPath = `**/api/projects/${projectId}/open`;
+  const openPath = `**/api/projects/${projectId}/op/readProjectOpened`;
   let seenOpen!: () => void;
   const openSeen = new Promise<void>((resolve) => { seenOpen = resolve; });
   let releaseOpen!: () => void;
@@ -299,7 +299,7 @@ test('M2 managed commands preserve edits, identity and names across Rename and r
     await route.fulfill({ response });
   });
   try {
-    const outside = await request.post(`/api/projects/${projectId}/rename`, {
+    const outside = await request.post(`/api/projects/${projectId}/op/renameProject`, {
       data: { name: 'outside-name', revision: (await state(page)).revision },
     });
     expect(outside.ok()).toBe(true);
@@ -350,7 +350,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   }, inPage(train));
   const projectPath = `/api/projects/${id}`;
   expect(storedStep(await readSaved(request, projectPath), train!.id)).toEqual(stepOf([train!], train!.id));
-  const path = `${projectPath}/files`;
+  const path = `${projectPath}/op/createProjectFiles`;
   const routePath = `**${path}`;
   await page.route(routePath, async (route) => {
     const { revision } = route.request().postDataJSON() as { revision: string };

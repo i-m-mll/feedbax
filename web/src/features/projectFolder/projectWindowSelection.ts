@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { holdSelection } from '@/features/projectWindow/heldGestures';
 import type { PlanView } from '@/features/pipeline/planView';
 import { renamedSavedRunId } from './projectWindowPlan';
 import {
@@ -70,10 +71,10 @@ export function settledWindowSelection(plan: PlanView, state: PipelineSelectionS
 }
 
 /**
- * The window's selection and its history. A change of selection goes through `inTurn`, which holds it behind the
- * gestures still waiting to run, so that each acts on the selection it was made on.
+ * The window's selection and its history. A change of selection is held behind the edits still waiting to run, so
+ * that each acts on the selection it was made on.
  */
-export function useProjectWindowSelection(initialStepId: string | null, inTurn: (change: () => void) => void) {
+export function useProjectWindowSelection(initialStepId: string | null) {
   const [history, setHistory] = useState<{ entries: readonly SelectionEntry[]; index: number }>(() => ({
     entries: [{
       stepId: initialStepId,
@@ -84,7 +85,7 @@ export function useProjectWindowSelection(initialStepId: string | null, inTurn: 
   }));
   const current = history.entries[history.index];
 
-  const change = (update: (entry: SelectionEntry) => SelectionEntry) => inTurn(() => setHistory(({ entries, index }) => {
+  const change = (update: (entry: SelectionEntry) => SelectionEntry) => holdSelection(() => setHistory(({ entries, index }) => {
     const previous = entries[index];
     const next = update(previous);
     if (JSON.stringify(previous) === JSON.stringify(next)) return { entries, index };
@@ -114,10 +115,10 @@ export function useProjectWindowSelection(initialStepId: string | null, inTurn: 
       pipeline: entry.stepId ? selectStep(emptyPipelineSelection, entry.stepId) : emptyPipelineSelection,
     })),
     back: history.index > 0
-      ? () => inTurn(() => setHistory((state) => ({ ...state, index: Math.max(0, state.index - 1) })))
+      ? () => holdSelection(() => setHistory((state) => ({ ...state, index: Math.max(0, state.index - 1) })))
       : undefined,
     forward: history.index < history.entries.length - 1
-      ? () => inTurn(() => setHistory((state) => ({ ...state, index: Math.min(state.entries.length - 1, state.index + 1) })))
+      ? () => holdSelection(() => setHistory((state) => ({ ...state, index: Math.min(state.entries.length - 1, state.index + 1) })))
       : undefined,
   };
 }

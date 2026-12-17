@@ -2,10 +2,11 @@ import clsx from 'clsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  authoringCatalogQuery, catalogEntries, drawTrialStructure, isExpiredTrialView, readStudioTrialAuthoring, readTrialExpressionMenu,
+  authoringCatalogQuery, catalogEntries, drawTrialStructure, readStudioTrialAuthoring, readTrialExpressionMenu,
   useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { newestRead } from '@/api/queryClient';
+import { Answered, operationPath } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioCountOf, studioDefinitionStatus, studioEvaluateValueSource, studioFormat, studioName, evaluateOrigin, type EvaluateOrigin,
@@ -54,7 +55,7 @@ import { FamilyCount, FamilyOver, familyText, type FamilyIndex } from './FamilyO
 import { entryMarks, taskVariableName } from './task/setEntries';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import type { HelpId } from '@/help/studioHelp';
-import type { HeldRun } from './namedRun';
+import type { HeldRun } from '@/features/projectWindow/heldGestures';
 
 type Change = NonNullable<StudioTrialAuthoringRequest['change']>;
 type Relation = Extract<Change, { kind: 'relate' }>;
@@ -144,17 +145,18 @@ export function useTrialAuthoring(
       read: async (part, signal) => {
         const ask = (view: string, signal: AbortSignal) =>
           readTrialExpressionMenu(project, { revision: data.revision, run, view, field, part }, signal);
-        try {
-          return await ask(data.view, signal);
-        } catch (error) {
-          if (!isExpiredTrialView(error)) throw error;
-          const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(editor, project, data.revision, run), staleTime: 0 });
-          // The reloaded view's own read of this menu, which its field may already have started, is this one.
-          return queryClient.fetchQuery({
-            queryKey: partMenuKey(menuKey(fresh.view, field), part),
-            queryFn: ({ signal: own }) => ask(fresh.view, own), staleTime: Infinity,
-          });
-        }
+        const first = await ask(data.view, signal);
+        if (!(first instanceof Answered)) return first;
+        const fresh = await queryClient.fetchQuery({ ...trialAuthoringQuery(editor, project, data.revision, run), staleTime: 0 });
+        // The reloaded view's own read of this menu, which its field may already have started, is this one.
+        return queryClient.fetchQuery({
+          queryKey: partMenuKey(menuKey(fresh.view, field), part),
+          queryFn: async ({ signal: own }) => {
+            const site = await ask(fresh.view, own);
+            if (site instanceof Answered) throw site.failure(operationPath('readTrialExpressionMenu', project));
+            return site;
+          }, staleTime: Infinity,
+        });
       },
     });
     const origin = (source: StudioEvaluateValueSource | null | undefined) =>

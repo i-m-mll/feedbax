@@ -40,8 +40,8 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   const train = chooser.getByRole('menuitem', { name: studioName('train'), exact: true });
   await expect(chooser.getByRole('menuitem')).toHaveText(['Train', 'Synthesize', 'Evaluate', 'Analyze', 'Report']);
   await expect(chooser.getByRole('menuitem', { name: studioName('evaluate'), exact: true })).toHaveAttribute('aria-disabled', 'true');
-  const replayPath = `${projectPath}/history/replay`;
-  const creation = post(page, `${projectPath}/files`);
+  const replayPath = `${projectPath}/op/replayProject`;
+  const creation = post(page, `${projectPath}/op/createProjectFiles`);
   await train.click();
   const created = await creation;
   expect(created.ok(), await created.text()).toBe(true);
@@ -221,7 +221,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   await activate(page, sweepLabel(train, 'Learning Rate'));
   await activateMenuItem(page, slow);
   await expect(train.locator('.studio-map-run-mark[aria-pressed="true"]')).toHaveCount(1);
-  const creating = post(page, projectPath + '/files');
+  const creating = post(page, projectPath + '/op/createProjectFiles');
   await activate(page, train.getByRole('button', { name: 'New Step Train', exact: true }));
   await chooseStepKind(page, 'Evaluate', true);
   const createdEvaluate = await creating;
@@ -455,7 +455,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await expect(card.locator('[data-status-mark="not_run"]')).toHaveCount(1);
 
   await expect(card.getByRole('button', { name: 'New Step Train' })).toHaveAttribute('data-command-id', 'newStep');
-  const create = post(page, `${projectPath}/files`);
+  const create = post(page, `${projectPath}/op/createProjectFiles`);
   await palette(page, 'newStep');
   const train = page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true });
   await expect(train).toBeFocused();
@@ -481,7 +481,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   const changed = await childEdit;
   expect(changed.ok(), await changed.text()).toBe(true);
   const reviewed = await changed.json() as StudioProjectSnapshot;
-  const authoring = await request.post(`${projectPath}/authoring/train/${child}`, { data: { revision: reviewed.revision } });
+  const authoring = await request.post(`${projectPath}/op/readTrainAuthoring`, { data: { step: child, revision: reviewed.revision } });
   expect(authoring.ok(), await authoring.text()).toBe(true);
   expect((await authoring.json() as StudioTrainAuthoring).fields.find(({ label }) => label === 'Batches')?.value).toBe(1200);
   await page.keyboard.press('Meta+1');

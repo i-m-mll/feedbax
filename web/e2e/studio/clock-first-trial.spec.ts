@@ -20,7 +20,7 @@ test('the clock’s first trial leaves the drawers’ and the Inspector’s heig
   const released = new Promise<void>((resolve) => { release = resolve; });
   let held!: () => void;
   const arrived = new Promise<void>((resolve) => { held = resolve; });
-  await page.route((url) => url.pathname.endsWith('/authoring/trials'), async (route) => {
+  await page.route((url) => url.pathname.endsWith('/op/readTrialAuthoring'), async (route) => {
     held();
     await released;
     await route.fallback();

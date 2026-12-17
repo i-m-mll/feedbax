@@ -35,7 +35,7 @@ from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support import external_method_witness
-from tests.support.checked_runs import checked_train_runs
+from tests.support.checked_runs import checked_train_runs, window_request
 from tests.support.git_fixtures import git_repository
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import until_exists, wait_until
@@ -157,7 +157,7 @@ def _project_backend(
 
         def checked(revision: str) -> dict:
             return checked_train_runs(
-                lambda path: browser.open(Request(f"{origin}/api{path}", headers={"Origin": origin}), timeout=HANG_SECONDS),
+                lambda path, body=None: browser.open(window_request(f"{origin}/api{path}", body, origin), timeout=HANG_SECONDS),
                 location.project_id, revision,
             )
 
@@ -215,7 +215,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
 
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Environment machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=900_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=900_000,
     )
     owner = StudioRemoteRuns((profile,), (StudioVenue(
         driver, ENVIRONMENT, jobs, 90, lambda request: StudioVenueQuote(provider.hourly_microusd(request)),
@@ -232,7 +232,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
             with _project_backend(
                 backend, interpreter, repository, location, address, tmp_path / "controller",
             ) as (call, checked):
-                _, read = call(f"/projects/{location.project_id}")
+                _, read = call(f"/projects/{location.project_id}/op/readProject", {})
                 revision = read["revision"]
                 plan = checked(revision)
                 keys = [row["key"] for row in plan["window_map"]["rows"] if row["key"]["step"] in ("train", "second")]

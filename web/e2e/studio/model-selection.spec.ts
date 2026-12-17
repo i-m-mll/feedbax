@@ -23,7 +23,7 @@ async function openModel(page: Page, request: Parameters<typeof seedManagedProje
   // Cards and attachments take presses once the Model is editable, which Lock follows.
   await expect(model.getByRole('button', { name: studioName('lock'), exact: true })).toBeEnabled();
   const edit = () => page.waitForResponse((response) =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/edit`);
+    response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/op/editModel`);
   return { model, errors, edit, saved: Object.keys(saved.interior.components ?? {}).sort() };
 }
 

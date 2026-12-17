@@ -28,7 +28,7 @@ from tests.support.refusals import placed
 
 def _window_map(client: TestClient, project_id: str) -> dict:
     path = f"/api/projects/{project_id}"
-    revision = client.get(path).json()["revision"]
+    revision = client.post(path + "/op/readProject", json={}).json()["revision"]
     return whole_train_runs(client, project_id, revision)
 
 
@@ -60,7 +60,7 @@ def test_a_steps_events_carry_the_problem_of_the_package_it_cannot_load(private_
     projects = tmp_path / "projects"
     save_project(projects / "absent", rollout_project(OPERATION))
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
-        snapshot = client.get("/api/projects/absent").json()
+        snapshot = client.post("/api/projects/absent/op/readProject", json={}).json()
         arrived = Event()
         with subscribed_steps(client.app.state.project_folders.step_events, [snapshot["project_id"]], arrived.set) as events:
             client.get("/api/projects/absent/train-runs", params={"revision": snapshot["revision"]}).raise_for_status()

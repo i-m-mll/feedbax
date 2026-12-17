@@ -12,12 +12,12 @@ test('a step\'s editor is read when the step is first shown, and not again at th
   let answered = 0;
   const isRead = (url: string) => {
     const path = new URL(url).pathname;
-    return path === `${projectPath}/authoring/trials` || path.startsWith(`${projectPath}/authoring/train/`);
+    return ['readTrialAuthoring', 'readTrainAuthoring', 'readTrainFields', 'prepareTrainStart'].some((id) => path === `${projectPath}/op/${id}`);
   };
   page.on('request', (sent) => {
     if (!isRead(sent.url())) return;
-    const [, step] = /\/authoring\/train\/([^/]+)/.exec(sent.url()) ?? [];
-    reads.push(step ?? (sent.postDataJSON() as { run: { step: string } }).run.step);
+    const body = sent.postDataJSON() as { step?: string; run: { step: string } };
+    reads.push(body.step ?? body.run.step);
   });
   page.on('requestfinished', (sent) => { if (isRead(sent.url())) answered += 1; });
   const definition = windowInspector(page)

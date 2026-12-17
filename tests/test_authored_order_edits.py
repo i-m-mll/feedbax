@@ -75,7 +75,7 @@ def study(tmp_path, served):
 
 
 def _snapshot(client):
-    response = client.get(URL)
+    response = client.post(URL + "/op/readProject", json={})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -106,7 +106,7 @@ def test_an_order_edit_writes_and_replays_the_typed_member_order(study):
 
     for current, desired, data in [(after, before, original), (before, after, written)]:
         replay = client.post(
-            f"{URL}/history/replay", json=replay_body(client, current, desired, ("document", "loss"), url=URL),
+            f"{URL}/op/replayProject", json=replay_body(client, current, desired, ("document", "loss"), url=URL),
         )
         assert replay.status_code == 200, replay.text
         assert path.read_bytes() == data

@@ -13,7 +13,7 @@ from tests.support.document_train_pair import authored_documents, document_proje
 def _post(client, body, change=None):
     if change is not None:
         body = body | {"change": change}
-    response = client.post("/api/projects/families/authoring/trials", json=body)
+    response = client.post("/api/projects/families/op/readTrialAuthoring", json=body)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -292,7 +292,7 @@ def test_task_view_size_tracks_authored_validation_and_objective_families(tmp_pa
         }
         term.update(over={"k": rule}, weight="1 + k")
         save_project(folders.root / "families", Project.model_validate(raw))
-        response = client.post("/api/projects/families/authoring/trials", json={
+        response = client.post("/api/projects/families/op/readTrialAuthoring", json={
             "revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"},
         })
@@ -338,7 +338,7 @@ def test_task_view_fields_track_authored_set_entries(tmp_path, served):
     for count in (2, 12, 24):
         entry["over"] = {"k": f"0..{count - 1}"}
         save_project(folders.root / "families", Project.model_validate(raw))
-        response = client.post("/api/projects/families/authoring/trials", json={
+        response = client.post("/api/projects/families/op/readTrialAuthoring", json={
             "revision": folders.read("families").revision,
             "run": {"variant": "default", "step": "train", "row": "default"},
         })
