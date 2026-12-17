@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from itertools import chain, count
@@ -1456,14 +1455,18 @@ class ProjectPlan:
             (*self.project_diagnostics, *(problem for part in self.parts.values() for problem in part.diagnostics)),
         ))
 
+    @property
+    def holds_definitions(self) -> bool:
+        """Whether `with_definitions` can give the definition of any run, not only those already selected."""
+        return self._definition_reader is not None
+
     def with_definitions(self, keys: Iterable[RunKey]) -> ProjectPlan:
-        """Return the requested definitions, detaching payloads callers can edit."""
+        """The plan holding the definitions of ``keys``, shared with the compile: no caller changes one."""
         read = self._definition_reader
         if read is None:
             return self
         return replace(self, _definition_reader=None, selected_definitions=MappingProxyType({
-            key: replace(definition, payload=deepcopy(definition.payload))
-            for key in keys if (definition := read(key)) is not None
+            key: definition for key in keys if (definition := read(key)) is not None
         }))
 
     def row(self, key: RunKey) -> PlannedRow | None:

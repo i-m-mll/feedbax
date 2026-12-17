@@ -22,7 +22,7 @@ UNCONVERTED: dict[str, frozenset[str]] = {
     "feedbax.web.services.evaluate_sources": frozenset({"compose_document"}),
     "feedbax.web.services.loaded_models": frozenset({"compose_document"}),
     "feedbax.web.services.model_field": frozenset({"compose_document"}),
-    "feedbax.web.services.model_scope": frozenset({"compose_document", "step_set_fields"}),
+    "feedbax.web.services.model_scope": frozenset({"compose_document"}),
     "feedbax.web.services.result_keeping": frozenset({"compose_document"}),
     # Writes a step's Sets in trials from the authored step, which the plan holds only with each variant's patches.
     "feedbax.web.services.set_authoring": frozenset({"step_set_fields"}),

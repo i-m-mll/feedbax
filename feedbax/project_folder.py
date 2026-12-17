@@ -51,7 +51,7 @@ from feedbax.contracts.stored_model import (
 )
 from feedbax.contracts.project import (
     DOCUMENT, BasedDocument, Document, DocumentEdit, Step, LoadedModelDocument, OrderDocumentMembers, OrderProjectValue, Project, RootDocument, Sha256,
-    Differences, ProjectValueEdit, RemoveDocumentValue, apply_document_edit, diff, json_pointer_parts, member_name, value_at,
+    Differences, ProjectValueEdit, RemoveDocumentValue, apply_document_edit, restated_keep, diff, json_pointer_parts, member_name, value_at,
 )
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_storage import (
@@ -86,7 +86,9 @@ from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
 from feedbax.phases import taken
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt, is_unasked
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
+from feedbax.planner.reach import Changes, producer, reached_rows, reading_steps
 from feedbax.planner.project_plan import (
     AuthoredRead, CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
     compile_project, compiler_authority, open_compiler, project_variants,
@@ -397,18 +399,53 @@ def _apply_file_edits(entry: dict, file: StudioProjectFilePatch, *, model_operat
         check_model()
 
 
-def _project_file_entry(payload: dict, address: AuthoredFileAddress) -> dict:
-    if address == DECLARATION_ADDRESS:
-        return payload
-    family = _FAMILIES[address.kind]
-    return (payload["sweep"]["rows"] if family == "variants" else payload[family])[address.id]
-
-
 def preview_authored_files(project: Project, files: Sequence[StudioProjectFilePatch]) -> Project:
-    payload = project.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    """``project`` with ``files`` applied, sharing every member they do not edit: only the edited members are
+    validated."""
+    if not files:
+        return project
+    entries: dict[tuple[str, str], dict] = {}
     for file in files:
-        _apply_file_edits(_project_file_entry(payload, file.address), file, model_operation=True)
-    return Project.model_validate(payload)
+        held = file.address.kind, file.address.id
+        if (entry := entries.get(held)) is None:
+            entry = entries[held] = _member_payload(project, file.address)
+        _apply_file_edits(entry, file, model_operation=True)
+    documents, steps, rows = {}, {}, {}
+    sweep = project.sweep
+    for (kind, name), entry in entries.items():
+        if kind == DECLARATION_ADDRESS.kind:
+            sweep = Project.model_validate(entry).sweep
+            if sweep is not None and project.sweep is not None:
+                sweep = sweep.model_copy(update={"rows": project.sweep.rows})
+        elif kind == "document":
+            documents[name] = DOCUMENT.validate_python(entry)
+        elif kind == "step":
+            steps[name] = Step.model_validate(entry)
+        else:
+            rows[name] = Row.model_validate(entry)
+    if rows:
+        if sweep is None:
+            raise ProjectFolderInvalid("Variant files require a project sweep.")
+        sweep = sweep.model_copy(update={"rows": sweep.rows | rows})
+    all_steps = project.steps | steps
+    all_steps |= restated_keep(all_steps, steps)
+    return project.model_copy(update={"documents": project.documents | documents, "steps": all_steps, "sweep": sweep})
+
+
+def _member_payload(project: Project, address: AuthoredFileAddress) -> dict:
+    """The stored form of the member of ``project`` at ``address``; the declaration's is its sweep, without rows."""
+    if address == DECLARATION_ADDRESS:
+        if project.sweep is None:
+            return {}
+        return {"sweep": project.sweep.model_dump(mode="json", by_alias=True, exclude_unset=True, exclude={"rows"})}
+    family = _FAMILIES[address.kind]
+    members = project.sweep.rows if family == "variants" and project.sweep is not None else (
+        {} if family == "variants" else getattr(project, family)
+    )
+    member = members.get(address.id)
+    if member is None:
+        raise ProjectFolderInvalid(f"{address.kind.capitalize()} {address.id!r} does not exist.")
+    return member.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
 
 def document_file(
@@ -546,6 +583,65 @@ class SettledProjectPlan:
     def semantic_root(self) -> str:
         """The semantic root of the saved project, which an admission records; computed when first asked for."""
         return project_semantic_root(self.authored)
+
+
+class Candidate:
+    """The plan an edit of a saved revision would have, compiled a step at a time as asked, and the runs it reaches.
+
+    `steps` are the steps whose documents name what the edit changes; nothing outside them and the steps they read
+    compiles, in the candidate or the saved revision."""
+
+    def __init__(
+        self, read: Callable[[Collection[StepAt]], SettledProjectPlan], settled: SettledProjectPlan,
+        compiler: _Compiler,
+    ) -> None:
+        self._read = read
+        self._compiler = compiler
+        with collecting_for_compile(from_nothing=compiler.previous is None):
+            compiler.prepare()
+        prepared = compiler.snapshot()
+        self.changes = Changes.between(settled.plan, prepared)
+        self.steps = self.changes.steps(settled.plan, prepared)
+        """The steps whose documents name what the edit changes."""
+        self._projects = (settled.plan, prepared)
+
+    def saved(self, steps: Collection[StepAt]) -> ProjectPlan:
+        """The saved revision's plan of ``steps`` and the steps they read, holding every definition."""
+        return self._read(steps).plan
+
+    def plan(self, steps: Collection[StepAt] | None = None, source_runs: Collection[RunKey] = ()) -> ProjectPlan:
+        """The candidate's plan of ``steps``, by default `steps`, and the steps they read, with the definitions of
+        ``source_runs``."""
+        return self._compiled(self.steps if steps is None else steps).with_definitions(source_runs)
+
+    def _compiled(self, steps: Collection[StepAt]) -> ProjectPlan:
+        compiler = self._compiler
+        with collecting_for_compile(from_nothing=False):
+            for at in steps:
+                if (variant := compiler.variants.get(at[0])) is not None and at[1] in variant.steps:
+                    compiler.step(*at, ())
+            return compiler.snapshot()
+
+    def request_steps(self) -> frozenset[StepAt]:
+        """The steps whose requests the edit may change: `steps` and the steps that read theirs, at any depth."""
+        steps = set(self.steps)
+        for plan in self._projects:
+            for variant, project in plan.variant_projects.items():
+                named = {name for at_variant, name in self.steps if at_variant == variant}
+                steps.update((variant, name) for name in reading_steps(project, named))
+        return frozenset(steps)
+
+    def reach(self) -> frozenset[RunKey]:
+        """The runs of `steps` that state what the edit changes and whose signature differs, or that one plan has and
+        the other has not."""
+        saved, compiled = self.saved(self.steps), self._compiled(self.steps)
+        rows = [
+            (plan, row.key) for plan in (saved, compiled) for at in self.steps
+            if (part := plan.parts.get(at)) is not None for row in part.rows
+        ]
+        # A row's signature holds the Model of the run it reads.
+        keys = {key for _, key in rows} | {reading for plan, key in rows if (reading := producer(plan, key)) is not None}
+        return reached_rows(saved.with_definitions(keys), compiled.with_definitions(keys), self.steps, self.changes)
 
 
 @dataclass(frozen=True)
@@ -2135,17 +2231,25 @@ class ProjectFolder:
         order = self.plan_progress(project_id, revision=revision).order
         return frozenset(order if names is None else (at for at in order if at[1] in names))
 
-    def candidate_plan(
-        self, settled: SettledProjectPlan, project: Project, *, steps: Collection[StepAt] | None,
-        source_runs: Collection[RunKey] = (), capture_sources: bool = False,
-    ) -> ProjectPlan:
-        """The plan ``project``, an edit of ``settled``'s revision that is not written, would have: of ``steps`` and
-        the steps they read, or of every step. It reuses the revision's compiler work for what the edit leaves
-        unchanged."""
+    def candidate(
+        self, settled: SettledProjectPlan, project: Project,
+        read: Callable[[Collection[StepAt]], SettledProjectPlan] | None = None,
+    ) -> Candidate:
+        """The plan ``project``, an edit of ``settled``'s revision that is not written, would have. Its compile
+        reuses the revision's compiler work for what the edit leaves unchanged, and compiles a step when asked.
+        ``read`` reads the revision's plan of some steps holding every definition; by default, from the folder."""
+        compiler = open_compiler(
+            project, settled.readers, self.registries, self.plan_memo(settled.project_id).work(self.registries),
+        )
+        return Candidate(read or (lambda steps: self.read_plan(
+            settled.project_id, revision=settled.revision, source_runs=None, steps=steps,
+        )), settled, compiler)
+
+    def sourced_plan(self, settled: SettledProjectPlan, steps: Collection[StepAt]) -> ProjectPlan:
+        """``settled``'s plan of ``steps`` and the steps they read, compiled anew with the authored source of each
+        value."""
         return compile_project(
-            project, self.registries, readers=settled.readers, source_runs=source_runs,
-            capture_sources=capture_sources, previous=self.plan_memo(settled.project_id).work(self.registries),
-            steps=steps,
+            settled.authored, self.registries, readers=settled.readers, capture_sources=True, steps=steps,
         )
 
     def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
@@ -3054,8 +3158,9 @@ class RevisionPlan:
         self.revision = revision
         self._read: tuple[frozenset[StepAt], SettledProjectPlan] | None = None
 
-    def read(self, source_runs: Iterable[RunKey] = (), *, steps: Collection[StepAt]) -> SettledProjectPlan:
-        """The plan of ``steps`` and the steps they read, with the definitions of ``source_runs``."""
+    def read(self, source_runs: Iterable[RunKey] | None = (), *, steps: Collection[StepAt]) -> SettledProjectPlan:
+        """The plan of ``steps`` and the steps they read, with the definitions of ``source_runs``, or holding every
+        definition."""
         wanted = frozenset(steps)
         if self._read is None or not wanted <= self._read[0]:
             asked = wanted | (self._read[0] if self._read is not None else frozenset())
@@ -3063,7 +3168,7 @@ class RevisionPlan:
                 self.project_id, revision=self.revision, source_runs=None, steps=asked,
             )
         settled = self._read[1]
-        return replace(settled, plan=settled.plan.with_definitions(source_runs))
+        return settled if source_runs is None else replace(settled, plan=settled.plan.with_definitions(source_runs))
 
     @cached_property
     def _order(self) -> tuple[StepAt, ...]:

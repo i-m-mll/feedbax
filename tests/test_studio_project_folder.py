@@ -1024,10 +1024,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
     assert counts["compose_step"] == 4 and counts["encode_request"] == 4
     [follow] = [run.key for run in cold.runs if run.key.step == "follow"]
     assert counts["resolve"] >= 4
-    warm, counts = check(first)
+    _, counts = check(first)
     assert not counts
-    warm.selected_definitions[first].payload["trial_documents"]["model"]["step_seconds"] = 999
-    assert check(first)[0] == cold
 
     selected, counts = check(second)
     # It resolves its own row from the plan and the fit that first's definition composed.
@@ -2139,11 +2137,11 @@ def test_the_write_refuses_a_change_to_a_step_it_does_not_reach(tmp_path):
         project = load_text_project(root).project
         edited = project.model_copy(deep=True)
         edited.documents["training"].payload["training_config"]["n_batches"] = 3
-        candidate = compile_project(edited, application_registries(), readers=settled.readers)
+        candidate = folders.candidate(settled, edited)
         reach = {row.key for row in settled.plan.rows if row.key.step == "train"}
         with pytest.raises(ProjectFolderInvalid, match="outside the selected scope"):
-            refuse_unreached(settled.plan, candidate, reach)
-        refuse_unreached(settled.plan, candidate, {row.key for row in settled.plan.rows})
+            refuse_unreached(candidate, reach)
+        refuse_unreached(candidate, {row.key for row in settled.plan.rows})
 
 
 def test_a_shared_training_document_keeps_a_sweep_s_value_as_the_step_s_difference(tmp_path):

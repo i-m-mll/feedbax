@@ -960,10 +960,9 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
             })
             assert narrowed.status_code == 200, narrowed.text
     assert dict(read["CompileSession._step"].inputs) == {}
-    # The edit's store choice then reads the whole plan (`choose_prepared_edit`); each step still compiles once.
-    assert dict(edited["CompileSession._step"].inputs) == dict.fromkeys(
-        (("compare", "other"), ("base", "fit"), ("base", "other")), 1,
-    )
+    # The users are read from every step of the run's variant; the store choice reads only the steps naming what
+    # each store changes, all of them in that variant.
+    assert dict(edited["CompileSession._step"].inputs) == {("compare", "other"): 1}
     choices = {item["kind"]: item for item in narrowed.json()["store_choices"]}
     assert choices["selected_readers"]["steps"] == ["fit"]
 
@@ -6455,3 +6454,88 @@ def test_the_count_of_entries_that_fit_in_trials_follows_the_entries_and_is_kept
         work[steps, entries, members] = cold["_changes"]
     assert work[110, 16, 64] == work[330, 16, 64] == work[110, 16, 640] == 17, work
     assert work[110, 48, 64] == 49, work
+
+
+
+def _solo_set_project(steps: int) -> Project:
+    """`swept_project(steps, 3)` with `train-0` swept by a Set of its own, `rates-solo`, which no other step reads."""
+    from tests.support.populated_project import swept_project
+
+    raw = swept_project(steps, 3).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["rates-solo"] = deepcopy(raw["documents"]["rates"]) | {"label": "Rates solo"}
+    raw["steps"]["train-0"]["sweep"] = {"axes": {"rate": {"set": "rates-solo"}}}
+    return Project.model_validate(raw)
+
+
+_EDITS = ("train field", "set entry rename", "checkpoint rule")
+"""The edits whose preparation is counted: each asks which runs each place it could be stored reaches."""
+
+
+def _edit_preparation(root: Path, steps: int, saves: int, monkeypatch) -> dict[str, dict[str, object]]:
+    """What preparing each of `_EDITS` costs on the project of ``steps`` steps after ``saves`` saved edits of a step
+    it does not read, once the window has read every step: the steps compiled, the rows compared, the document
+    lookups and the whole-project validations."""
+    from feedbax.planner.compile_session import CompileSession
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(root / "home"))
+    save_project(root / "projects" / NAME, _solo_set_project(steps))
+    compiled = Derivation(
+        "feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"],
+    )
+    validated = Derivation(BaseModel.model_validate, key=lambda arguments: arguments["cls"].__name__)
+    compared = "feedbax.planner.reach:row_signature"
+    looked_up = "feedbax.contracts.project_resolution:_Documents.payload"
+    counts = {}
+    with TestClient(create_app(projects_dir=root / "projects", automatic_run="off")) as client:
+        revision = client.get(URL).json()["revision"]
+        for edit in range(saves):
+            revision = _edited(client, revision, "report-1", edit)
+        whole_train_runs(client, NAME, revision)
+        plan = client.app.state.project_folders.read_plan(NAME, revision=revision).plan
+        train, evaluate = (
+            {"variant": "default", "step": step, "row": plan.parts["default", step].rows[0].key.row}
+            for step in ("train-0", "evaluate-0")
+        )
+        bodies = {
+            "train field": ("authoring/train/train-0/fields", {
+                "run": train, "field": "/seed", "edit": {"kind": "text", "text": "7"},
+            }),
+            "set entry rename": ("op/prepareSetEdit", {"command": {
+                "kind": "rename_set_entry", "step": "train-0", "set": "rates-solo", "entry": "r1", "label": "Renamed",
+            }}),
+            "checkpoint rule": ("authoring/checkpoint-rule", {"run": evaluate, "edit": {
+                "kind": "set", "scope": {"kind": "rows", "rows": [evaluate["row"]]}, "rule": "last",
+            }}),
+        }
+        for name in _EDITS:
+            route, body = bodies[name]
+            with counting(compiled, validated, compared, looked_up) as work:
+                reply = client.post(f"{URL}/{route}", json=body | {"revision": revision})
+            assert reply.status_code == 200, reply.text
+            counts[name] = {
+                "compiled": dict(work["_Compiler.compile_step"].inputs),
+                "compared": work["row_signature"].calls,
+                "looked up": work["_Documents.payload"].calls,
+                "projects validated": work["BaseModel.model_validate"].inputs["Project"],
+            }
+    return counts
+
+
+def test_preparing_an_edit_compiles_and_compares_only_the_steps_that_read_it_whatever_the_rest_and_history(
+    tmp_path, monkeypatch,
+):
+    """Caught: preparing a Train field edit, a Set entry rename or a checkpoint rule compiles, compares or looks up
+    more as the project grows (110 and 330 steps) or as earlier saves accumulate (none and three), or validates the
+    whole project: the edit's reach is read from every step's plan, or the edited project is validated whole."""
+    small = _edit_preparation(tmp_path / "small", 110, 0, monkeypatch)
+    assert _edit_preparation(tmp_path / "large", 330, 0, monkeypatch) == small
+    assert _edit_preparation(tmp_path / "saved", 110, 3, monkeypatch) == small
+    for name, work in small.items():
+        assert not work["projects validated"], (name, work)
+        assert set(work["compiled"]) <= {"train-0", "evaluate-0", "velocity-analysis-0", "wide-analysis-0"}, (
+            name, work,
+        )

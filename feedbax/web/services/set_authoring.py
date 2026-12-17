@@ -291,7 +291,6 @@ def _set_store(folders, project_id: str, project: Project, step: str, body: Stud
         plans, project, selected,
         intent, body.store_choice,
         (kind, label, ",".join(sorted(names)) or step, stored), alternatives,
-        reader_steps=frozenset().union(*(set_readers(project, name) for name in names)),
         copies_selection=isinstance(command, DuplicateRun),
         retain_equivalent=isinstance(command, SetFieldWeight | SetFieldSampling) or bool(names),
     )
