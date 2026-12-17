@@ -228,6 +228,17 @@ class MemoryExceedsBudget(
     budget: Bytes
 
 
+class OutputExceedsBudget(
+    Refusal, code="output_exceeds_budget",
+    text="Its output is estimated to need {needed} of memory; Memory for runs is {budget}. "
+    "Place an Interval after it.",
+):
+    """One operation's output alone needs more memory than runs may use."""
+
+    needed: Bytes
+    budget: Bytes
+
+
 class GuardViolated(Refusal, code="guard_violated", text="A guard did not hold."):
     guard: GuardViolation
 
