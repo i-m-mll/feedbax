@@ -175,3 +175,29 @@ def test_a_submission_that_gets_no_job_at_an_address_writes_no_address(tmp_path)
     submit("second", {"made": "evaluate:changed"}, AdmissionItem("made", disposition="rejected", reason="refused"))
     assert _ids(host.db, addresses) == {"made=evaluate:changed"}
     assert _ids(host.db, "SELECT job FROM events WHERE kind='redefined'") == {"made"}
+
+
+def test_a_submission_leaves_with_the_last_job_it_made_and_one_that_made_none_at_the_next_start(tmp_path):
+    """Caught: a submission's stored response kept after the last job it made left the Host, or deleted while one of
+    its jobs is left, so that a second send of its token admits that job again; or a submission that made no job kept
+    past the Host's next start, or deleted by it while it made a job the Host holds."""
+    from feedbax.host.protocol import Job, Launch
+    from feedbax.host.records import AdmissionItem
+
+    host = Store(tmp_path / "host.sqlite")
+
+    def job(name: str) -> AdmissionItem:
+        return AdmissionItem(name, Job(name, "p", {f"evaluate:{name}": "kept"}, Launch(("/bin/true",))))
+
+    made = host.admit("made", [job("a").to_payload(), job("b").to_payload()], {})
+    host.admit("none", [AdmissionItem("refused", disposition="rejected", reason="refused").to_payload()], {})
+    now = int(time.time() * 1000)
+    with host.db:
+        host.db.execute("UPDATE jobs SET store_id='store', state='failed', ended_at_ms=?, seen_at_ms=?", (now, now))
+    tokens = "SELECT token FROM submissions"
+    assert host.forget("store", ["a"])["forgotten"] == ["a"]
+    assert host.admit("made", [job("a").to_payload(), job("b").to_payload()], {}) == made
+    assert host.forget_jobless_submissions() == 1
+    assert _ids(host.db, tokens) == {"made"}
+    assert host.forget("store", ["b"])["forgotten"] == ["b"]
+    assert _ids(host.db, tokens) == set()

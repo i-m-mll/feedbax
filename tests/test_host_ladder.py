@@ -237,7 +237,8 @@ def test_step_19_states_in_each_ended_job_whether_it_was_seen_and_lists_the_rest
 def test_step_19_forgets_what_names_no_store_or_attempt_and_the_progress_of_ended_jobs(tmp_path):
     """Caught: an ended job that names no Store kept though no collection can name it, or deleted though its launch
     writes to a Store that holds its result; an address's request kept with no attempt at it, or deleted with one; or
-    progress events kept for an ended job, or deleted for a Train that did not succeed."""
+    progress events kept for an ended job, or deleted for a Train that did not succeed; or a stored submission kept,
+    whose token an install has spent."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     publish_result(store, "stored", "stored", 1.0)
     database = restored_v18(tmp_path)
@@ -252,6 +253,7 @@ def test_step_19_forgets_what_names_no_store_or_attempt_and_the_progress_of_ende
             "SELECT DISTINCT project, root, address FROM attempt_addresses WHERE job IN (SELECT id FROM jobs WHERE NOT before_conversion)"
         )}
         assert {row for row in db.execute("SELECT project, root, address FROM address_requests")} - addressed
+        assert db.execute("SELECT count(*) FROM submissions").fetchone()[0]
     host = Store(database)
     with closing(host.db):
         db = host.db
@@ -261,5 +263,6 @@ def test_step_19_forgets_what_names_no_store_or_attempt_and_the_progress_of_ende
         assert {tuple(row) for row in db.execute("SELECT project, root, address FROM address_requests")} == addressed
         progress = {job for (job,) in db.execute("SELECT DISTINCT job FROM events WHERE kind='progress'")}
         assert {"t1", "t2", "t3", "t4", "t5"} <= progress
+        assert not db.execute("SELECT 1 FROM submissions").fetchall()
         assert not progress & {"e1", "e1b", "e1c", "e2", "l1", "t1b"}
 
