@@ -24,16 +24,13 @@ import os
 import resource
 import sys
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.io import append
 from feedbax.host.protocol import JsonObject
 from feedbax.process_usage import process_usage
-
-if TYPE_CHECKING:
-    from feedbax.contracts.jobs import MemoryExceedsBudget
 
 GRANT_FILE = "memory-grant.json"
 WAITING = "waiting_for_memory"
@@ -58,16 +55,6 @@ class Refused:
 
     needed: int
     budget: int
-
-    def refusal(self) -> MemoryExceedsBudget:
-        """The refusal a refused job reports, as its run's Problem."""
-        from feedbax.contracts.jobs import MemoryExceedsBudget
-
-        return MemoryExceedsBudget(needed=self.needed, budget=self.budget)
-
-    def error(self) -> dict:
-        """The failure a refused job reports, as stored."""
-        return self.refusal().model_dump(mode="json")
 
 
 @dataclass(frozen=True)

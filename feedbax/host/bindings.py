@@ -19,7 +19,8 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.job_inputs import EdgeRow, Excluded, JobInputs, Pinned, decode, kind_of
-from feedbax.host.job_requests import operation_of, requests_column, sole_request
+from feedbax.host.job_requests import requests_column, sole_request
+from feedbax.persistence.outputs import operation_of
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 
 LIVE = "('queued','assigned','running','stopping')"

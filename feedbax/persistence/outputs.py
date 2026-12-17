@@ -408,13 +408,14 @@ def can_still_publish(
     read: Read, results: tuple[Resolved, ...], store: SuccessView, host: HostFacts, *, gaps: bool = False,
 ) -> bool:
     """Whether a Train's lineage can still publish what ``read`` waits on: it has no receipt (a request with one is
-    complete), a job of it is live or its newest attempt can resume, and each update it did not bind is past the
-    newest the lineage published; its last Model is always still to come. With ``gaps``, an unbound update at or
-    below the newest published is a gap closed by the newest attempt once it has ended, so it waits while a job of the
-    lineage is live or any unbound update is past the newest published."""
-    if store.authored_ref(read.producer) is not None or (
-        read.producer not in host.jobs and read.producer not in host.resumable
-    ):
+    complete, once the Host has recorded the job that wrote it), a job of it is live or its newest attempt can resume,
+    and each update it did not bind is past the newest the lineage published; its last Model is always still to come.
+    With ``gaps``, an unbound update at or below the newest published is a gap closed by the newest attempt once it has
+    ended, so it waits while a job of the lineage is live or any unbound update is past the newest published."""
+    live = read.producer in host.jobs
+    if store.authored_ref(read.producer) is not None:
+        return live
+    if not live and read.producer not in host.resumable:
         return False
     if not isinstance(read.items, Updates):
         return True
@@ -492,6 +493,15 @@ def checkpoint_read(reference: object) -> Read | None:
     return None
 
 
+def operation_of(payload: Mapping, request: str) -> Mapping:
+    """The operation of the light launch ``payload`` (`feedbax.host.light_jobs.LightDelivery`, as stored) that answers
+    ``request``."""
+    for operation in payload["operations"]:
+        if operation["request"]["id"] == request:
+            return operation
+    raise ValueError(f"The light job does not answer {request}.")
+
+
 def launch_checkpoint(request: RequestId, payload: Mapping[str, Any]) -> tuple[Name, ProductRef | BestRank] | None:
     """The input role and reference by which a reader's launch names a Train's checkpoints: an Evaluate's subject from
     its typed binding, of whatever type, an Analyze's exact checkpoint input from its stored request; None for any
@@ -504,8 +514,6 @@ def launch_checkpoint(request: RequestId, payload: Mapping[str, Any]) -> tuple[N
     if request.startswith("analyze:") and "operations" in payload:
         from feedbax.contracts.effective_success import exact_model_checkpoint_input
         from feedbax.persistence.stored_request import read_stored_request
-
-        from feedbax.host.job_requests import operation_of
 
         stored = RequestObject.model_validate(operation_of(payload, request)["request"])
         if stored.id != request:

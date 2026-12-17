@@ -15,9 +15,10 @@ from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
-    HeldTrainSubject, Product, RequestObject, last_checkpoint, read_success_request,
+    HeldTrainSubject, Product, RequestObject, attempt_predecessor, last_checkpoint, read_success_request,
     success_content_ref,
 )
+from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint, ScoredEvaluationPoint
 from feedbax.contracts.manifest import EvaluationRunManifest
@@ -880,8 +881,9 @@ def main(argv: Sequence[str]) -> int:
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
                 success = publish_evaluate(
-                    store, request, JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256), attempt=job_id, binding=binding, target=delivery.target,
-                    execution_evidence=evidence(job_id), predecessor=delivery.predecessor,
+                    store, request, JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256), attempt=job_id, binding=binding,
+                    target=attempt_target(delivery.attempt.get("target")),
+                    execution_evidence=evidence(job_id), predecessor=attempt_predecessor(delivery.attempt),
                 )
                 # The receipt now names what the job's live points staged, so their staged refs are let go.
                 release_job_staging(store, job_id)

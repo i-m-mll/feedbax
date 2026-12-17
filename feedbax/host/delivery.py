@@ -46,18 +46,6 @@ class Delivery:
     """What the job's receipt states of the attempt beyond its inputs: its `target` and the `predecessor` it
     supersedes, as the job's data names them."""
 
-    @property
-    def target(self):
-        from feedbax.contracts.execution_target import attempt_target
-
-        return attempt_target(self.attempt.get("target"))
-
-    @property
-    def predecessor(self):
-        from feedbax.contracts.effective_success import attempt_predecessor
-
-        return attempt_predecessor(self.attempt)
-
     @classmethod
     def of(cls, message: dict) -> "Delivery":
         """The delivery of a Host's message to its worker."""

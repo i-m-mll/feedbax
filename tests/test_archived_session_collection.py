@@ -42,13 +42,11 @@ def _succeeded(store: ImmutableArtifactBlobProvider, job: str) -> dict:
     """A machine's succeeded Train, whose receipt is an object of ``store`` that no ref names."""
     receipt = store.store_object(f"receipt of {job}".encode())
     return {
-        "id": job, "project": "p", "request": f"train:{job}", "state": "succeeded", "continues": None,
+        "id": job, "project": "p", "request": f"train:{job}", "attempt": job, "state": "succeeded", "continues": None,
         "continued": False, "checkpoint": None, "delivery": None,
         "submitted_at_ms": 1, "ended_at_ms": 2, "edges": [], "stop_mode": None,
         "phase": {"phase": "finalizing", "at_ms": 2}, "data": {"run_key": f"row-{job}", "label": job, "stage_id": "train", "scenario_id": "s", "coordinates": {}},
-        "outcome": {
-            "outcome": "succeeded", "receipt": {"manifest_id": job, "manifest_sha256": receipt.sha256},
-        },
+        "outcome": {"outcome": "succeeded"},
         "answer": {"receipt": receipt.model_dump(mode="json")},
     }
 

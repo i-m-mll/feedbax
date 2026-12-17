@@ -46,6 +46,7 @@ def _element(inputs):
 def main(args):
     import numpy as np
 
+    from feedbax.contracts.jobs import MemoryExceedsBudget
     from feedbax.host import memory
     from feedbax.mapped_call import Along, MappedCall, Ran, prepare
 
@@ -69,7 +70,8 @@ def main(args):
 
         result = prepared.run_admitted()
         if isinstance(result, memory.Refused):
-            emit("result", {"outcome": "failed", "error": result.error()})
+            refusal = MemoryExceedsBudget(needed=result.needed, budget=result.budget)
+            emit("result", {"outcome": "failed", "error": refusal.model_dump(mode="json")})
             return 1
         assert isinstance(result, Ran)
         (control / f"{job_id}.ran").write_text(json.dumps({"block": dict(result.block)}))

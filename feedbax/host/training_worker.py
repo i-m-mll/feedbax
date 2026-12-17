@@ -202,8 +202,10 @@ class MemoryRefused(Exception):
     """The Train's update program needs more memory than runs may use."""
 
     def __init__(self, refused: memory.Refused) -> None:
-        super().__init__(refused.refusal().text())
-        self.refused = refused
+        from feedbax.contracts.jobs import MemoryExceedsBudget
+
+        self.refusal = MemoryExceedsBudget(needed=refused.needed, budget=refused.budget)
+        super().__init__(self.refusal.text())
 
 
 def _claim_memory(
@@ -257,7 +259,7 @@ def _error(exc: Exception, phase: str) -> dict:
     from feedbax.persistence.store_damage import Unreadable
 
     if isinstance(exc, MemoryRefused):
-        return exc.refused.error()
+        return exc.refusal.model_dump(mode="json")
     if isinstance(exc, Refused | Unreadable):
         return refused_error(exc)
     if isinstance(exc, GuardViolated):
@@ -618,7 +620,8 @@ def _run(
     from feedbax._atomic import write_bytes_atomic
     from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-    from feedbax.contracts.effective_success import RequestObject
+    from feedbax.contracts.effective_success import RequestObject, attempt_predecessor
+    from feedbax.contracts.execution_target import attempt_target
     from feedbax.contracts.request_refs import ProductRef
     from feedbax.contracts.manifest import (
         InheritedTerminalCheckpoint,
@@ -1054,7 +1057,7 @@ def _run(
             manifest_root, job_id, launch.request_id, payload,
             {"completion": completion, "model_product": product.model_dump(mode="json")},
             train_start(bound) if collected is None else None, collected=collected,
-            target=delivered.target, predecessor=delivered.predecessor, execution_evidence=evidence(job_id),
+            target=attempt_target(delivered.attempt.get("target")), predecessor=attempt_predecessor(delivered.attempt), execution_evidence=evidence(job_id),
             origins=train_origins(bound) if collected is None else None,
         ))
         return _Result("succeeded", completion=completion, published=published(success, {}))

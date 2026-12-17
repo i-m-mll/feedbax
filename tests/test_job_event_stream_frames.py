@@ -17,6 +17,7 @@ from feedbax.jobs import ActivityEntry
 from feedbax.web.api.jobs import job_events
 from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.project_plan import MACHINES, VENUES, VenuesMoved
+from tests.support.hang import HANG_SECONDS
 
 PROJECT = "project"
 VENUE = StudioVenueStream(session_id=uuid4(), stream_id="stream")
@@ -30,9 +31,11 @@ class _Venues:
     def __init__(self) -> None:
         self.journal = Journal("machines", 8)
         self.event = _failed_by_guard("venue-job", venue=VENUE)
+        self.showing = asyncio.Event()
 
     @contextmanager
     def shown(self):
+        self.showing.set()
         yield
 
     def venue_history(self, stream, *, after, through, projects):
@@ -71,13 +74,13 @@ async def _frames(journal: Journal, remote: _Venues, after: str | None, count: i
     try:
         if move:
             first = asyncio.ensure_future(anext(frames))
-            await asyncio.sleep(0.1)
+            await asyncio.wait_for(remote.showing.wait(), HANG_SECONDS)
             remote.journal.append({MACHINES, VENUES}, {VENUES: VenuesMoved({(VENUE.session_id, VENUE.stream_id): 0}, {
                 (VENUE.session_id, VENUE.stream_id): 1,
             })})
-            got.append(await asyncio.wait_for(first, 10))
+            got.append(await asyncio.wait_for(first, HANG_SECONDS))
         while len(got) < count:
-            got.append(await asyncio.wait_for(anext(frames), 10))
+            got.append(await asyncio.wait_for(anext(frames), HANG_SECONDS))
     finally:
         await frames.aclose()
     return got
