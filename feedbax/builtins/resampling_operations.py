@@ -34,6 +34,7 @@ _DRAWN = {"over": "dimension"}
 
 def _input(label: str, **extra) -> DatasetInputPort:
     return DatasetInputPort(
+        kind="dataset",
         label=label, schema_ids="any", selectors=_DRAWN | extra, reads_across=ReadsAcross(settings=("over", *extra)),
     )
 
@@ -41,6 +42,7 @@ def _input(label: str, **extra) -> DatasetInputPort:
 _DATASET = _input("Dataset")
 _SPLIT_DATASET = _input("Dataset", strata="coordinate")
 _DRAW = DatasetInputPort(
+    kind="dataset",
     label="Draw", schema_ids="any", family=True, selectors=_DRAWN,
     reads_across=ReadsAcross(settings=("over",), accepts_counts=True),
 )
@@ -336,6 +338,7 @@ def split(
 
 
 _INTERVAL_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selected_variables={"variable": FieldDescriptor(dims=(), dtype="float")},
     every_variable=("variable",), selectors={"over": "dimension"}, reads_across=ReadsAcross(settings=("over",)),
 )

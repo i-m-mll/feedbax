@@ -201,4 +201,4 @@ def _compare(role: str, bound: BoundMember, before: _Updates, after: _Updates) -
 
 
 def _input_change(role: str, bound: BoundMember, detail: str) -> InputDifference:
-    return InputDifference(role=role, member=bound.key, before=bound.content, after=None, detail=detail)
+    return InputDifference(kind="input", role=role, member=bound.key, before=bound.content, after=None, detail=detail)

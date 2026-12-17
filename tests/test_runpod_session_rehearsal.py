@@ -208,7 +208,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
     reviewed = folders.read_plan(PROJECT, revision=None)
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
-        resources=run.resources.model_dump(mode="json"), lifecycle=KeepOpen(), maximum_microusd=750_000,
+        resources=run.resources.model_dump(mode="json"), lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=750_000,
     )
     acquire, endpoint = provider.acquire, provider.acquisition.endpoint
     release_create, release_ssh = Event(), Event()
@@ -362,7 +362,7 @@ def observe(state, ctx):
     provider = run.provider
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
-        resources=run.resources.model_dump(mode="json"), lifecycle=KeepOpen(), maximum_microusd=750_000,
+        resources=run.resources.model_dump(mode="json"), lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=750_000,
     )
     quote_requests = []
 
@@ -445,7 +445,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
         resources=run.resources.model_copy(update={"compute_slots": 6}).model_dump(mode="json"),
-        lifecycle=KeepOpen(), maximum_microusd=750_000,
+        lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=750_000,
     )
     targets = TargetRegistry((profile,), (provider,))
     request = targets.session_request(profile.id, session_id=uuid4(), environment=run.environment.digest)
@@ -580,7 +580,7 @@ def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_det
     driver, fake = run.driver, run.fake
     request = SessionRequest(
         id=uuid4(), target=run.provider.target, resources=run.resources.model_dump(mode="json"),
-        environment=run.environment.digest, lifecycle=KeepOpen(), maximum_microusd=750_000,
+        environment=run.environment.digest, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=750_000,
     )
     opened = driver.open(request, _authorization(request), adoption_token=secrets.token_urlsafe())
     assert opened.launch.ends_at_ms - opened.launch.acquired_at_ms > 1000 * HANG_SECONDS

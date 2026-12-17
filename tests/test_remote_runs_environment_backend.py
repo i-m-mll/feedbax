@@ -215,7 +215,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
 
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Environment machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=900_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=900_000,
     )
     owner = StudioRemoteRuns((profile,), (StudioVenue(
         driver, ENVIRONMENT, jobs, 90, lambda request: StudioVenueQuote(provider.hourly_microusd(request)),

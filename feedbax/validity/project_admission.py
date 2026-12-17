@@ -294,14 +294,14 @@ def current_input_differences(
                 assert isinstance(reference, ProductRef)
                 exclusion_objects(view.store, matched, reference.request_id)
                 if bound is not None:
-                    differences.append(InputDifference(role=role, member=member.key, before=bound.content, after=None))
+                    differences.append(InputDifference(kind="input", role=role, member=member.key, before=bound.content, after=None))
                 continue
             joined = isinstance(reference, ProductRef) and joins_items(reference.request_id, reference.role)
             named = tuple(item.selection.member for item in items if item.selection is not None) if joined else None
             if bound is None:
                 if isinstance(matched, ContentObjectRef):
                     content = view.resolve(decoded, member, matched, (SUMMARY,) if joined else None)[0].content
-                    differences.append(InputDifference(role=role, member=member.key, before=None, after=content))
+                    differences.append(InputDifference(kind="input", role=role, member=member.key, before=None, after=content))
                 elif authenticate_origins:
                     raise ValueError(f"Missing admitted producer for {role}/{member.key}.")
                 continue
@@ -350,5 +350,5 @@ def current_input_differences(
                     continue
             elif selected == tuple((item.content, item.descriptor) for item in items):
                 continue
-            differences.append(InputDifference(role=role, member=member.key, before=bound.content, after=content))
+            differences.append(InputDifference(kind="input", role=role, member=member.key, before=bound.content, after=content))
     return tuple(differences)

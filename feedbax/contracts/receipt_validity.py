@@ -10,7 +10,7 @@ from feedbax.contracts.request_refs import ContentRef, Name, ReferenceValue, Sha
 
 
 class RegistryDifference(ReferenceValue):
-    kind: Literal["registry"] = "registry"
+    kind: Literal["registry"]
     before: RegistryBinding
     after: RegistryBinding | None
 
@@ -24,7 +24,7 @@ class EnvironmentDifference(ReferenceValue):
 
 
 class FileDifference(ReferenceValue):
-    kind: Literal["file"] = "file"
+    kind: Literal["file"]
     path: SourcePath
     before: Sha256 | None
     after: Sha256 | None
@@ -32,7 +32,7 @@ class FileDifference(ReferenceValue):
 
 
 class InputDifference(ReferenceValue):
-    kind: Literal["input"] = "input"
+    kind: Literal["input"]
     role: Name
     member: Name
     before: ContentRef | None
@@ -43,7 +43,7 @@ class InputDifference(ReferenceValue):
 class OutputFormDifference(ReferenceValue):
     """An output stored in a form the present code no longer reads, as its receipt records the output's media type."""
 
-    kind: Literal["output_form"] = "output_form"
+    kind: Literal["output_form"]
     role: Name
     before: str
     after: str

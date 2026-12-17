@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
@@ -20,12 +20,6 @@ from feedbax.web.reads import StudioRoute, read
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-def _sent(operation: Operation, answer: BaseModel) -> str:
-    """``answer`` as its caller reads it: a page's in `sent_json`, and a control socket's whole, since the shell and the
-    commands validate it against its record, whose tags a default leaves unset."""
-    return sent_json(answer) if operation.root == PAGE_ROOT else answer.model_dump_json(by_alias=True)
-
-
 def _endpoint(operation: Operation) -> Callable[..., Any]:
     async def answered(request: Request, project: str | None) -> Response:
         try:
@@ -33,7 +27,7 @@ def _endpoint(operation: Operation) -> Callable[..., Any]:
         except ValidationError as error:
             raise RequestValidationError(error.errors(include_url=False)) from error
         answer = await run_in_threadpool(invoke, request.app.state, operation.id, asked, project=project)
-        return Response(_sent(operation, answer), media_type="application/json", headers=_NO_STORE)
+        return Response(sent_json(answer), media_type="application/json", headers=_NO_STORE)
 
     if operation.in_project:
         async def in_project(request: Request, project: ProjectName) -> Response:

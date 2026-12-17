@@ -58,6 +58,7 @@ def ExternalMethod(state, ctx):
 
 
 _PORT = DatasetInputPort(
+    kind="dataset",
     label="Series", schema_ids=("fixture.series.v1",),
     variables={"value": FieldDescriptor(dims=("step",), dtype="float", label="Value")},
 )

@@ -47,7 +47,7 @@ def align_over(
 
 @operation(settings=TrialSummaryParameters, label="Summarize each")
 def summarize_each(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Velocity", **_VELOCITY.model_dump(), takes="one")],
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Velocity", **_VELOCITY.model_dump(), takes="one")],
     params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
     return summarize(dataset, params)
@@ -56,7 +56,7 @@ def summarize_each(
 @operation(settings=TrialSummaryParameters, label="Pair")
 def pair(
     left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
-    right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
+    right: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Right", **_VELOCITY.model_dump())],
     params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary")]:
     return summarize(right, params)
@@ -65,7 +65,7 @@ def pair(
 @operation(settings=TrialSummaryParameters, label="Pair by left")
 def pair_left(
     left: Annotated[Dataset, _STATES.model_copy(update={"label": "Left", "selected_variables": {}})],
-    right: Annotated[Dataset, DatasetInputPort(label="Right", **_VELOCITY.model_dump())],
+    right: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Right", **_VELOCITY.model_dump())],
     params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary", carries="left")]:
     return summarize(right, params)

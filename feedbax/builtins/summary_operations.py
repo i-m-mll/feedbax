@@ -47,17 +47,20 @@ _DIFFERENCE = DatasetPort(
     variables={"difference": FieldDescriptor(dims=(), dtype="float", label="Difference")},
 )
 _VARIABLE = {"variable": FieldDescriptor(dims=(), dtype="float")}
-_INPUT = DatasetInputPort(label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",))
+_INPUT = DatasetInputPort(kind="dataset", label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",))
 _SUMMARY_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",),
     selectors={"over": "dimensions", "by": "coordinates"},
     reads_across=ReadsAcross(settings=("over",), accepts_counts=True),
 )
 _PEAK_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
     selectors={"over": "dimension"}, reads_across=ReadsAcross(settings=("over",)),
 )
 _DIFFERENCE_INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",),
     selectors={"baseline": "coordinate_value", "pair_by": "coordinates"},
     reads_across=ReadsAcross(settings=("baseline", "pair_by")),

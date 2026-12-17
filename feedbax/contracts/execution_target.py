@@ -39,11 +39,11 @@ class OpeningObservation(TargetModel):
 
 
 class KeepOpen(TargetModel):
-    kind: Literal["keep-open"] = "keep-open"
+    kind: Literal["keep-open"]
 
 
 class CloseWhenIdle(TargetModel):
-    kind: Literal["close-when-idle"] = "close-when-idle"
+    kind: Literal["close-when-idle"]
     seconds: int = Field(gt=0, strict=True)
 
 

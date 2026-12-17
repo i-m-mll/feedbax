@@ -96,7 +96,7 @@ def _app(root: Path, action: str, native_proof=None):
     transport = loopback_store(root / "transfer", root / f"ssh-{action}").endpoint.connection
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Recovery machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=90_000,
     )
 
     def jobs(driver, session_id):
@@ -751,7 +751,7 @@ def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, mon
     driver = SessionDriver(tmp_path / "controller", provider, verify_authorization=lambda _: None)
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Recovery machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=90_000,
     )
     remote = StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, lambda *_: None, 90, lambda _: StudioVenueQuote(provider.rate)),),

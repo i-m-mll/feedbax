@@ -34,7 +34,7 @@ class FailedOpenings:
         self.openings = ApprovedSessionRuns(self.driver, lambda driver, session: None)
         self.profile = SessionTargetProfile(
             kind="session", id="cpu", label="CPU", driver=self.provider.target, resources={"compute": 1},
-            lifecycle=KeepOpen(), maximum_microusd=720_000,
+            lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=720_000,
         )
 
     def failed(self, project: str, store: Path, row: str, *, variant: str = "main", step: str = "train") -> UUID:

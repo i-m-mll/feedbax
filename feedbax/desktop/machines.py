@@ -32,7 +32,7 @@ def machine_profile(machine_id: str, machine: RunPodMachine, platform: RunPodPla
     )
     return SessionTargetProfile(
         kind="session", id=machine_id, label=machine.label, driver=RUNPOD_TARGET,
-        resources=resources.model_dump(mode="json"), lifecycle=KeepOpen(),
+        resources=resources.model_dump(mode="json"), lifecycle=KeepOpen(kind="keep-open"),
         maximum_microusd=machine.session_maximum_microusd,
     )
 

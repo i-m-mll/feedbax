@@ -15,7 +15,7 @@ from feedbax.plugins.declarations import DistributionSource
 
 def _declaration(types):
     settings = create_model("ScalarSettings", value=(Union[types], ...))
-    source = DatasetInputPort(label="Source", schema_ids=("test.source",))
+    source = DatasetInputPort(kind="dataset", label="Source", schema_ids=("test.source",))
     result = DatasetOutput("dataset", DatasetPort(schema_ids=("test.source",)), label="Result")
 
     def copy(dataset: Annotated[Dataset, source], params: settings) -> Annotated[Dataset, result]:

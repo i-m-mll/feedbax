@@ -64,8 +64,8 @@ def _positions(model, task, overrides=None):
     driven_inputs=lambda settings: (settings.port,),
 )
 def driven_rollout(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task")],
     params: DrivenSettings,
 ) -> Annotated[Dataset, DatasetOutput(
     "positions", POSITIONS, label="Positions", carries="task", member_dimension="trial",
@@ -84,8 +84,8 @@ class PlainSettings(BaseModel):
 
 @operation(settings=PlainSettings, label="Plain rollout", numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def plain_rollout(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task")],
     params: PlainSettings,
 ) -> Annotated[Dataset, DatasetOutput(
     "positions", PLAIN_POSITIONS, label="Positions", carries="task", member_dimension="trial",
@@ -96,8 +96,8 @@ def plain_rollout(
 
 @operation(settings=PlainSettings, label="Plain rollout in 64 bits", numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def plain_rollout_64(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(kind="task", label="Task")],
     params: PlainSettings,
 ) -> Annotated[Dataset, DatasetOutput(
     "positions", PLAIN_POSITIONS, label="Positions", carries="task", member_dimension="trial",

@@ -361,7 +361,7 @@ class _Machines:
         self.transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
         self.profile = SessionTargetProfile(
             kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=self.provider.target,
-            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=720_000,
+            resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=720_000,
         )
         self.owner = StudioRemoteRuns(
             (self.profile,),

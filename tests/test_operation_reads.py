@@ -57,7 +57,7 @@ _SCALED = DatasetPort(
 
 def _count(
     datasets: Annotated[
-        Mapping[str, Dataset], DatasetInputPort(label="Datasets", schema_ids="any", family=True, reads_across=ReadsAcross()),
+        Mapping[str, Dataset], DatasetInputPort(kind="dataset", label="Datasets", schema_ids="any", family=True, reads_across=ReadsAcross()),
     ],
     params: _Names,
 ) -> Annotated[Dataset, DatasetOutput("count", _COUNT, label="Count")]:
@@ -68,6 +68,7 @@ def _count(
 
 def _scaled(
     dataset: Annotated[Dataset, DatasetInputPort(
+        kind="dataset",
         label="Dataset", schema_ids="any", selected_variables={"variable": FieldDescriptor(dims=(), dtype="float")},
         reads_across=ReadsAcross(settings=("variable",)),
     )],
@@ -83,7 +84,7 @@ def _scaled(
 
 
 def _opaque(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Responses", schema_ids=("tests.speed",))],
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Responses", schema_ids=("tests.speed",))],
     params: _Names,
 ) -> Annotated[Dataset, DatasetOutput("count", _COUNT, label="Count")]:
     raise AssertionError("Only declared.")
@@ -104,7 +105,7 @@ def _renamed_port(inputs: Mapping[str, DatasetPort], params) -> DatasetPort:
 
 
 def _renamed(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids="any", reads_across=ReadsAcross())],
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Dataset", schema_ids="any", reads_across=ReadsAcross())],
     params: _Renamed,
 ) -> Annotated[Dataset, DatasetOutput(
     "renamed", Resolved("tests.renamed.v1"), label="Renamed", carries="dataset", resolve=_renamed_port,
@@ -205,7 +206,7 @@ def test_an_operation_with_several_outputs_is_planned_whole_and_run_for_each(tmp
 
 
 def _one_of_two(
-    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids=("tests.speed",))], params: _Variable,
+    dataset: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Dataset", schema_ids=("tests.speed",))], params: _Variable,
 ) -> Annotated[Dataset, DatasetOutput("once", _SCALED, label="Once"), DatasetOutput("twice", _SCALED, label="Twice")]:
     raise AssertionError("Refused at registration.")
 

@@ -193,8 +193,8 @@ def _fixed_point_products(model: Graph, levels: tuple[float, ...], params: Fixed
 
 @operation(settings=FixedPointSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def fixed_points(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    task: Annotated[TaskDocument, TaskPort(label="Task")],
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    task: Annotated[TaskDocument, TaskPort(kind="task", label="Task")],
     params: FixedPointSettings,
 ) -> Annotated[Dataset, DatasetOutput("roots", DatasetPort(schema_ids=(FIXED_POINTS,)), label="Fixed points")]:
     """Find and linearise roots on each condition's hidden-state manifold."""
@@ -240,8 +240,8 @@ _DRIVE = semantic_key("task", "output", (), "drive")
 
 @operation(settings=NoSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def linearise(
-    model: Annotated[Graph, ModelPort(label="Model")],
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), variables={
+    model: Annotated[Graph, ModelPort(kind="model", label="Model")],
+    states: Annotated[Dataset, DatasetInputPort(kind="dataset", label="States", schema_ids=(STATES_SCHEMA,), variables={
         _FEEDBACK: FieldDescriptor(dims=("condition", "trial", "state_time", "feedback:unit")),
         _DRIVE: FieldDescriptor(dims=("condition", "trial", "transition", f"{_DRIVE}:axis0")),
     })],
@@ -269,8 +269,8 @@ def linearise(
 
 @operation(settings=NoSettings)
 def assemble(
-    jacobians: Annotated[Dataset, DatasetInputPort(label="Jacobians", schema_ids=(LINEARISED,))],
-    task: Annotated[PythonTaskInstance[DriveSettings], TaskPort(label="Task", task_key=f"{PACKAGE}.DriveTask")],
+    jacobians: Annotated[Dataset, DatasetInputPort(kind="dataset", label="Jacobians", schema_ids=(LINEARISED,))],
+    task: Annotated[PythonTaskInstance[DriveSettings], TaskPort(kind="task", label="Task", task_key=f"{PACKAGE}.DriveTask")],
     params: NoSettings,
 ) -> Annotated[Dataset, DatasetOutput("system", DatasetPort(schema_ids=(ASSEMBLED,)), label="System")]:
     """Assemble the scalar time-varying system with the task plant's actuation coefficient."""
@@ -287,7 +287,7 @@ class GainSettings(BaseModel, extra="forbid", frozen=True):
 
 @operation(settings=GainSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=64))
 def power_iteration(
-    system: Annotated[Dataset, DatasetInputPort(label="System", schema_ids=(ASSEMBLED,))],
+    system: Annotated[Dataset, DatasetInputPort(kind="dataset", label="System", schema_ids=(ASSEMBLED,))],
     params: GainSettings,
 ) -> Annotated[Dataset, DatasetOutput("gain", DatasetPort(schema_ids=(GAIN,)), label="Gain")]:
     """Estimate the induced norm of the finite-horizon system using forward and adjoint sweeps."""

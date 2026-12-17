@@ -20,11 +20,12 @@ _STATIC = {"feedbax": {"static": True}}
 
 
 _INPUT = DatasetInputPort(
+    kind="dataset",
     label="Dataset", schema_ids="any", reads_across=ReadsAcross(settings=("time",)),
     selectors={
         "time": "dimension",
-        "event": DependentDatasetSelector(setting="time", selector="field"),
-        "measured_in": DependentDatasetSelector(setting="time", selector="coordinate"),
+        "event": DependentDatasetSelector(kind="by_setting", setting="time", selector="field"),
+        "measured_in": DependentDatasetSelector(kind="by_setting", setting="time", selector="coordinate"),
     },
 )
 

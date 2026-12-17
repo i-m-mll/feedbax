@@ -219,7 +219,7 @@ def test_difference_pairs_every_member_with_its_own_level_baseline():
 
 
 def test_registering_any_schema_requires_a_declared_variable_selector():
-    port = DatasetInputPort(label="Whole dataset", schema_ids="any")
+    port = DatasetInputPort(kind="dataset", label="Whole dataset", schema_ids="any")
 
     def operation(
         dataset: Annotated[Dataset, port], params: SummaryParameters,

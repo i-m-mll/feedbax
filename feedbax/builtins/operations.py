@@ -31,6 +31,7 @@ _ROLLOUT_COORDS = rollout_coordinates("checkpoint")
 _STATE_COORDS = {name: _ROLLOUT_COORDS[name] for name in (*_MEMBER_AXES, "state_time")}
 _RECORDED_VELOCITY = FieldDescriptor(dims=(*_STATE_AXES, "xy"), dtype="float", units="m/s", frame="world")
 _STATES = DatasetInputPort(
+    kind="dataset",
     label="States",
     schema_ids=(STATES_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
@@ -57,6 +58,7 @@ _VELOCITY = DatasetPort(
     coordinates=_STATE_COORDS,
 )
 _SPEED_STATES = DatasetInputPort(
+    kind="dataset",
     label="States",
     schema_ids=_STATES.schema_ids,
     optional_dimensions=_OPTIONAL_AXES,

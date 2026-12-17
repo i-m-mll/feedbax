@@ -31,7 +31,7 @@ def _launch(target: str, ends_in_ms: int | None = None) -> SessionLaunch:
     now = time.time_ns() // 1_000_000
     request = SessionRequest(
         id=uuid4(), target=target, resources={"compute": 1}, environment=ENVIRONMENT,
-        lifecycle=KeepOpen(), maximum_microusd=100_000, profile=PROFILE,
+        lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=100_000, profile=PROFILE,
     )
     authorization = SessionAuthorization(
         request_digest=request.digest, operator="local", method="fixture", evidence="fixture",
@@ -79,7 +79,7 @@ class Controller:
     def venue(self) -> tuple[SessionTargetProfile, StudioVenue]:
         profile = SessionTargetProfile(
             kind="session", id=PROFILE, label="Idle machine", driver=self.target,
-            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+            resources={"compute": 1}, lifecycle=KeepOpen(kind="keep-open"), maximum_microusd=90_000,
         )
         return profile, StudioVenue(
             self.driver, ENVIRONMENT, lambda *_: pytest.fail("no Host is reached"), 90,

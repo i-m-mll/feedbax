@@ -15,8 +15,8 @@ export const taskDocumentOf = (view: StudioTrialAuthoring): StoredTaskDocument |
 
 /** How an End ends its epoch: at a length, drawn or fixed; at a condition, by its limit at the latest; or at Rest. */
 export const endsBy = (end: StoredTaskDocument['epochs'][string]['end'] | undefined, steps: { least: number; greatest: number } | null | undefined):
-  EpochBounds['ends'] => !end || 'length' in end ? steps && steps.least < steps.greatest ? 'drawn' : 'length'
-  : 'condition' in end ? 'condition' : 'rest';
+  EpochBounds['ends'] => !end || end.kind === 'length' ? steps && steps.least < steps.greatest ? 'drawn' : 'length'
+  : end.kind === 'until' ? 'condition' : 'rest';
 
 /**
  * A step's task document as the shelf draws it, once the task is paired with the model and so has steps, with the
