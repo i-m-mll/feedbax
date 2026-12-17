@@ -78,8 +78,8 @@ export interface SetViewModel {
 /** The entries of a Set a read asks for: a range of positions, or keys. */
 export type SetEntries = NonNullable<StudioSetViewRequest['entries']>;
 
-/** How many entries one read of a range asks for; the table asks for the ranges its rows in view fall in. */
-const entryRange = 64;
+/** How many entries or members one read of a range asks for; a box asks for the ranges its rows in view fall in. */
+const readRange = 64;
 
 const setViewKey = (project: string, revision: string, step: string, set: string, run: StudioSavedTrainKey | undefined, entries: SetEntries) =>
   ['set-view', project, revision, step, set, run ?? null, entries] as const;
@@ -115,16 +115,19 @@ const trialRun = ({ step, sets }: Pick<SetViewModel, 'step' | 'sets'>) => sets.t
 
 /** The read of the shown Set's first range of entries, which states the Set's entry count and column labels. */
 function useSetProjection(model: Pick<SetViewModel, 'editor' | 'step' | 'shown' | 'sets'>) {
-  return useSetProjectionOn(model.editor, model.step.id, model.shown.set, { first: 0, count: entryRange }, trialRun(model));
+  return useSetProjectionOn(model.editor, model.step.id, model.shown.set, { first: 0, count: readRange }, trialRun(model));
 }
+
+/** The ranges of `readRange` that `indices`, positions in a list, fall in, by their first position's index. */
+const rangesOf = (indices: readonly number[]) => [...new Set(indices.map((index) => Math.floor(index / readRange)))];
 
 /** The reads of the ranges of entries that `indices`, positions in the Set, fall in, by range. */
 function useSetRanges(model: SetViewModel, indices: readonly number[]) {
   const queries = useQueryClient();
-  const ranges = [...new Set(indices.map((index) => Math.floor(index / entryRange)))];
+  const ranges = rangesOf(indices);
   return useQueries({
     queries: ranges.map((range) => setProjection(queries, model.editor, model.step.id, model.shown.set,
-      { first: range * entryRange, count: entryRange }, trialRun(model))),
+      { first: range * readRange, count: readRange }, trialRun(model))),
   });
 }
 
@@ -331,42 +334,64 @@ function SetTable({ model, view, drawn }: { model: SetViewModel; view: StudioSet
   </Table>;
 }
 
-/** The read of a family's members, made while its box is open; its members are read whole. */
-function useSetMembers(model: SetViewModel, entry: string) {
+/** The reads of the ranges of family `entry`'s members that `indices`, positions in the family, fall in, by range. */
+function useSetMemberRanges(model: SetViewModel, entry: string, indices: readonly number[]) {
   const { project_id: project, revision } = model.editor.getSnapshot().saved;
-  return useQuery({
-    queryKey: ['set-members', project, revision, model.shown.set, entry] as const,
-    ...stepRead(model.editor, revision, (signal) => call('readSetMembers',
-      { revision, set: model.shown.set, entry, members: {} }, { project, signal })),
+  return useQueries({
+    queries: rangesOf(indices).map((range) => ({
+      queryKey: ['set-members', project, revision, model.shown.set, entry, range] as const,
+      ...stepRead(model.editor, revision, (signal) => call('readSetMembers',
+        { revision, set: model.shown.set, entry, members: { first: range * readRange, count: readRange } }, { project, signal })),
+    })),
   });
 }
 
 /**
  * A family's members, beneath it, muted and read only: each column's lines scroll together inside a fixed height, so a
- * family of hundreds takes the room of a few. Choosing a member selects the family, with the member marked.
+ * family of hundreds takes the room of a few. It mounts the lines in view and reads the ranges of members they fall
+ * in. Choosing a member selects the family, with the member marked.
  */
-function MemberRows({ model, entry, labels, adding, marked, choose }: {
+export function MemberRows({ model, entry, labels, adding, marked, choose }: {
   model: SetViewModel; entry: StudioSetViewEntry; labels: readonly string[]; adding: boolean; marked?: string;
   choose(member: string): void;
 }) {
   const row = useRef<HTMLTableRowElement>(null);
-  const members = useSetMembers(model, entry.key).data?.members ?? [];
+  const bar = useRef<HTMLDivElement>(null);
+  const getScrollElement = useCallback(() => bar.current, []);
+  const count = entry.member_count ?? 0;
+  const virtual = useVirtualizer({
+    count, getScrollElement, estimateSize: () => rowEstimate, overscan: 8,
+    initialRect: { width: 0, height: shownMembers * rowEstimate },
+  });
+  const items = virtual.getVirtualItems();
+  const reads = useSetMemberRanges(model, entry.key, items.map(({ index }) => index));
+  const byOrdinal = new Map<number, StudioSetPlacedMember>();
+  for (const read of reads) for (const member of read.data?.members ?? []) byOrdinal.set(member.ordinal, member);
+  const top = items[0]?.start ?? 0;
+  const bottom = items.length ? virtual.getTotalSize() - items[items.length - 1]!.end : 0;
   const follow = (from: HTMLElement) => {
     for (const box of row.current?.querySelectorAll<HTMLElement>('[data-member-scroll]') ?? []) {
       if (box !== from && box.scrollTop !== from.scrollTop) box.scrollTop = from.scrollTop;
     }
   };
-  const lines = (line: (member: StudioSetPlacedMember) => ReactNode, { bar = false, className }: { bar?: boolean; className?: string } = {}) =>
-    <div data-member-scroll="" onScroll={(event) => follow(event.currentTarget)}
-      style={{ height: `calc(var(--row-height) * ${Math.min(shownMembers, entry.member_count ?? 0)})` }}
-      className={clsx('overflow-y-auto', !bar && '[scrollbar-width:none]')}>
-      {members.map((member) => <div key={member.key} aria-current={member.key === marked || undefined}
-        className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
-        onPointerDown={() => choose(member.key)}>{line(member)}</div>)}
+  const lines = (line: (member: StudioSetPlacedMember) => ReactNode,
+    { bar: scrolls = false, measured = false, className }: { bar?: boolean; measured?: boolean; className?: string } = {}) =>
+    <div data-member-scroll="" ref={scrolls ? bar : undefined} onScroll={(event) => follow(event.currentTarget)}
+      style={{ height: `calc(var(--row-height) * ${Math.min(shownMembers, count)})` }}
+      className={clsx('overflow-y-auto', !scrolls && '[scrollbar-width:none]')}>
+      {top > 0 && <div aria-hidden="true" style={{ height: top }} />}
+      {items.map(({ index }) => {
+        const member = byOrdinal.get(index);
+        return <div key={index} data-index={index} ref={measured ? virtual.measureElement : undefined}
+          aria-current={member && member.key === marked || undefined}
+          className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
+          onPointerDown={member && (() => choose(member.key))}>{member && line(member)}</div>;
+      })}
+      {bottom > 0 && <div aria-hidden="true" style={{ height: bottom }} />}
     </div>;
   return <TableRow ref={row} className="text-shell-muted">
     <TableRowHeader className={memberCell} aria-label={studioAccessibleName('members', entry.label)}>
-      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5' })}
+      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5', measured: true })}
     </TableRowHeader>
     <TableCell className={memberCell}>{lines((member) => Object.values(member.indices).join(', '))}</TableCell>
     {labels.map((label) => <TableCell key={label} className={clsx(memberCell, 'font-mono')}>
