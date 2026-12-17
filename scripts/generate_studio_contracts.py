@@ -76,6 +76,7 @@ from scripts.studio_rust import emit_rust
 
 OUTPUT = REPO_ROOT / "web" / "src" / "generated" / "studioContracts.ts"
 RUST_OUTPUT = REPO_ROOT / "desktop" / "src-tauri" / "src" / "contracts.rs"
+PROTOCOL_OUTPUT = REPO_ROOT / "desktop" / "service_protocol.json"
 NONE_TYPE = type(None)
 
 # Types the generated module's preamble writes by hand.
@@ -468,7 +469,8 @@ def generate_rust() -> str:
 
 def generated() -> dict[Path, str]:
     """Each generated file and its text."""
-    return {OUTPUT: generate(), RUST_OUTPUT: generate_rust()}
+    protocol = json.dumps({"service_protocol": SERVICE_PROTOCOL}) + "\n"
+    return {OUTPUT: generate(), RUST_OUTPUT: generate_rust(), PROTOCOL_OUTPUT: protocol}
 
 
 def main() -> None:

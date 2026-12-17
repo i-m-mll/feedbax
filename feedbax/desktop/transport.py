@@ -4,6 +4,7 @@ control socket."""
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import hmac
 import json
 import logging
@@ -611,12 +612,23 @@ class DesktopTransport(_Transport):
         return max(self.use.idle_in() if self.asked or self.use.in_use else 0.0, unexchanged)
 
     def end_unused(self) -> Unused:
+        """Called on a handler thread, which does the slow part: whether a job needs the backend, and the projects
+        used. The decision is made by one callback on the event loop, which reads whether anything uses the backend
+        and sets ``ended`` with no request starting between the two."""
         needed = self._idle_in() <= 0 and self._working()
         projects = self._used()
-        if (wait := self.use.period if needed else self._idle_in()) > 0:
-            return Unused(ended=False, idle_in=wait, projects=projects)
-        self.ended = True
-        return Unused(ended=True, idle_in=0, projects=projects)
+        decided: Future[Unused] = Future()
+
+        def decide() -> None:
+            try:
+                wait = self.use.period if needed else self._idle_in()
+                self.ended = wait <= 0
+                decided.set_result(Unused(ended=self.ended, idle_in=max(wait, 0), projects=projects))
+            except BaseException as error:
+                decided.set_exception(error)
+
+        self._loop.call_soon_threadsafe(decide)
+        return decided.result()
 
     def represented(self, request: RepresentedProject) -> RepresentedDeclaration:
         """The declaration the title bar of the window ``request`` names represents."""
@@ -679,6 +691,7 @@ class DesktopTransport(_Transport):
         """Route the request; ``endUnused`` holds no use, and every other is refused once the backend has ended. The
         Service's read after an update holds its own."""
         if scope["type"] != "lifespan" and scope["path"] == _END_UNUSED:
+            self._loop = asyncio.get_running_loop()
             await self._route(scope, receive, send)
             return
         if scope["type"] != "lifespan" and self.ended:

@@ -78,7 +78,7 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
         (["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], ROOT),
         (
             ["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts",
-             "desktop/src-tauri/src/contracts.rs"],
+             "desktop/src-tauri/src/contracts.rs", "desktop/service_protocol.json"],
             ROOT,
         ),
         (python, ROOT),

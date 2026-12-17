@@ -144,6 +144,39 @@ def test_each_holder_alone_keeps_a_backend_and_with_none_it_ends_and_refuses_pag
         assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
 
 
+def test_a_request_that_begins_while_the_backend_decides_keeps_it_and_one_after_is_refused():
+    """Caught: a request accepted between the last check of use and the setting of ``ended`` is cut off by a backend
+    that then ends."""
+    now = [0.0]
+    asking_used, resume = Event(), Event()
+
+    def used() -> list:
+        asking_used.set()
+        assert resume.wait(HANG_SECONDS)
+        return []
+
+    transport = DesktopTransport(_app(), Endpoint.create(41237), use=Use(10, clock=lambda: now[0]))
+    transport.register_ticket_route(lambda: False)
+    transport.register_end_unused(lambda: False, used)
+    with ExitStack() as stack:
+        backend = _Clients(transport, stack)
+        reply = backend.control.post("/_desktop/ticket", json={"activity": True})
+        backend.exchange(json.loads(reply.text.splitlines()[-1])["ticket"])
+        now[0] = 100
+        answers: list[dict] = []
+        asking = Thread(target=lambda: answers.append(backend.end_unused()))
+        asking.start()
+        assert asking_used.wait(HANG_SECONDS)
+        with backend.page_in_flight(Event()):
+            resume.set()
+            asking.join(HANG_SECONDS)
+            assert answers == [{"ended": False, "idle_in": 10}]
+        now[0] = 200
+        assert backend.end_unused() == {"ended": True, "idle_in": 0}
+        ended = backend.browser.get("/api/ping")
+        assert ended.status_code == 409 and [item["code"] for item in ended.json()["refusals"]] == ["window_must_reconnect"]
+
+
 def _project(sources: Path, name: str) -> ProjectFolderLocation:
     folder = sources / name / name
     folder.mkdir(parents=True)

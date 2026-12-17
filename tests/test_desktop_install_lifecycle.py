@@ -3,6 +3,7 @@
 import fcntl
 import importlib.util
 from pathlib import Path
+import json
 import subprocess
 import sys
 
@@ -108,6 +109,7 @@ class Service:
 
 
 READY = {"state": "ready", "registered": True}
+CURRENT_PROTOCOL = json.loads((Path(__file__).resolve().parents[1] / "desktop" / "service_protocol.json").read_text())["service_protocol"]
 PROTOCOLS = {"current": None, "deadline": 1}
 """The service protocol each launcher generation's release states; `None` is this build's."""
 BUILT = ["feedbax", "venue", "release"]
@@ -123,7 +125,7 @@ def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requiremen
     (app / "Contents" / "Resources").mkdir(parents=True)
     (app / "Contents" / installer.MANIFEST).write_bytes(installer.json_bytes({
         "schema": schema or importlib.import_module("seal").RELEASE_SCHEMA, "bundle_id": bundle, "source_commit": revision,
-        "service_protocol": protocol or importlib.import_module("seal").SERVICE_PROTOCOL, "requirement": requirement,
+        "service_protocol": protocol or CURRENT_PROTOCOL, "requirement": requirement,
     }))
     source = app / "Contents" / "Resources" / "feedbax-project"
     source.mkdir(parents=True)
