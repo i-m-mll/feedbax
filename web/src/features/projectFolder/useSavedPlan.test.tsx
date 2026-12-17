@@ -15,6 +15,7 @@ import { joinedReply } from './planParts';
 import { ProjectState } from '@/project/projectState';
 import { withParts } from '@/test/planReplies';
 import { useSavedPlan } from './useSavedPlan';
+import { addressId } from './planSteps';
 
 const fetchSavedTrainRuns = vi.hoisted(() => vi.fn());
 const fetchPlanStructure = vi.hoisted(() => vi.fn());
@@ -308,6 +309,22 @@ it('after an edit, draws a pending step with the runs the earlier revision gave 
   compile('request-after', hex(5));
   await waitFor(() => expect(plans.current.whole).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-after'] });
+});
+
+// Catches: a step an edit left as it was, which the backend states again under the part the window holds, waiting in
+// the new revision for a compile that never comes, so that every gesture on it is held.
+it('takes a step an edit left as it was, stated under the part the window holds, as compiled in the new revision', async () => {
+  const { plans, structure, compile, edit } = await openTwoSteps();
+  act(() => structure.resolve(partial(hex(1))));
+  compile('request-second');
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  const { part } = plans.current.state.plan('compiled')!.held.parts.get(addressId({ variant: 'base', step_id: 'first' }))!;
+  fetchPlanStructure.mockResolvedValue({ ...partial(hex(5)), parts: [{ variant: 'base', step_id: 'first', part, since: part }] });
+  edit();
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
+  expect([plans.current.stepCompiled('first'), plans.current.stepCompiled('second')]).toEqual([true, false]);
+  compile('request-after', hex(5));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
 });
 
 /**

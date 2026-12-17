@@ -11,9 +11,10 @@ import { addressId } from '@/features/projectFolder/planSteps';
  * The page's state of a project, and the one holder of its plan: for each of a step's two parts, the header of the
  * last reply read (its revision, its steps in order, what belongs to no step) and one entry per step, and one entry
  * for each of its runs, by key. Each entry holds the position it was set at: a compiled part's number or a check's
- * number, of the backend process the event connection last reached. A value from a position before the entry's is
- * dropped, so replies and events may arrive in any order, and a subscriber is told once for an event that changes its
- * entry and for nothing else.
+ * number, of the backend process the event connection last reached. A value of the entry's revision from a position
+ * before the entry's is dropped, so replies and events may arrive in any order, and a subscriber is told once for an
+ * event that changes its entry and for nothing else. A value of the saved revision replaces one held from another
+ * revision whatever their positions: a step an edit leaves as it was keeps its part's number in the next revision.
  *
  * Until each reply and event carries the backend's cursor ([issue:3274399], B1c), two rules stand in for its order:
  * a reply or an event of a revision other than the saved one is dropped, and a run keeps the results of an earlier
@@ -389,11 +390,10 @@ export class ProjectState {
     }
   }
 
-  /** Sets one entry; `same` says whether the value held is the one given. */
+  /** Sets one entry, which `putStep` has found superseded; `same` says whether the value held is the one given. */
   private put<V extends StepValue | RunValue>(changed: Set<string>, name: Name, value: V, same: (held: V) => boolean, position: StudioCursor) {
     const id = nameId(name);
     const held = this.slots.get(id);
-    if (!this.supersedes(position, held)) return;
     if (held && same(held.entry.value as V)) {
       if (name.of === 'step') this.moved.add(name.part);
       this.slots.set(id, { ...held, position });
@@ -419,7 +419,7 @@ export class ProjectState {
     const held = this.slots.get(nameId(name));
     const prior = held?.entry.value as StepValue | undefined;
     const keyOf = (row: string) => runName(part, { variant: address.variant, step: address.step_id, row });
-    if (!this.supersedes(position, held)) {
+    if (prior?.revision === incoming.revision && !this.supersedes(position, held)) {
       // A read at the position the entry was set at says it is current.
       if (held && source === 'read' && position.instance === held.position.instance && position.position === held.position.position) {
         this.settle(changed, nameId(name));
