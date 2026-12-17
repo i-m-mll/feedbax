@@ -86,7 +86,7 @@ export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | Appea
   'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'closeOtherGroups' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
-  'isolateUpstream' | 'isolateDownstream' |
+  'isolateUpstream' | 'isolateDownstream' | 'unfold' |
   'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'openProject' | 'closeProject' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
@@ -106,7 +106,7 @@ const viewCommands = new Set<StudioCommandId>([
   ...projectWindowViews, 'commandPalette', 'settings', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer',
   'showInspector', 'splitDetails', 'switchSlot', 'pin', 'back', 'forward', 'nextRegion', 'previousRegion', 'activity', 'problems',
   'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes', 'editHelp',
-  'isolate', 'isolateUpstream', 'isolateDownstream', 'showAllSteps', 'collapseGroup', 'closeOtherGroups',
+  'isolate', 'isolateUpstream', 'isolateDownstream', 'showAllSteps', 'unfold', 'collapseGroup', 'closeOtherGroups',
 ]);
 
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {

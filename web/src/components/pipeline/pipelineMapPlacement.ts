@@ -90,7 +90,7 @@ type Frames = ReadonlyMap<string, MapCardFrame>;
 export type MapPlacementInput = Pick<MapScene, 'order' | 'edges'>;
 type SceneItem = MapScene['order'][number];
 
-const itemId = (item: SceneItem) => item.kind === 'step' ? item.step.id : mapGroupId(item.group.path);
+const itemId = (item: SceneItem) => item.kind === 'step' ? item.step.id : item.kind === 'fold' ? item.fold.id : mapGroupId(item.group.path);
 const open = (item: SceneItem): item is Extract<SceneItem, { kind: 'group' }> => item.kind === 'group' && !item.group.collapsed;
 
 type DrawnWire = Omit<MapPlacedWire, 'points'>;
@@ -165,8 +165,8 @@ function mapElkGraph(scene: MapPlacementInput, frames: Frames, wires: readonly D
   let order = 0;
   const node = (item: SceneItem): ElkNode => {
     if (item.kind === 'step') return cardNode(item.step.id, mapInputRows(item.step).map((row) => row.id), frames, order++);
-    const id = mapGroupId(item.group.path);
-    if (item.group.collapsed) return cardNode(id, [], frames, order++);
+    const id = itemId(item);
+    if (item.kind === 'fold' || item.group.collapsed) return cardNode(id, [], frames, order++);
     return { id, layoutOptions: frameOptions, children: item.items.map(node) };
   };
   const children = scene.order.map(node);

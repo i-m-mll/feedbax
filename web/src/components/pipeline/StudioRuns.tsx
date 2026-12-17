@@ -262,8 +262,8 @@ export function StudioStepInspector({
   const openingErrors = new Set(chosen ? selected.flatMap((run) => run.openingErrors ?? []) : []);
   const validity = new Map<string, { state: StudioResultState; rows: StudioValidityRows }>();
   if (revealed) mentions.set(studioMentionReason(revealed.name, revealed.detail), { mention: revealed });
+  for (const run of selected) counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
   for (const run of chosen ? selected : []) {
-    counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
     const named: RunMention[] = [
       ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.at?.part ?? null, detail: studioProblemDetail(problem), problem })),
       ...run.change ? [{ name: studioPlaceName(run.change.place), place: run.change.place, detail: studioChangeDetail(run.change) }] : [],
@@ -288,7 +288,7 @@ export function StudioStepInspector({
         <span className={`flex min-w-0 items-center gap-1.5 rounded-sm ${focusRing}`} tabIndex={stepMenu ? 0 : undefined}>
           <StepKindMark kind={step.kind} /><h3 className="min-w-0 break-words font-semibold">{title}</h3>
         </span>} />
-      {chosen ? <ul className="contents">
+      {selected.length > 0 ? <ul className="contents">
         {[...counts].map(([status, count]) => <li key={status ?? ""} className="inline-flex items-center gap-1">
           {!single && <span className="tabular-nums">{count}</span>}
           <StudioRunStatus status={status} />
