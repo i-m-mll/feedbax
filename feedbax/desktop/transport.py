@@ -34,7 +34,7 @@ from feedbax.contracts.service import (
     TICKET_CODES, OpenedProject, ProjectFolder, ProjectTicketReady, RepresentedDeclaration, RepresentedProject,
     TicketOpening, TicketReady,
 )
-from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, Endpoint, ticket_state
+from feedbax.desktop.control import STREAM_REPEAT_SECONDS, Endpoint, ticket_state
 from feedbax.phases import Request, by_request, requested, waited
 from feedbax.process_state import Use
 from feedbax.process_usage import process_usage
@@ -45,19 +45,20 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.web.boundary import CLIENT_GONE, refused_response
 from feedbax.web.operation_routes import mount
+from feedbax.web.operations import CONTROL_ROOT
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
-    from feedbax.host.source import HostSource
+    from feedbax.contracts.service import HostSource
 
 _LOG = logging.getLogger("uvicorn.error")
 _SLOW_SECONDS = 1.0
 """How long a request may take to answer before its timing is logged."""
-_CONNECT = CONTROL_ROUTE + "/connect"
-_EXCHANGE = CONTROL_ROUTE + "/exchange"
+_CONNECT = CONTROL_ROOT + "/connect"
+_EXCHANGE = CONTROL_ROOT + "/exchange"
 _END_UNUSED = operations["endUnused"].path
-_TICKET = CONTROL_ROUTE + "/ticket"
-READ_AGAIN = CONTROL_ROUTE + "/read-again"
+_TICKET = CONTROL_ROOT + "/ticket"
+READ_AGAIN = CONTROL_ROOT + "/read-again"
 _BOOTSTRAP = """<!doctype html>
 <meta charset="utf-8"><title>Feedbax Studio</title>
 <p id="status">Connecting to Feedbax Studio…</p>
@@ -472,7 +473,7 @@ class _Transport:
         return (
             (server is None or server[1] is None) and headers.get("host") == "localhost"
             and headers.get("origin") is None and scope["type"] == "http"
-            and scope["path"].startswith(f"{CONTROL_ROUTE}/")
+            and scope["path"].startswith(f"{CONTROL_ROOT}/")
         )
 
 
@@ -548,7 +549,7 @@ class ControlRouter(_Transport):
             async for state in route(ProjectWindow(location, path.name), window):
                 yield state
 
-        @self.app.post(CONTROL_ROUTE + "/ticket")
+        @self.app.post(CONTROL_ROOT + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:
             _checked(request, windows)
             if request.client is not None and windows is not None:
@@ -684,7 +685,7 @@ class DesktopTransport(_Transport):
                 declaration=path,
             ).model_dump(mode="json")
 
-        @self.app.post(CONTROL_ROUTE + "/ticket")
+        @self.app.post(CONTROL_ROOT + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:
             _checked(request, None)
             return _streamed(_refused_last(open_project(request)))
@@ -751,7 +752,7 @@ class DesktopTransport(_Transport):
                 response.headers["x-feedbax-project"] = ticket.destination
             response.set_cookie(self.cookie, self.session, httponly=True, samesite="strict")
         elif (
-            path.startswith(f"{CONTROL_ROUTE}/")
+            path.startswith(f"{CONTROL_ROOT}/")
             or not self._authenticated(connection)
             or (method not in ("GET", "HEAD", "OPTIONS") and origin != self.endpoint.origin)
         ):

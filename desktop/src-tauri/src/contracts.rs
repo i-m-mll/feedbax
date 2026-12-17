@@ -90,6 +90,7 @@ pub struct CaptureRegion {
     pub height: f64,
 }
 
+/// The Feedbax package a process loaded, identified by its path and the digest of its source.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct HostSource {
     pub package: String,

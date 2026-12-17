@@ -26,7 +26,8 @@ from feedbax._private_json import read_private_json, write_private_json
 from feedbax import __version__
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
-from feedbax.host.source import HostSource, host_source
+from feedbax.contracts.service import HostSource
+from feedbax.host.source import host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
 from feedbax.validity.environment import EnvironmentSnapshot, installed_versions
