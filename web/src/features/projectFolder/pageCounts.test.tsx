@@ -113,7 +113,7 @@ async function checkSteps(count: number, { asked = 1, history = 0 } = {}) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input), 'http://localhost');
     requests.push(pathname);
-    if (pathname.endsWith('/open')) return Response.json(project.document);
+    if (pathname.endsWith('/op/readProjectOpened')) return Response.json(project.document);
     const body = pathname.endsWith('/plan-structure') ? project.structure : pathname.endsWith('/train-runs') ? project.full : undefined;
     return body ? Response.json(withParts(body)) : new Response(null, { status: 404 });
   }));

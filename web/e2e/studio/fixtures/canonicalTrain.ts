@@ -40,8 +40,8 @@ export async function fixture(action: string, ...arguments_: string[]) {
 const CANONICAL_TRAIN = 'web.e2e.studio.fixtures.canonical_train';
 
 export async function seedManagedProject(request: APIRequestContext, files: readonly Seed[], origin = '') {
-  const response = await request.post(origin + '/api/projects', { data: { name: testProjectName() } });
-  expect(response.status()).toBe(201);
+  const response = await request.post(origin + '/api/op/newProject', { data: { name: testProjectName() } });
+  expect(response.status(), await response.text()).toBe(200);
   const { snapshot, configuration } = await response.json() as StudioProjectDocument;
   return { ...await appendManagedFiles(request, snapshot, files, origin), configuration };
 }
@@ -53,7 +53,7 @@ export async function appendManagedFiles(
   const projectPath = `/api/projects/${initial.project_id}`;
   for (const file of files) {
     const saved = await request.post(`${origin}${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
-    expect(saved.status(), await saved.text()).toBe(201);
+    expect(saved.status(), await saved.text()).toBe(200);
     ({ revision } = await saved.json() as StudioProjectMembers);
   }
   return { snapshot: await readSaved(request, `${origin}${projectPath}`), projectPath };

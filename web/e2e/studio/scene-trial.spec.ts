@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/studio';
 import type { Locator, Page, Request, Response } from '@playwright/test';
-import type { StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, TrialMean } from '../../src/generated/studioContracts';
+import type { StudioSavedEvaluationReplayRequest, TrialMean } from '../../src/generated/studioContracts';
 import type { TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
@@ -140,9 +140,7 @@ async function doneEvaluationScene(page: Page, home: string, seed: string, scena
 
 /** The labels project `projectId`'s Task documents give their `members`, by key. */
 async function taskLabels(page: Page, projectId: string, members: 'epochs' | 'variables') {
-  const response = await page.request.get(`/api/projects/${encodeURIComponent(projectId)}`);
-  expect(response.ok(), await response.text()).toBe(true);
-  return taskMemberLabels(await response.json() as StudioProjectSnapshot, members);
+  return taskMemberLabels(await readSaved(page.request, `/api/projects/${encodeURIComponent(projectId)}`), members);
 }
 
 // Catches a recorded trial drawn at its initial pose rather than at the playhead's recorded state, a recorded pose

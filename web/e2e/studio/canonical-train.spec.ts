@@ -64,14 +64,14 @@ test('standalone Activity opens an existing run and hydrates its retained histor
 
 test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const created = await request.post('/api/op/newProject', { data: { name: 'canonical-successor' } });
-  expect(created.status()).toBe(201);
+  expect(created.status()).toBe(200);
   let { snapshot } = await created.json() as StudioProjectDocument;
   const id = snapshot.project_id;
   const projectPath = `/api/projects/${id}`;
   let { revision } = snapshot;
   for (const file of await fixture('managed-files')) {
     const saved = await request.post(`${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
-    expect(saved.status(), await saved.text()).toBe(201);
+    expect(saved.status(), await saved.text()).toBe(200);
     ({ revision } = await saved.json() as StudioProjectMembers);
   }
   snapshot = await readSaved(request, projectPath);
@@ -210,7 +210,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
 test('Saved Train compares authenticated receipts after a partial run and stopped edit', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const created = await request.post('/api/op/newProject', { data: { name: 'canonical-resume' } });
-  expect(created.status()).toBe(201);
+  expect(created.status()).toBe(200);
   let { snapshot } = await created.json() as StudioProjectDocument;
   const id = snapshot.project_id;
   const projectPath = `/api/projects/${id}`;
@@ -218,7 +218,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   let { revision } = snapshot;
   for (const file of await fixture('history-files')) {
     const response = await request.post(`${projectPath}/op/createProjectFiles`, { data: { revision, files: [file] } });
-    expect(response.status(), await response.text()).toBe(201);
+    expect(response.status(), await response.text()).toBe(200);
     ({ revision } = await response.json() as StudioProjectMembers);
   }
   snapshot = await readSaved(request, projectPath);
@@ -436,7 +436,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await source.getByRole('button', { name: 'New Step Train', exact: true }).click();
   await chooseTrainSuccessor(page);
   const accepted = await create;
-  expect(accepted.status(), await accepted.text()).toBe(201);
+  expect(accepted.status(), await accepted.text()).toBe(200);
   snapshot = await readSaved(request, projectPath);
   const childId = 'train-2';
   const childInputs = async () => (await mappedStep(request, projectPath, snapshot.revision, childId)).inputs;
@@ -524,7 +524,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   await palette(page, 'newStep');
   await chooseTrainSuccessor(page);
   const rowSaved = await explicit;
-  expect(rowSaved.status(), await rowSaved.text()).toBe(201);
+  expect(rowSaved.status(), await rowSaved.text()).toBe(200);
   snapshot = await readSaved(request, projectPath);
   const rowChild = 'train-3';
   const reopened = await plan();

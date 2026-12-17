@@ -74,7 +74,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const evaluate = createdFiles(created.request()).find(({ kind }) => kind === 'step')!.id;
   await expect.poll(() => sources(evaluate)).toEqual(['synthesize']);
   await runStep(page, projectPath, evaluate, { firstRow: true });

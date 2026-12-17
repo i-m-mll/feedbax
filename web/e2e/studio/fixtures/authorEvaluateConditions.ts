@@ -37,7 +37,7 @@ export async function authorEvaluateConditions({
   await activate(page, card.locator('button[data-command-id="newStep"]'));
   await chooseStepKind(page, 'Evaluate', true);
   const creation = await created;
-  expect(creation.status(), await creation.text()).toBe(201);
+  expect(creation.status(), await creation.text()).toBe(200);
   const stepId = createdFiles(creation.request()).find(({ kind }) => kind === 'step')!.id;
   const { revision: authoredStep } = await creation.json() as StudioProjectMembers;
   const initialRows = (await plan(authoredStep)).window_map!;

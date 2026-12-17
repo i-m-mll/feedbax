@@ -59,7 +59,7 @@ async function outsideWrite(root: string, batch: number) {
 
 test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow' }, async ({ page, request, studio }, info) => {
   const created = await request.post('/api/op/newProject', { data: { name: 'rename-validation' } });
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const { snapshot, configuration } = await created.json();
   const projectId = snapshot.project_id;
   const root = join(studio.home, 'state', 'web', 'projects', configuration.project);
@@ -355,7 +355,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   await page.route(routePath, async (route) => {
     const { revision } = route.request().postDataJSON() as { revision: string };
     const competing = await request.post(path, { data: { revision, files: [task] } });
-    expect(competing.status()).toBe(201);
+    expect(competing.status()).toBe(200);
     await route.continue();
   });
   const refusal = await page.evaluate(async (file) => {
@@ -376,7 +376,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   await page.route(routePath, async (route) => {
     requests++;
     const response = await route.fetch();
-    expect(response.status()).toBe(201);
+    expect(response.status()).toBe(200);
     await route.abort('failed');
   });
   await page.evaluate(async (file) => {

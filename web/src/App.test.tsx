@@ -83,7 +83,7 @@ it('keeps Settings and a palette opened while the project loads open once the pr
 it('has the native host find the represented document once the project is read or refused', async () => {
   const windowAction = vi.fn(async () => {});
   vi.stubGlobal('__FEEDBAX_STUDIO_MENU__', { publish: async () => {}, windowAction });
-  const replaced = new ApiRequestError('http', '/open', 'Replaced', { status: 422, refusals: [{ code: 'project_folder_replaced' }] });
+  const replaced = new ApiRequestError('http', '/api/projects/reach/op/readProjectOpened', 'Replaced', { status: 422, refusals: [{ code: 'project_folder_replaced' }] });
   opening.mockRejectedValueOnce(replaced).mockResolvedValueOnce(opened('Reaching', 'reach'));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

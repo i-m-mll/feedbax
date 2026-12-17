@@ -154,7 +154,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
     await activate(page, card.locator('button[data-command-id="newStep"]'));
     await chooseStepKind(page, kind, true);
     const response = await saved;
-    expect(response.status(), await response.text()).toBe(201);
+    expect(response.status(), await response.text()).toBe(200);
     await expect(mapStep(page, id)).toHaveAttribute('aria-pressed', 'true');
     return await response.json() as StudioProjectMembers;
   }

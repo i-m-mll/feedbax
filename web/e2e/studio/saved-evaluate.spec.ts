@@ -515,7 +515,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   await command(mapCard(page, 'train'), 'newStep').click();
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const checkpoint = page.getByRole('region', { name: studioName('checkpoint'), exact: true });
   const kind = checkpoint.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
   const every = checkpoint.getByRole('textbox', { name: studioName('every'), exact: true });
@@ -858,7 +858,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true })).toHaveAttribute('aria-disabled', 'true');
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
-  expect(created.status(), await created.text()).toBe(201);
+  expect(created.status(), await created.text()).toBe(200);
   const saved = await created.json() as StudioProjectMembers;
   expect((await mappedStep(request, projectPath, saved.revision, 'evaluate')).inputs.find(({ id }) => id === 'subject'))
     .toMatchObject({ source_step_id: 'train', checkpoint: { at } });

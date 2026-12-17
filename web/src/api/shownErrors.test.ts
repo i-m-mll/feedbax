@@ -52,15 +52,15 @@ it('reads a refusal as its record and text, and a service defect under the servi
   vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/api/studio/errors' ? new Response(null, { status: 204 }) : answers.shift()!));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const refused = await requestJson('/api/thing', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
+  const refused = await requestJson('/api/jobs', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
   expect(refused).toBeInstanceOf(ApiRequestError);
   expect((refused as ApiRequestError).refusals).toEqual([{ code: 'value_above_maximum', at: { pointer: '/n' }, maximum: 3 }]);
   expect(shownError(refused)).toBe('Must be at most 3.');
 
-  const defect = await requestJson('/api/thing', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
+  const defect = await requestJson('/api/jobs', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
   expect((defect as ApiRequestError).refusals).toEqual([]);
   expect(shownError(defect)).toContain('0badc0de');
 
-  const unreadable = await requestJson('/api/thing', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
+  const unreadable = await requestJson('/api/jobs', { signal: new AbortController().signal }).catch((failure: unknown) => failure);
   expect((unreadable as ApiRequestError).kind).toBe('response');
 });

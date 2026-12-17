@@ -2,7 +2,7 @@ import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditResponse, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { detailsDrawer, palette, tab } from './fixtures/page';
+import { detailsDrawer, modelOperation, palette, tab } from './fixtures/page';
 import { payloadOf, trainPlan } from './fixtures/stored';
 import { studioName, studioProblemDetail } from '../../src/components/activity/studioVocabulary';
 
@@ -55,7 +55,7 @@ test('edits a conserving connection only inside its physical interior', { tag: '
   const stored = storedConnections;
   async function apply(kind: 'edit' | 'undo', action: () => Promise<void>) {
     const [response] = await Promise.all([page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === `${projectPath}/model/${kind}`), action()]);
+      new URL(response.url()).pathname === `${projectPath}/op/${modelOperation[kind]}`), action()]);
     expect(response.ok(), await response.text()).toBe(true);
     const { result } = await response.json() as ModelEditResponse;
     if (result.status !== 'applied') throw new Error(JSON.stringify(result));

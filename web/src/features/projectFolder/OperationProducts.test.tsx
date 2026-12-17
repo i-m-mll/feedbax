@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const url = '/api/projects/p/operation-datasets/fixed-points/points';
+const url = '/api/projects/p/operation-products/revision/job/points';
 // Three conditions of five fixed points each, which fit one page, and a gain of more values than two pages.
 const descriptor: DatasetDescriptor = {
   dimensions: { condition: 3, point: 5 },
