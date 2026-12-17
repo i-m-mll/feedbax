@@ -101,8 +101,8 @@ def study(tmp_path: Path, serve):
     return root, serve(tmp_path)
 
 
-def _read(client: TestClient):
-    response = client.get(_URL)
+def _read(client: TestClient, url: str = _URL):
+    response = client.get(url)
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()
@@ -1761,11 +1761,14 @@ _BATCHES = "/training_config/n_batches"
 _RATE = "/settings/optimizer/learning_rate/value"
 
 
-def _shared_training(tmp_path, *, continuations=0, other=True, third=False, checkpoints=True, variants=()):
+def _shared_training(
+    tmp_path, *, continuations=0, other=True, third=False, checkpoints=True, variants=(), outside=False,
+):
     """Two Train steps, ``train`` and ``other``, read their method, settings and run controls from ``training``.
 
     ``variants`` are the project's variant rows, none by default. ``third`` adds a third such step. ``continuations`` Train steps follow ``train`` in a chain, ``train-2`` based on
     ``train``, ``train-3`` on ``train-2``, each starting from its parent's checkpoint unless not ``checkpoints``.
+    With ``outside`` the project is not in the client's projects folder, and the test opens it by `_open_outside`.
     """
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     inline = raw["steps"]["train"]["base"]["inline"]
@@ -1797,23 +1800,29 @@ def _shared_training(tmp_path, *, continuations=0, other=True, third=False, chec
         parent = f"train-{number}"
     root = tmp_path / "reach"
     save_project(root, Project.model_validate(raw), name="reach")
-    return root, TestClient(create_app(projects_dir=tmp_path))
+    return root, TestClient(create_app(projects_dir=tmp_path / "studio" if outside else tmp_path))
+
+
+def _open_outside(client, root):
+    """The URL of the project folder ``root``, opened beside the client's projects folder."""
+    return f"/api/projects/{client.app.state.project_folders.open_native_folder(root)[0].snapshot.project_id}"
 
 
 class _Training:
     """Edits of the steps of a project through the Studio endpoints, each saved as it is made."""
 
-    def __init__(self, client, root):
-        self.client, self.root = client, root
+    def __init__(self, client, root, url=_URL):
+        self.client, self.root, self.url = client, root, url
 
     @property
     def revision(self):
-        return _read(self.client)["revision"]
+        return _read(self.client, self.url)["revision"]
 
     def plan(self):
         folders = self.client.app.state.project_folders
-        plan = folders.read_plan("reach", revision=self.revision).plan
-        return folders.read_plan("reach", revision=self.revision, source_runs=tuple(row.key for row in plan.rows)).plan
+        project = self.url.rsplit("/", 1)[1]
+        plan = folders.read_plan(project, revision=self.revision).plan
+        return folders.read_plan(project, revision=self.revision, source_runs=tuple(row.key for row in plan.rows)).plan
 
     def requests(self, step):
         return {run.key: run.request_id for run in self.plan().runs if run.key.step == step}
@@ -1822,17 +1831,17 @@ class _Training:
         body = prepared(self.client, response)
         assert not body.get("problems"), body
         if body["files"] or body.get("created"):
-            store_edit(self.client, _URL, self.revision, body["files"], body.get("created", ()))
+            store_edit(self.client, self.url, self.revision, body["files"], body.get("created", ()))
         return body
 
     def number(self, step, field, edit, chosen=(), variant=None):
         run = {"run": {"variant": variant, "step": step, "row": "default"}} if variant else {}
-        return self.save(self.client.post(f"{_URL}/authoring/train/{step}/fields", json={
+        return self.save(self.client.post(f"{self.url}/authoring/train/{step}/fields", json={
             "revision": self.revision, "field": field, "edit": edit, "chosen_steps": list(chosen), **run,
         }))
 
     def reset(self, step, field, chosen=()):
-        return self.save(self.client.post(f"{_URL}/authoring/train/{step}", json={
+        return self.save(self.client.post(f"{self.url}/authoring/train/{step}", json={
             "revision": self.revision, "reset": field, "chosen_steps": list(chosen),
         }))
 
@@ -1852,7 +1861,7 @@ class _Training:
 
     def choose(self, step, document):
         row = min(row.key.row for row in self.plan().rows if row.key.step == step)
-        return self.client.post(f"{_URL}/authoring/documents/choose", json={
+        return self.client.post(f"{self.url}/authoring/documents/choose", json={
             "revision": self.revision, "run": {"variant": "default", "step": step, "row": row},
             "role": "training", "document": document,
         })
@@ -2043,14 +2052,16 @@ def test_a_continuation_s_edit_in_a_variant_is_a_layer_its_row_appends(tmp_path)
         ]
 
 
-def test_a_variant_edit_back_to_the_default_value_drops_the_row_s_write(tmp_path):
-    root, client = _shared_training(tmp_path, variants=("control", "treated"))
+@pytest.mark.parametrize("outside", [False, True], ids=["in the projects folder", "outside it"])
+def test_a_variant_edit_back_to_the_default_value_drops_the_row_s_write(tmp_path, outside):
+    root, client = _shared_training(tmp_path, variants=("control", "treated"), outside=outside)
     with client:
-        train = _Training(client, root)
+        url = _open_outside(client, root) if outside else _URL
+        train = _Training(client, root, url)
         default = _ids(train)
         value = _select(train.plan().selected_definitions[RunKey("control", "train", "default")].payload, _BATCHES)
         write = {"documents.training.payload.training_config.n_batches": {"op": "replace", "value": value + 3}}
-        saved = client.patch(_URL, json={"revision": train.revision, "files": [{
+        saved = client.patch(url, json={"revision": train.revision, "files": [{
             "address": {"kind": "variant", "id": "treated"}, "patches": [{"op": "add", "path": "/patches", "value": write}],
         }]})
         assert saved.status_code == 200, saved.text
