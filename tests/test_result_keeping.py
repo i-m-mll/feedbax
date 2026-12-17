@@ -85,8 +85,9 @@ def test_a_viewer_hold_keeps_an_output_ten_minutes_from_its_last_renewal_and_whi
     clock.now += 2
     assert _released(store) == [] and path.exists()
 
-    store.db.execute("UPDATE jobs SET state='succeeded' WHERE id='again'")
-    store.held.changed = True
+    with store.db:
+        store.db.execute("UPDATE jobs SET state='succeeded' WHERE id='again'")
+        store.held.ended("again", "store")
     assert _released(store) == [("store", "analyze:p", "out", "out")] and not path.exists()
 
 

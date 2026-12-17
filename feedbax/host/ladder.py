@@ -924,12 +924,32 @@ CREATE TABLE job_requests (
     custody TEXT NOT NULL CHECK (custody IN ('kept','held','drawn')),
     attempt TEXT NOT NULL UNIQUE,
     outcome TEXT,
+    open INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (job, request)
 ) WITHOUT ROWID;
 CREATE INDEX job_requests_by_request ON job_requests(request, job);
+CREATE INDEX job_requests_open ON job_requests(request, job) WHERE open;
+CREATE TRIGGER job_request_opened AFTER INSERT ON job_requests BEGIN
+    UPDATE job_requests SET open = (SELECT state IN {_LIVE} FROM jobs WHERE id = NEW.job)
+        OR EXISTS (SELECT 1 FROM job_reads WHERE job = NEW.job)
+    WHERE job = NEW.job AND request = NEW.request;
+END;
+CREATE TRIGGER job_requests_ended AFTER UPDATE OF state ON jobs
+WHEN (OLD.state IN {_LIVE}) <> (NEW.state IN {_LIVE}) BEGIN
+    UPDATE job_requests SET open = NEW.state IN {_LIVE} OR EXISTS (SELECT 1 FROM job_reads WHERE job = NEW.id)
+    WHERE job = NEW.id;
+END;
+CREATE TRIGGER job_requests_reading AFTER INSERT ON job_reads BEGIN
+    UPDATE job_requests SET open = 1 WHERE job = NEW.job AND NOT open;
+END;
+CREATE TRIGGER job_requests_read AFTER DELETE ON job_reads
+WHEN NOT EXISTS (SELECT 1 FROM job_reads WHERE job = OLD.job)
+    AND (SELECT state NOT IN {_LIVE} FROM jobs WHERE id = OLD.job) BEGIN
+    UPDATE job_requests SET open = 0 WHERE job = OLD.job AND open;
+END;
 CREATE TRIGGER one_live_job_by_request BEFORE INSERT ON job_requests WHEN EXISTS (
-    SELECT 1 FROM jobs new, job_requests other INDEXED BY job_requests_by_request CROSS JOIN jobs live ON live.id = other.job
-    WHERE other.request = NEW.request AND new.id = NEW.job AND live.id <> new.id AND live.state IN {_LIVE} AND CASE
+    SELECT 1 FROM jobs new, job_requests other INDEXED BY job_requests_open CROSS JOIN jobs live ON live.id = other.job
+    WHERE other.request = NEW.request AND other.open AND new.id = NEW.job AND live.id <> new.id AND live.state IN {_LIVE} AND CASE
         WHEN new.store_id IS NOT NULL THEN live.store_id = new.store_id
             AND NOT live.preexisting_collision AND NOT new.preexisting_collision
         ELSE live.store_id IS NULL AND live.project = new.project
@@ -941,7 +961,9 @@ END;
 """What a job answers: one row per request, with how the job keeps its outputs (`custody`: in the Store, held by the
 Host, or drawn), the `attempt` the Store knows its answer by (the job's id when it answers one request, else minted at
 admission) and, once the job has ended, that request's own outcome; a request with none reads as its job's. A request
-has at most one live job in its Store, or in its project when it has no Store."""
+has at most one live job in its Store, or in its project when it has no Store. A row is `open` while its job may still
+run or still reads what it read (`job_reads`), which the triggers keep: the jobs of a request found through
+`job_requests_open` are its live ones and the newest that ended without success, however many attempts it had."""
 
 EDGES = """
 CREATE TABLE edges (
@@ -955,6 +977,7 @@ CREATE TABLE edges (
     PRIMARY KEY (job, parent, request, publication)
 );
 CREATE INDEX edges_by_parent ON edges(parent, publication);
+CREATE INDEX edges_waiting_completion ON edges(request) WHERE authenticated_completion AND NOT satisfied;
 CREATE TRIGGER edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
     UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
 END;
@@ -1037,9 +1060,10 @@ def _failure(error: object) -> dict:
 SHOWN_JOBS = """
 CREATE INDEX jobs_shown ON jobs(project, ended_at_ms, seq) WHERE seen_at_ms IS NULL;
 CREATE INDEX jobs_shown_everywhere ON jobs(ended_at_ms, seq) WHERE seen_at_ms IS NULL;
+CREATE INDEX jobs_shown_at_address ON jobs(json_extract(data, '$.run_key')) WHERE seen_at_ms IS NULL;
 """
 """The jobs Activity lists, of a project and of every project: those that have not ended (`ended_at_ms` is null) and
-the ended ones not seen, newest last."""
+the ended ones not seen, newest last; and of those, the ones at an address, which its redefinition changes."""
 
 _STEP_19_SEEN = f"""
 ALTER TABLE jobs ADD COLUMN seen_at_ms INTEGER;
@@ -1080,6 +1104,14 @@ DROP TABLE temp.forgotten;
 addresses that no other attempt is at; drops the list."""
 
 _ATTEMPT_ADDRESSES_BY_JOB = "CREATE INDEX attempt_addresses_by_job ON attempt_addresses(job);"
+
+STORE_PROJECTS = "CREATE INDEX jobs_by_store_project ON jobs(store_id, project);"
+"""The projects with a job in a Store, each found in one step of the index however many jobs it has there."""
+
+UNSTORED_SEEN = (
+    "CREATE INDEX jobs_unstored_seen ON jobs(seen_at_ms) WHERE store_id IS NULL AND seen_at_ms IS NOT NULL;"
+)
+"""The seen jobs that name no Store, which leave at the next Dismiss: only those a Resume would continue stay."""
 
 
 
@@ -1129,7 +1161,10 @@ def _step_19(db: sqlite3.Connection) -> None:
     each ended job's row when it ended, and when it was seen for one marked seen, whose record goes; a record of a job
     this Host does not hold, a machine's, stays; then give each ended job that names no Store the one its launch
     writes to, or delete it with every row that names it when there is none (`FORGET`), and delete the current request
-    of each address no attempt is at and the progress events of each ended job but a Train that did not succeed."""
+    of each address no attempt is at and the progress events of each ended job but a Train that did not succeed. The
+    indexes it makes let the scheduler and admission read what changed: a request's open jobs (`JOB_REQUESTS`), its
+    waiting completion edges (`EDGES`), the listed jobs at an address (`SHOWN_JOBS`), the projects with a job in a
+    Store (`STORE_PROJECTS`) and the seen jobs that name no Store (`UNSTORED_SEEN`)."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -1168,6 +1203,8 @@ def _step_19(db: sqlite3.Connection) -> None:
     # attempt; and an ended job's progress is its row's, its events kept only for a Train that did not succeed, whose
     # metric history they are.
     db.execute(_ATTEMPT_ADDRESSES_BY_JOB)
+    db.execute(STORE_PROJECTS)
+    db.execute(UNSTORED_SEEN)
     named, left = _name_stores(db)
     (unstored,) = db.execute("SELECT count(*) FROM temp.forgotten").fetchone()
     run_script(db, FORGET)

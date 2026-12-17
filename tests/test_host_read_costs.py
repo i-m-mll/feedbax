@@ -393,7 +393,8 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
     """What a window's Activity reads after a submission that admits one job and reuses a result at ``named`` addresses,
     each with an ended job of request a and one of request b, where ``changed`` of them get another current request; on a Host with
     ``others`` open jobs of the same project and ``history`` ended ones, each with a submission of its own. The jobs
-    at addresses past the first two are dismissed, so that Activity lists the same rows whatever ``named``."""
+    at addresses past the first two are dismissed, so that Activity lists the same rows whatever ``named``; a
+    redefinition writes an event only for the rows Activity lists."""
     opened = open_requests(directory, readers=others // 2, ended=history)
     listed = min(named, 2)
 
@@ -424,7 +425,11 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
                 for n in range(named) for kind in "ab"
             ],
         )
-    assert submit("first", lambda n: "b") == named + 1
+        store.db.executemany(
+            "INSERT INTO attempt_addresses VALUES (?, ?, ?, ?)",
+            [(PROJECT, opened.store, f"at-{n}", f"{kind}-{n}") for n in range(named) for kind in "ab"],
+        )
+    assert submit("first", lambda n: "b") == listed + 1
     assert submit("unchanged", lambda n: "b") == 1
     host = _FollowedHost(opened.database)
     activity = JobActivity(JobService(host, new_application_registry_bundle()), Journal("backend", 4096))  # type: ignore[arg-type]
@@ -437,7 +442,7 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
     try:
         assert current() == {f"b-{n}" for n in range(listed)}
         host.counted()
-        assert submit("later", lambda n: "a" if n < changed else "b") == 2 * changed + 1
+        assert submit("later", lambda n: "a" if n < changed else "b") == 2 * min(changed, listed) + 1
         host.wrote.release()
         wait_until(lambda: current() == {f"{'a' if n < changed else 'b'}-{n}" for n in range(listed)})
         return host.counted()
@@ -840,8 +845,8 @@ def test_a_window_holds_what_activity_lists_and_dismissing_takes_runs_off_it(tmp
     store = Store(opened.database)
     with closing(store.db), store.db:
         job_rows(store.db).executemany(
-            """INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
-               VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
+            """INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+               VALUES (?, ?, 'store', ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
             [
                 (job, project, f"train:{job}", json.dumps(_row_data(job, opened.store)), *(
                     ("queued", None, None) if job.endswith("live") else ("failed", 2, '{"outcome": "failed"}')

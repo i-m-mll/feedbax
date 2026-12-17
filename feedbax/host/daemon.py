@@ -36,7 +36,7 @@ from feedbax.contracts.refusal import (
     RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
-from feedbax.host.job_requests import requests_column, sole_request
+from feedbax.host.job_requests import sole_request
 from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
@@ -199,6 +199,45 @@ def _remove(folder: Path) -> None:
     shutil.rmtree(folder, onexc=failed)
 
 
+CUSTODY_SETTLED = "host/custody_settled"
+"""The record of when the Host last deleted the worker files of every job that had ended: as it started, or as it
+closed after its last tick. A job that ended before it has none."""
+
+
+def delete_worker_files(deliveries: Path, job_id: str) -> None:
+    """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and what
+    they wrote for the Host or for themselves."""
+    job = deliveries / job_id
+    # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
+    if not job.exists():
+        return
+    for delivery in job.iterdir():
+        for entry in delivery.iterdir():
+            if entry.name == logs.FILE:
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                _remove(entry)
+            else:
+                entry.unlink()
+        if not any(delivery.iterdir()):
+            delivery.rmdir()
+    if not any(job.iterdir()):
+        job.rmdir()
+
+
+def settle_custody(store: Store, deliveries: Path) -> None:
+    """At start: delete the worker files of each job that ended since the Host last settled them (`CUSTODY_SETTLED`),
+    and make the held outputs equal to their records. A job the Host forgets takes its deliveries with it."""
+    settled = store.record_get(CUSTODY_SETTLED)
+    now = int(time.time() * 1000)
+    for (job,) in store.db.execute(
+        "SELECT id FROM jobs INDEXED BY jobs_by_end WHERE ended_at_ms >= ?", (0 if settled is None else settled["ended_at_ms"],),
+    ).fetchall():
+        delete_worker_files(deliveries, job)
+    store.record_put(CUSTODY_SETTLED, {"ended_at_ms": now})
+    store.held.reconcile()
+
+
 class _Listener(socket.socket):
     """The Host's listening socket, which holds each connection from its accept until the Host has it. The event loop
     accepts a connection in one turn and hands it over in a later one; a server closed between the two neither serves
@@ -322,6 +361,8 @@ class Host:
         self.owner_exit: ProcessExit | None = None
         self.owner_exited = False
         self.force_started: dict[str, float] = {}
+        # The jobs delivered in this run whose worker files are not yet deleted: each is deleted once its job ends.
+        self.delivered: set[str] = set()
         self.identity_errors: set[str] = set()
         self.last_clock_delta = time.time() - time.monotonic()
         self.use = Use(idle_exit_seconds)
@@ -336,7 +377,7 @@ class Host:
             self.conversions = conversions.settled(store.db)
             self._settle_reached(store.db, conversions.unfinished_roots(store.db))
             self.queued_stores = conversions.QueuedStores(store.db)
-            self._settle_custody(store)
+            settle_custody(store, self.deliveries)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
             elif store.db.execute("SELECT session_id FROM session_stream").fetchone()[0] is not None:
@@ -421,45 +462,54 @@ class Host:
             "stop_file": directory / "stop",
         }
 
-    def _delete_worker_files(self, job_id: str) -> None:
-        """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and
-        what they wrote for the Host or for themselves."""
-        job = self.deliveries / job_id
-        # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
-        if not job.exists():
-            return
-        for delivery in job.iterdir():
-            for entry in delivery.iterdir():
-                if entry.name == logs.FILE:
-                    continue
-                if entry.is_dir() and not entry.is_symlink():
-                    _remove(entry)
-                else:
-                    entry.unlink()
-            if not any(delivery.iterdir()):
-                delivery.rmdir()
-        if not any(job.iterdir()):
-            job.rmdir()
+    def _delete_ended_worker_files(self) -> None:
+        """Delete the worker files of each job delivered in this run that has ended since, on the writer thread."""
+        for job in tuple(self.delivered):
+            row = self.store.get(job)
+            if row is None or row["state"] in TERMINAL_STATES:
+                self.delivered.discard(job)
+                delete_worker_files(self.deliveries, job)
 
-    def _settle_custody(self, store: Store) -> None:
-        """At start, on the writer thread: delete the deliveries of every job the Host no longer holds and the worker
-        files of every terminal job, and make the held outputs equal to their records."""
-        held = {row["id"]: row["state"] in TERMINAL_STATES for row in store.db.execute("SELECT id, state FROM jobs")}
-        for directory in self.deliveries.iterdir():
-            if (terminal := held.get(directory.name)) is None:
-                _remove(directory)
-            elif terminal:
-                self._delete_worker_files(directory.name)
-        store.held.reconcile()
+    def _close_custody(self) -> None:
+        """As the Host closes, on the writer thread: delete the worker files of the jobs ended since the last tick, and
+        record that none is left (`CUSTODY_SETTLED`)."""
+        now = int(time.time() * 1000)
+        self._delete_ended_worker_files()
+        if not self.delivered:
+            self.store.record_put(CUSTODY_SETTLED, {"ended_at_ms": now})
 
-    def _forget(self, store_id: str, attempts: list[str]) -> dict:
-        """Forget the jobs whose results left the Store (`Store.forget`), and delete their deliveries and frames."""
-        result = self.store.forget(store_id, attempts)
-        for job in result["forgotten"]:
-            _remove(self.deliveries / job)
-            frames.path(self.frames, job).unlink(missing_ok=True)
+    def _forget(self, store_id: str, attempts: list[str], aged: tuple[str, ...] | list[str] = ()) -> dict:
+        """Forget the jobs whose results left the Store, or that made none and are past the keep period
+        (`Store.forget`), and delete their deliveries and frames."""
+        result = self.store.forget(store_id, attempts, aged)
+        self._remove_files(result["forgotten"])
         self._notify()
         return result
+
+    def _remove_files(self, jobs: list[str]) -> None:
+        """Delete the deliveries and frames of the jobs the Host forgot."""
+        for job in jobs:
+            _remove(self.deliveries / job)
+            frames.path(self.frames, job).unlink(missing_ok=True)
+
+    def _see(self, job_ids: list[str]) -> list[str]:
+        """Mark the jobs seen (`Store.see`), and delete the files of those the Host forgot as it did."""
+        return self._seeing(lambda: self.store.see(job_ids))
+
+    def _see_all(self, project: str | None) -> list[str]:
+        """Mark every ended job of ``project`` seen (`Store.see_all`), and delete the files of those the Host forgot as
+        it did."""
+        return self._seeing(lambda: self.store.see_all(project))
+
+    def _seeing(self, see: Callable[[], list[str]]) -> list[str]:
+        """Run a Dismiss, and delete the files of the jobs naming no Store that it removed (`Store._remove_unstored`)."""
+        unstored = {job for (job,) in self.store.db.execute(
+            "SELECT id FROM jobs INDEXED BY jobs_unstored_seen WHERE store_id IS NULL AND seen_at_ms IS NOT NULL"
+        )}
+        marked = see()
+        self._remove_files([job for job in unstored if self.store.get(job) is None])
+        self._notify()
+        return marked
 
     def _profile(self, launch: dict, slot: str, runtime_owner: str | None = None) -> tuple[str, dict]:
         interpreter = launch["argv"][0] if launch["warm_entrypoint"] else sys.executable
@@ -1054,11 +1104,7 @@ class Host:
 
     def _tick(self, *, recovering: bool = False) -> None:
         self._settle_reached(self.store.db, self.queued_stores.roots())
-        for stopped in self.store.db.execute(
-            f"""SELECT DISTINCT j.*, {requests_column("j.id")} FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
-               JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
-               AND p.state IN ('assigned','running','stopping')"""
-        ):
+        for stopped in self.store.stopping_live_evaluations():
             stop = self._paths(stopped, delivery=0)["stop_file"]
             if not stop.exists():
                 stop.parent.mkdir(parents=True, exist_ok=True)
@@ -1088,9 +1134,8 @@ class Host:
                     )
         self._answer_claims()
         live = {row["id"] for row in self.store.active()}
-        for row in active:
-            if row["id"] not in live and self.store.get(row["id"])["state"] in TERMINAL_STATES:
-                self._delete_worker_files(row["id"])
+        self.delivered.update(row["id"] for row in active)
+        self._delete_ended_worker_files()
         if self.store.held.due():
             self.store.held.release()
         for worker in self.workers.values():
@@ -1128,6 +1173,7 @@ class Host:
         if sizes != self.log_sizes:
             asyncio.run_coroutine_threadsafe(self._logs_grew(sizes), self.loop)
         live_ids = {row["id"] for row in running}
+        self.delivered |= live_ids
         self.force_started = {
             key: value for key, value in self.force_started.items() if key in live_ids
         }
@@ -1502,6 +1548,7 @@ class Host:
             # The loop waits for the writer here: the Host is ending, and the writer owns what remains to end.
             try:
                 self.writer.submit(self._end_workers, self._abandonment() is not None).result()
+                self.writer.submit(self._close_custody).result()
                 self.file_changes.close()
                 for worker in self.workers.values():
                     self._release_control(worker.control)
@@ -1584,6 +1631,8 @@ _WRITERS: dict[str, _Writer] = {
     ),
     "retire_runtime": lambda host, message, fence: partial(host._retire_runtime, **message),
     "forget": lambda host, message, fence: partial(host._forget, **message),
+    "see": lambda host, message, fence: partial(host._see, **message),
+    "see_all": lambda host, message, fence: partial(host._see_all, **message),
     "warm": lambda host, message, fence: partial(host.warm, **message),
     "admit": lambda host, message, fence: partial(
         host._admit, message, session_id=fence.state.session_id if fence is not None else None,

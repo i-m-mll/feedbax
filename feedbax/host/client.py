@@ -674,9 +674,10 @@ class HostClient:
         rows = cast(list[list], self._call("ended_attempts", store_id=store_id))
         return [(job, ended, [(attempt, made) for attempt, made in attempts]) for job, ended, attempts in rows]
 
-    def forget(self, store_id: str, attempts: Sequence[str]) -> JsonObject:
-        """Forget the jobs of ``attempts``, whose results left the Store ``store_id`` (`Store.forget`)."""
-        return cast(JsonObject, self._call("forget", store_id=store_id, attempts=list(attempts)))
+    def forget(self, store_id: str, attempts: Sequence[str], aged: Sequence[str] = ()) -> JsonObject:
+        """Forget the jobs of ``attempts``, whose results left the Store ``store_id``, and of ``aged``, which made none
+        and are past the keep period (`Store.forget`)."""
+        return cast(JsonObject, self._call("forget", store_id=store_id, attempts=list(attempts), aged=list(aged)))
 
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)

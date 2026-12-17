@@ -90,6 +90,13 @@ def _continuation(child: str) -> str:
 _STUDIO_CONTINUATION = f"""EXISTS (
     SELECT 1 FROM jobs child WHERE child.continues=jobs.id AND {_continuation("child")}
 )"""
+_RESUMABLE = f"(jobs.resumable AND jobs.checkpoint IS NOT NULL AND NOT {_STUDIO_CONTINUATION})"
+"""SQL: whether the ended job ``jobs`` holds the checkpoint a Resume would continue."""
+_READ_BY_LIVE = f"""EXISTS (
+    SELECT 1 FROM edges INDEXED BY edges_by_parent JOIN jobs reader ON reader.id = edges.job
+    WHERE edges.parent = jobs.id AND reader.state IN {LIVE}
+)"""
+"""SQL: whether a live job waits on the job ``jobs``."""
 
 
 SCHEMA = f"""
@@ -134,8 +141,9 @@ CREATE INDEX jobs_by_collected_resume ON jobs(json_extract(launch, '$.payload.co
 WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
 CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE INDEX jobs_by_store_state ON jobs(store_id, state);
+{ladder.STORE_PROJECTS}
+{ladder.UNSTORED_SEEN}
 CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
-{ladder.JOB_REQUESTS.strip()}
 {ladder.EDGES.strip()}
 CREATE TABLE publications (
     job TEXT NOT NULL REFERENCES jobs(id),
@@ -235,6 +243,7 @@ CREATE TABLE job_reads (
 ) WITHOUT ROWID;
 CREATE INDEX job_reads_by_request ON job_reads(request, job);
 CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
+{ladder.JOB_REQUESTS.strip()}
 CREATE TABLE viewer_holds (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
@@ -546,7 +555,7 @@ class Store:
             return head, None
         if head == after:
             return head, []
-        return head, [row[0] for row in self.db.execute("SELECT DISTINCT job FROM events WHERE cursor>?", (after,))]
+        return head, [row[0] for row in self.db.execute("SELECT DISTINCT job FROM events NOT INDEXED WHERE cursor>?", (after,))]
 
     def cursor(self) -> HostCursor:
         return {"instance": self.instance, "position": self.event_head}
@@ -581,12 +590,12 @@ class Store:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
 
-    def _record_address_requests(self, record: dict) -> None:
-        """Record the request a submission gives each address it names, reused or started, as that address's current
-        request, and append a ``redefined`` event to each job whose request stops or starts being the current one of
-        its address; an address with none recorded counts each of its jobs' requests as current. It is called before
-        the submission's own jobs are inserted: their ``queued`` events carry their rows, and follow these, so that
-        Activity lists the new jobs as the latest."""
+    def _redefine_addresses(self, record: dict) -> None:
+        """Append a ``redefined`` event to each job Activity lists (`ladder.SHOWN_JOBS`) whose request stops or starts
+        being the current one of its address with the request a submission gives that address; an address with none
+        recorded counts each of its jobs' requests as current. It is called before the submission's own jobs are
+        inserted: their ``queued`` events carry their rows, and follow these, so that Activity lists the new jobs as
+        the latest."""
         project, root = record.get("project"), (record.get("command") or {}).get("store")
         runs = record.get("runs") or {}
         if project is None or root is None or not runs:
@@ -601,8 +610,8 @@ class Store:
             return
         redefined = self.db.execute(
             """SELECT j.id, j.project
-               FROM json_each(?) c CROSS JOIN jobs j INDEXED BY jobs_by_run_key
-                 ON json_extract(j.data, '$.run_key') = json_extract(c.value, '$[0]')
+               FROM json_each(?) c CROSS JOIN jobs j INDEXED BY jobs_shown_at_address
+                 ON json_extract(j.data, '$.run_key') = json_extract(c.value, '$[0]') AND j.seen_at_ms IS NULL
                WHERE j.project=? AND json_extract(j.data, '$.manifest_root')=?
                  AND (json_extract(c.value, '$[1]') IS NULL OR EXISTS (SELECT 1 FROM job_requests r WHERE r.job = j.id AND r.request = json_extract(c.value, '$[1]')))
                      != EXISTS (SELECT 1 FROM job_requests r WHERE r.job = j.id AND r.request = json_extract(c.value, '$[2]'))
@@ -611,20 +620,30 @@ class Store:
         ).fetchall()
         for row in redefined:
             self.append(row, "redefined", {})
-        self.db.execute(
-            """INSERT INTO address_requests(project, root, address, request)
-               SELECT ?, ?, key, json_extract(value, '$.request_id') FROM json_each(?) WHERE json_extract(value, '$.request_id') IS NOT NULL
-               ON CONFLICT(project, root, address) DO UPDATE SET request=excluded.request""",
-            (project, root, dump(runs)),
-        )
 
     def _record_attempt_addresses(self, response: dict) -> None:
         """Record which jobs a submission gave each authored address: its items' jobs and the attempt each reused
-        run names, when the job belongs to the submission's project and Store and was made for the run's request."""
+        run names, when the job belongs to the submission's project and Store and was made for the run's request; and
+        the request it gives each address that has an attempt as that address's current request. An address with
+        none is given no row, which nothing would read."""
         record = response["record"]
         project, root = record.get("project"), (record.get("command") or {}).get("store")
         if project is None or root is None:
             return
+        self._attempts_at_addresses(response, project, root)
+        self.db.execute(
+            """INSERT INTO address_requests(project, root, address, request)
+               SELECT ?1, ?2, key, json_extract(value, '$.request_id') FROM json_each(?3) c
+               WHERE json_extract(value, '$.request_id') IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM attempt_addresses a WHERE a.project = ?1 AND a.root = ?2 AND a.address = c.key
+               )
+               ON CONFLICT(project, root, address) DO UPDATE SET request=excluded.request""",
+            (project, root, dump(record.get("runs") or {})),
+        )
+
+    def _attempts_at_addresses(self, response: dict, project: str, root: str) -> None:
+        """Record the jobs a submission gave each address (`_record_attempt_addresses`)."""
+        record = response["record"]
         by_address: dict[str, set[str]] = {}
         for item in response.get("items", ()):
             if item.get("job_id") is not None and item.get("run_key") is not None:
@@ -676,8 +695,8 @@ class Store:
             else ("store_id IS NULL AND project=?", project)
         )
         return self.db.execute(
-            f"""SELECT {JOB} FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
-                WHERE r.request=? AND {scope} AND state IN {LIVE} ORDER BY seq LIMIT 1""",
+            f"""SELECT {JOB} FROM job_requests r INDEXED BY job_requests_open CROSS JOIN jobs ON jobs.id = r.job
+                WHERE r.request=? AND r.open AND {scope} AND state IN {LIVE} ORDER BY seq LIMIT 1""",
             (request, identity),
         ).fetchone()
 
@@ -750,7 +769,7 @@ class Store:
             "UPDATE job_requests SET outcome=? WHERE job=? AND request=?",
             [(dump(answer), row["id"], request) for request, answer in answers.items()],
         )
-        self.held.changed = True
+        self.held.ended(row["id"], row["store_id"])
         if isinstance(error := outcome.get("error"), dict) and error.get("code") == "output_not_kept":
             self.held.drop_gone(row["store_id"], error["producer"], error["outputs"])
         reused = outcome["outcome"] == "reused"
@@ -759,9 +778,10 @@ class Store:
         train = self._is_managed_launch(row, TRAINING_ENTRYPOINT)
         if not settled and row["delivery"] and train:
             self._settle_train(row, succeeded=outcome["outcome"] == "succeeded")
-        if outcome["outcome"] != "succeeded" and self.db.execute(
-            "SELECT 1 FROM live_evaluations WHERE evaluation=? LIMIT 1", (row["id"],),
-        ).fetchone() is not None:
+        # A live Evaluate's assignments and points are read only while it is queued.
+        placed = self.db.execute("DELETE FROM live_evaluations WHERE evaluation=?", (row["id"],)).rowcount
+        self.db.execute("DELETE FROM evaluation_points WHERE evaluation=?", (row["id"],))
+        if outcome["outcome"] != "succeeded" and placed:
             self._release_live_points(row)
         # An ended job's row holds its latest progress. A Train's progress events are its metric history: kept for one
         # that did not succeed until it is resumed or removed, and on a venue's Host, whose Store the page reads only
@@ -1418,7 +1438,7 @@ class Store:
             item = None
             try:
                 self._recheck_reuses(items, record)
-                self._record_address_requests(record)
+                self._redefine_addresses(record)
                 for item in items:
                     job = item["job"]
                     run_key = require_text(item["run_key"], "run key")
@@ -1663,7 +1683,7 @@ class Store:
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
                 record_reads(self.db, job["id"], sole_request(job), job["launch"], job["edges"])
-                forget_superseded(self.db, job["store_id"], sole_request(job))
+                forget_superseded(self.db, job["id"])
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
@@ -1738,10 +1758,23 @@ class Store:
                 self._recheck_reuse(view, root, store_id, project, request, ref, terminal, item["checked_through"])
 
     def _requests_changed_after(self, cursor: int, project: str, store_id: str | None) -> frozenset[str]:
-        """The requests of this project's or Store's jobs that have an event after `cursor`."""
+        """The requests of this project's or Store's jobs that have an event after `cursor`: read from the events of
+        this project and of each other project with a job in the Store, so that other projects' events cost nothing."""
         return frozenset(row[0] for row in self.db.execute(
-            """SELECT DISTINCT r.request FROM events e CROSS JOIN jobs j ON j.id=e.job CROSS JOIN job_requests r ON r.job=j.id
-               WHERE e.cursor>? AND (e.project=? OR j.store_id=?)""",
+            """WITH RECURSIVE sharing(project) AS (
+                   SELECT min(project) FROM jobs INDEXED BY jobs_by_store_project WHERE store_id = ?3
+                   UNION ALL
+                   SELECT (
+                       SELECT min(project) FROM jobs INDEXED BY jobs_by_store_project
+                       WHERE store_id = ?3 AND project > sharing.project
+                   ) FROM sharing WHERE sharing.project IS NOT NULL
+               ), scope(project) AS (
+                   SELECT ?2 UNION SELECT project FROM sharing WHERE project IS NOT NULL
+               )
+               SELECT DISTINCT r.request FROM scope
+               CROSS JOIN events e INDEXED BY project_event_cursor ON e.project = scope.project AND e.cursor > ?1
+               CROSS JOIN jobs j ON j.id = e.job CROSS JOIN job_requests r ON r.job = j.id
+               WHERE e.project = ?2 OR j.store_id = ?3""",
             (cursor, project, store_id),
         ))
 
@@ -2200,7 +2233,9 @@ class Store:
         return [row["id"] for row in marked]
 
     def _mark_seen(self, table: str, where: str, params: list, now: float) -> list[sqlite3.Row]:
-        """Mark seen the ended jobs of ``table`` not seen yet that ``where`` selects, and forget what each read."""
+        """Mark seen the ended jobs of ``table`` not seen yet that ``where`` selects, and forget what each read; and
+        remove each job that names no Store and was seen before (`_remove_unstored`)."""
+        self._remove_unstored(int(now * 1000))
         marked = self.db.execute(
             f"""UPDATE {table} SET seen_at_ms=? WHERE {where} AND ended_at_ms IS NOT NULL AND seen_at_ms IS NULL
                 RETURNING id, project, ended_at_ms, seq""",
@@ -2208,9 +2243,18 @@ class Store:
         ).fetchall()
         for row in marked:
             forget_reads(self.db, row["id"])
-        if marked:
-            self.held.changed = True
         return marked
+
+    def _remove_unstored(self, before_ms: int) -> None:
+        """Remove each ended job that names no Store, so made no result anywhere, and was seen before ``before_ms``,
+        unless it holds the checkpoint a Resume would continue or a live job waits on it. It leaves at the Dismiss after
+        the one that saw it, so that the windows that listed it have read the event that took it off."""
+        self._remove_jobs([job for (job,) in self.db.execute(
+            f"""SELECT id FROM jobs INDEXED BY jobs_unstored_seen
+                WHERE store_id IS NULL AND seen_at_ms IS NOT NULL AND seen_at_ms < ?
+                AND NOT {_RESUMABLE} AND NOT {_READ_BY_LIVE}""",
+            (before_ms,),
+        )])
 
     def ended_attempts(self, store_id: str) -> list[list]:
         """Each ended, seen job of the Store ``store_id``, as ``[job, ended_at_ms, [[attempt, made_result], ...]]``:
@@ -2226,26 +2270,27 @@ class Store:
             )
         ]
 
-    def forget(self, store_id: str, attempts: list[str]) -> dict:
-        """Forget the answers of ``attempts``, whose results left the Store ``store_id``: each one's `job_requests` row,
-        and a job when none of its rows is left, with every row that names it (`ladder.FORGET`), and the seen record of
-        an attempt that ran on a machine. A job that has not ended, is not seen, holds the checkpoint a Resume would
-        continue or is waited on by a live job is kept. ``{"forgotten": jobs, "kept": {attempt: why}}``."""
+    def forget(self, store_id: str, attempts: list[str], aged: Sequence[str] = ()) -> dict:
+        """Forget the answers of ``attempts``, whose results left the Store ``store_id``, and of ``aged``, which made
+        none and ended longer ago than the project keeps past results: each one's `job_requests` row, and a job when
+        none of its rows is left, with every row that names it (`_remove_jobs`), and the seen record of an attempt
+        that ran on a machine. A job that has not ended, is not seen or is waited on by a live job is kept, and an aged
+        one that holds the checkpoint a Resume would continue: a named one's checkpoint left the Store with it.
+        ``{"forgotten": jobs, "kept": {attempt: why}}``."""
         with self.db:
             found = self.db.execute(
                 f"""SELECT r.attempt, r.job,
                         CASE WHEN jobs.state NOT IN {TERMINAL} THEN 'live'
                              WHEN jobs.seen_at_ms IS NULL THEN 'unseen'
-                             WHEN jobs.resumable AND jobs.checkpoint IS NOT NULL AND NOT {_STUDIO_CONTINUATION}
-                                 THEN 'resumable'
-                             WHEN EXISTS (
-                                 SELECT 1 FROM edges INDEXED BY edges_by_parent JOIN jobs reader ON reader.id = edges.job
-                                 WHERE edges.parent = jobs.id AND reader.state IN {LIVE}
-                             ) THEN 'read'
+                             WHEN named.aged AND {_RESUMABLE} THEN 'resumable'
+                             WHEN {_READ_BY_LIVE} THEN 'read'
                         END AS why
-                    FROM json_each(?) named JOIN job_requests r ON r.attempt = named.value
-                    JOIN jobs ON jobs.id = r.job WHERE jobs.store_id = ?""",
-                (dump(attempts), store_id),
+                    FROM (
+                        SELECT value AS attempt, 0 AS aged FROM json_each(?1)
+                        UNION ALL SELECT value, 1 FROM json_each(?2) WHERE value NOT IN (SELECT value FROM json_each(?1))
+                    ) named JOIN job_requests r ON r.attempt = named.attempt
+                    JOIN jobs ON jobs.id = r.job WHERE jobs.store_id = ?3""",
+                (dump(attempts), dump(list(aged)), store_id),
             ).fetchall()
             kept = {row["attempt"]: row["why"] for row in found if row["why"] is not None}
             gone = [row["attempt"] for row in found if row["why"] is None]
@@ -2259,16 +2304,20 @@ class Store:
                 """SELECT value FROM json_each(?) WHERE NOT EXISTS (SELECT 1 FROM job_requests r WHERE r.job = value)""",
                 (dump(sorted(jobs)),),
             )]
-            held = {digest for (digest,) in self.db.execute(
-                "SELECT sha256 FROM held_outputs WHERE job IN (SELECT value FROM json_each(?))", (dump(forgotten),),
-            )}
-            self.db.execute("CREATE TEMP TABLE forgotten (id TEXT PRIMARY KEY)")
-            self.db.executemany("INSERT INTO temp.forgotten VALUES (?)", [(job,) for job in forgotten])
-            ladder.run_script(self.db, ladder.FORGET)
-        if held:
-            self.held.replaced |= held
-            self.held.changed = True
+            self._remove_jobs(forgotten)
         return {"forgotten": forgotten, "kept": kept}
+
+    def _remove_jobs(self, jobs: list[str]) -> None:
+        """Delete the jobs ``jobs`` with every row that names them (`ladder.FORGET`), in the caller's transaction; the
+        next release removes their held objects."""
+        if not jobs:
+            return
+        self.held.replaced |= {digest for (digest,) in self.db.execute(
+            "SELECT sha256 FROM held_outputs WHERE job IN (SELECT value FROM json_each(?))", (dump(jobs),),
+        )}
+        self.db.execute("CREATE TEMP TABLE forgotten (id TEXT PRIMARY KEY)")
+        self.db.executemany("INSERT INTO temp.forgotten VALUES (?)", [(job,) for job in jobs])
+        ladder.run_script(self.db, ladder.FORGET)
 
     def events(self, after: HostCursor, projects: list[str], limit: int) -> dict:
         """The events after ``after`` of ``projects`` (all with none), at most ``limit`` and about 8 MiB of them, with
@@ -3440,10 +3489,8 @@ class Store:
                             SELECT e.job, e.parent FROM woken CROSS JOIN edges e ON e.job=woken.id
                             UNION
                             SELECT e.job, e.parent FROM producers
-                            CROSS JOIN job_requests parent INDEXED BY job_requests_by_request
-                                ON parent.request=producers.request
-                            CROSS JOIN edges e INDEXED BY edges_by_parent
-                                ON e.parent=parent.job AND e.request=parent.request
+                            CROSS JOIN edges e INDEXED BY edges_waiting_completion
+                                ON e.request=producers.request AND e.authenticated_completion AND NOT e.satisfied
                         )
                    SELECT DISTINCT e.job, e.parent FROM touched t
                    CROSS JOIN edges e ON e.job=t.job AND e.parent=t.parent
@@ -3592,7 +3639,7 @@ class Store:
                ), waiting AS (
                    SELECT jobs.seq, jobs.slot, CASE
                        WHEN EXISTS (
-                           SELECT 1 FROM job_reads JOIN held_outputs held
+                           SELECT 1 FROM job_reads CROSS JOIN held_outputs held
                                ON held.store_id=jobs.store_id AND held.request=job_reads.request
                            WHERE job_reads.job=jobs.id
                        ) THEN 0
@@ -3609,6 +3656,14 @@ class Store:
                SELECT {JOB} FROM ranked JOIN free USING (slot) JOIN jobs USING (seq)
                WHERE position <= free.free
                ORDER BY preference, seq"""
+        ).fetchall()
+
+    def stopping_live_evaluations(self) -> list[sqlite3.Row]:
+        """The live Evaluates asked to stop whose producer is still running, which the scheduler tells to stop."""
+        return self.db.execute(
+            f"""SELECT DISTINCT j.*, {requests_column("j.id")} FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
+               JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
+               AND p.state IN ('assigned','running','stopping')"""
         ).fetchall()
 
     def active(self) -> list[sqlite3.Row]:

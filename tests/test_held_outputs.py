@@ -129,6 +129,45 @@ def test_an_evaluates_outputs_not_kept_are_held_apart_while_a_failed_reader_may_
         assert not any(session.in_store(product) for product in fields)
 
 
+def test_an_evaluates_output_a_window_holds_outlives_its_reader_and_its_reservation_is_reused(
+    inline_host, tmp_path, monkeypatch, evaluate_reader_fails, evaluate_holds,
+):
+    """Caught: a release after the last reader of an Evaluate's held outputs is dismissed deletes them while a window
+    shows them; or the Evaluate, reserved for a new reader, runs again although the Host holds what it lacks."""
+    considered: list[str] = []
+    release = HeldOutputs.release
+
+    def observed(self):
+        pending = [request for (request,) in self.db.execute("SELECT request FROM temp.held_pending")]
+        try:
+            return release(self)
+        finally:
+            considered.extend(pending)
+
+    monkeypatch.setattr(HeldOutputs, "release", observed)
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        evaluate = next(job for request, job in jobs.items() if request.startswith("evaluate:"))
+        reader = session.element(jobs, PRODUCER)
+        assert (evaluate["state"], reader["state"]) == ("succeeded", "failed")
+        fields = _held_states(session, evaluate)
+        session.client.app.state.job_service.hold(session.store, [evaluate["request"]])
+
+        response = session.client.post(f"/api/jobs/{reader['id']}/seen")
+        assert response.status_code == 200, response.text
+        wait_until(lambda: evaluate["request"] in considered)
+        assert session.holds(evaluate["request"])
+
+        made = session.succeeded()
+        evaluate_reader_fails.clear()
+        again = session.submit("again")
+        (reserved,) = (job for request, job in again.items() if request == evaluate["request"])
+        assert reserved["outcome"] == {"outcome": "reused", "retained_attempt": evaluate["id"]}
+        analyses = {job["id"] for request, job in again.items() if request.startswith("analyze:")}
+        assert session.element(again, PRODUCER)["id"] in analyses and session.succeeded() - made == analyses
+        assert not any(session.in_store(product) for product in fields)
+
+
 def test_an_evaluates_outputs_not_kept_are_read_from_the_host_and_released_when_the_reader_succeeds(
     inline_host, tmp_path, monkeypatch, evaluate_holds,
 ):
@@ -456,7 +495,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
         )
         if state != "succeeded" and job_id != "producer":
             _reading(store, job_id, "analyze:p")
-        forget_superseded(store.db, "store", request)
+        forget_superseded(store.db, job_id)
 
     source = tmp_path / "scratch" / "object"
     source.parent.mkdir()

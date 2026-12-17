@@ -73,7 +73,7 @@ def _attempt(store: Store, job_id: str) -> None:
             (job_id, "p", "store", READER, json.dumps({"warm_entrypoint": "x", "payload": {"operations": [{"request": request, "produces": {}}]}}), "compute", "{}", "queued"),
         )
         store.db.execute("INSERT INTO job_reads(job, request, store_id) VALUES (?, 'producer-request', 'store')", (job_id,))
-        forget_superseded(store.db, "store", READER)
+        forget_superseded(store.db, job_id)
 
 
 def _readers(store: Store) -> set[str]:

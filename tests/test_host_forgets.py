@@ -24,9 +24,9 @@ def _ids(db: sqlite3.Connection, sql: str) -> set[str]:
 
 def test_a_collection_makes_the_host_forget_the_jobs_whose_results_left_and_keeps_those_it_must(tmp_path):
     """Caught: a collected attempt's job, events, edges, address or a machine run's seen record left on the Host for
-    good; a job forgotten that has not ended, is not seen, holds the checkpoint a Resume would continue, made no result
-    and ended within the keep period, or still answers a request whose result the Store holds; or an unseen job never
-    forgotten once it is seen."""
+    good, a resumable one included, whose checkpoint left the Store with it; a job forgotten that has not ended, is not
+    seen, made no result and ended within the keep period, made none and holds the checkpoint a Resume would continue,
+    or still answers a request whose result the Store holds; or an unseen job never forgotten once it is seen."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     for index, title in enumerate(("kept", "dropped", "unseen", "resumable", "live", "machine", "pair")):
         publish_result(store, title, f"{title}-1", float(index))
@@ -39,6 +39,7 @@ def test_a_collection_makes_the_host_forget_the_jobs_whose_results_left_and_keep
         "unseen-1": ("succeeded", now, None, None), "resumable-1": ("failed", now, now, dump({"completed_updates": 2})),
         "live-1": ("queued", None, None, None), "failed-old": ("failed", now - 30 * DAY_MS, now - 30 * DAY_MS, None),
         "failed-new": ("failed", now, now, None),
+        "resumable-old": ("failed", now - 30 * DAY_MS, now - 30 * DAY_MS, dump({"completed_updates": 2})),
     }
     with host.db:
         insert_jobs(host.db, COLUMNS, [
@@ -87,7 +88,7 @@ def test_a_collection_makes_the_host_forget_the_jobs_whose_results_left_and_keep
     forget_on_host(host, store, collected, keep=Days(14))
 
     db = host.db
-    assert _ids(db, "SELECT id FROM jobs") == {"kept-1", "unseen-1", "resumable-1", "live-1", "failed-new", "pair"}
+    assert _ids(db, "SELECT id FROM jobs") == {"kept-1", "unseen-1", "live-1", "failed-new", "resumable-old", "pair"}
     assert _ids(db, "SELECT attempt FROM job_requests WHERE job='pair'") == {"pair-2"}
     for table in ("events", "job_requests", "attempt_addresses"):
         assert _ids(db, f"SELECT job FROM {table}") <= _ids(db, "SELECT id FROM jobs"), table
@@ -133,3 +134,44 @@ def test_the_host_deletes_the_deliveries_of_a_job_it_forgets(private_inline_host
     log.write_text("ran\n")
     assert client.forget("store", ["gone"])["forgotten"] == ["gone"]
     assert not (client.root / "deliveries" / "gone").exists()
+
+
+def test_a_job_that_names_no_store_leaves_at_the_dismiss_after_the_one_that_saw_it(tmp_path):
+    """Caught: an ended job that names no Store, which no collection can name, kept for good once seen; removed while
+    it holds the checkpoint a Resume would continue; or removed by the Dismiss that saw it, with the event that tells
+    the windows listing it."""
+    host = Store(tmp_path / "host.sqlite")
+    now = int(time.time() * 1000)
+    with host.db:
+        insert_jobs(host.db, COLUMNS, [
+            (job, "p", f"evaluate:{job}", "{}", "compute", "{}", "failed", None, now, None, checkpoint)
+            for job, checkpoint in (("gone", None), ("resumable", dump({"completed_updates": 2})), ("later", None))
+        ])
+    assert host.see(["gone", "resumable"]) == ["gone", "resumable"]
+    assert _ids(host.db, "SELECT job FROM events WHERE kind='seen'") == {"gone", "resumable"}
+    host.db.execute("UPDATE jobs SET seen_at_ms = seen_at_ms - 1")
+    host.see(["later"])
+    assert _ids(host.db, "SELECT id FROM jobs") == {"resumable", "later"}
+
+
+def test_a_submission_that_gets_no_job_at_an_address_writes_no_address(tmp_path):
+    """Caught: an address row written for a run that got no job, which nothing reads; or an address with an attempt
+    whose request a later submission changes left with its earlier request, or its job not told."""
+    from feedbax.host.protocol import Job, Launch
+    from feedbax.host.records import AdmissionItem
+
+    host = Store(tmp_path / "host.sqlite")
+    data = {"manifest_root": "root"}
+
+    def submit(token: str, runs: dict[str, str], *items: AdmissionItem) -> None:
+        record = {"project": "p", "command": {"store": "root"}, "runs": {key: {"request_id": request} for key, request in runs.items()}}
+        host.admit(token, [item.to_payload() for item in items], record)
+
+    made = Job("made", "p", {"evaluate:made": "kept"}, Launch(("/bin/true",)), data=data | {"run_key": "made"})
+    submit("first", {"made": "evaluate:made", "refused": "evaluate:refused"},
+           AdmissionItem("made", made), AdmissionItem("refused", disposition="rejected", reason="refused"))
+    addresses = "SELECT address || '=' || request FROM address_requests"
+    assert _ids(host.db, addresses) == {"made=evaluate:made"}
+    submit("second", {"made": "evaluate:changed"}, AdmissionItem("made", disposition="rejected", reason="refused"))
+    assert _ids(host.db, addresses) == {"made=evaluate:changed"}
+    assert _ids(host.db, "SELECT job FROM events WHERE kind='redefined'") == {"made"}
