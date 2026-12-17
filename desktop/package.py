@@ -50,7 +50,6 @@ from seal import (
     PACKAGES,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
-    SERVICE_PROTOCOL,
     RUNTIME_BUNDLE,
     RUNTIME_IDENTIFIER,
     RUNPOD_ENVIRONMENT,
@@ -89,6 +88,8 @@ LOCKED_BUILD_INPUTS = (
 WINDOW_SHELL = "vendor/window-shell"
 WHEEL_SCHEMA = "feedbax.desktop.wheels.v1"
 BUILD_SCHEMA = "feedbax.desktop.build.v1"
+SERVICE_PROTOCOL = json.loads((ROOT / "desktop" / "service_protocol.json").read_text())["service_protocol"]
+"""Generated from `feedbax.desktop.release.SERVICE_PROTOCOL` (`scripts/generate_studio_contracts.py`)."""
 BUILD_CODE = ("desktop/package.py", "desktop/seal.py")
 """The build's own code, an input of every component."""
 FEEDBAX_INPUTS = ("feedbax", "pyproject.toml", "hatch_build.py", "README.md", "LICENSE", "desktop/build-requirements.txt")

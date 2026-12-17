@@ -24,8 +24,6 @@ STAGED_BUNDLE = "Feedbax Studio"
 Services."""
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
 RECEIPT_SCHEMA = "feedbax.desktop.receipt.v2"
-SERVICE_PROTOCOL = 2
-"""`feedbax.desktop.release.SERVICE_PROTOCOL`."""
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
 FIXTURE_PREFIX = f"{PRODUCTION_BUNDLE_ID}.fixture."
 LAUNCHER = "MacOS/feedbax-studio"
@@ -542,7 +540,7 @@ def verify(app: Path, built: Iterable[str] = COMPONENTS) -> dict[str, Any]:
     contents = app.resolve(strict=True) / "Contents"
     manifest_path = contents / MANIFEST
     manifest = json.loads(manifest_path.read_bytes())
-    if manifest.get("schema") != RELEASE_SCHEMA or manifest.get("service_protocol") != SERVICE_PROTOCOL:
+    if manifest.get("schema") != RELEASE_SCHEMA:
         raise ValueError("unsupported desktop release manifest")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     bundle_id = manifest["bundle_id"]

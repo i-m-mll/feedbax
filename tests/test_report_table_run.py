@@ -211,12 +211,13 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
             assert tuple(row[2] for row in content.rows) == ("1.00", "1.00")
             return content
 
+        window = _window_client(client.app)
+
         def read(table, report, labels):
             content = read_table(table, labels)
             report_url = report["result"]["products"]["report"]
             served = client.get(report_url).raise_for_status()
             assert "script-src 'none'" in served.headers["content-security-policy"]
-            window = _window_client(client.app)
             assert [window.get(read_url).raise_for_status().headers.get_list("x-frame-options") for read_url in (
                 report_url, report_url.replace("report.html", "report.md"), table["result"]["products"]["table"], url,
             )] == [["SAMEORIGIN"], ["DENY"], ["DENY"], ["DENY"]], "Studio draws the Report alone in a frame"

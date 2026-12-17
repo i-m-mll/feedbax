@@ -81,7 +81,7 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
     )
     if release is not None:
         assert remote_runs is not None
-        register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
+        register_remote_runs_control(app, remote_runs)
     register_last_seen(app, record.last_seen)
     register_command_route(app)
     transport = DesktopTransport(

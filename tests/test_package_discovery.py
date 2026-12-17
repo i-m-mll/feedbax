@@ -25,9 +25,9 @@ from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOpe
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
-from feedbax.web.api.components import router as component_router
-from feedbax.web.api.help import router as help_router
+from feedbax.web.api import BACKEND
 from feedbax.web.api.projects import router
+from feedbax.web.operation_routes import mount
 from feedbax.application.composition import load_application
 from tests.support.commands import command
 from tests.support.installed_package import install_discovery_fixture
@@ -52,8 +52,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     state = load_application()
     app = FastAPI()
     app.include_router(router)
-    app.include_router(component_router, prefix="/api/components")
-    app.include_router(help_router)
+    mount(app, BACKEND)
     app.state.bootstrap_state = state
     app.state.rules = None
 
@@ -91,7 +90,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
         if family in catalog["registries"]:
             assert catalog["registries"][family] == registry
 
-    components = client.get("/api/components")
+    components = client.post("/api/op/listComponents", json={})
     assert components.status_code == 200, components.text
     assert any(entry["name"] == "entry_point_provider.ExternalGain" for entry in components.json()["data"]["components"])
 
@@ -101,7 +100,7 @@ def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, mo
     increments = external_plot["settings_schema"]["properties"]["increments"]
     assert (increments["type"], increments["items"]["type"]) == ("array", "integer")
 
-    catalogue = client.get("/api/help").json()["catalogue"]
+    catalogue = client.post("/api/op/readHelp", json={}).json()["catalogue"]
     assert catalogue["entry_point_provider.ExternalGain/inputs/input"] == "Fixture signal."
     assert "feedbax.Activation" in catalogue
 

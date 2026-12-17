@@ -4,6 +4,7 @@ control socket."""
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import hmac
 import json
 import logging
@@ -25,9 +26,14 @@ from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
+from feedbax.desktop.backend_operations import Unused, operations
 from feedbax.desktop.backends import HomeWindow, ProjectWindow
+from feedbax.desktop.last_use import UsedProject
+from feedbax.contracts.service import (
+    TICKET_CODES, OpenedProject, ProjectFolder, ProjectTicketReady, RepresentedDeclaration, RepresentedProject,
+    TicketOpening, TicketReady,
+)
 from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, Endpoint, ticket_state
 from feedbax.phases import Request, by_request, requested, waited
 from feedbax.process_state import Use
@@ -38,6 +44,7 @@ from feedbax.contracts.refusal import (
     TicketNeedsOneChoice, WindowMustReconnect,
 )
 from feedbax.web.boundary import CLIENT_GONE, refused_response
+from feedbax.web.operation_routes import mount
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
@@ -48,7 +55,7 @@ _SLOW_SECONDS = 1.0
 """How long a request may take to answer before its timing is logged."""
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
-_END_UNUSED = CONTROL_ROUTE + "/end-unused"
+_END_UNUSED = operations["endUnused"].path
 _TICKET = CONTROL_ROUTE + "/ticket"
 READ_AGAIN = CONTROL_ROUTE + "/read-again"
 _BOOTSTRAP = """<!doctype html>
@@ -232,12 +239,6 @@ def _line(state: dict) -> bytes:
     return (json.dumps(state, separators=(",", ":")) + "\n").encode()
 
 
-class _RepresentedProject(StrictModel):
-    project_id: ProjectName
-    folder_inode: int
-    generation: str
-
-
 _HEADERS = {HomeWindow.START: "x-feedbax-start", HomeWindow.ACTIVITY: "x-feedbax-activity"}
 """The header an exchange answers a home window's ticket with."""
 
@@ -292,13 +293,13 @@ async def _locate(
     raise AssertionError("a ticket request names one thing to open")
 
 
-async def _opened(location: ProjectFolderLocation, declaration: str | None) -> tuple[Path, dict]:
-    """The declaration of the project at ``location``, checked, and how a ticket's states identify the project."""
+async def _opened(location: ProjectFolderLocation, declaration: str | None) -> tuple[Path, TicketOpening]:
+    """The declaration of the project at ``location``, checked, and the state that identifies the project."""
     path = await run_in_threadpool(location.verify_declaration, expected=declaration)
-    return path, {
-        "project": {"id": location.project_id, "title": path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)},
-        "folder": {"path": str(location.path), "inode": location.inode},
-    }
+    return path, TicketOpening(
+        project=OpenedProject(id=location.project_id, title=path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)),
+        folder=ProjectFolder(path=location.path, inode=location.inode),
+    )
 
 
 async def _refused_last(states: AsyncIterator[dict]) -> AsyncGenerator[dict]:
@@ -309,6 +310,8 @@ async def _refused_last(states: AsyncIterator[dict]) -> AsyncGenerator[dict]:
         return
     except Refused as error:
         refusal = error
+        if (code := error.refusals[0].code) not in TICKET_CODES:
+            _LOG.info("Studio refused to open a project: %s", code)
     except (OSError, ValueError) as error:
         _LOG.info("Could not open Studio project: %s", error)
         refusal = Refused(ProjectInvalid(detail=str(error)))
@@ -485,7 +488,7 @@ class ControlRouter(_Transport):
         self, is_stopping: Callable[[], bool], *, backends: Backends, locations: ProjectLocations,
         windows: ScriptedWindows | None = None, outdated: Callable[[], bool] = lambda: False,
     ) -> None:
-        """Serve tickets and ``represented-project`` by routing each to a backend. With ``windows``, a ticket that names
+        """Serve tickets by routing each to a backend. With ``windows``, a ticket that names
         its client holds a window, and no ticket becomes ready while a stop decides. Each ticket first asks
         ``outdated``, on a thread, whether this process's code has changed, and is refused as stopping when it has."""
 
@@ -540,8 +543,8 @@ class ControlRouter(_Transport):
                     yield state
                 return
             location, declaration = target
-            path, identified = await _opened(location, declaration)
-            yield {"state": "opening", **identified}
+            path, opening = await _opened(location, declaration)
+            yield opening.model_dump(mode="json")
             async for state in route(ProjectWindow(location, path.name), window):
                 yield state
 
@@ -552,12 +555,6 @@ class ControlRouter(_Transport):
                 window = _ScriptedWindow(request.client)
                 return _HeldTicket(windows, window, _repeated(_refused_last(open_project(request, window))))
             return _streamed(_refused_last(open_project(request, None)))
-
-        @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
-        async def represented_project(request: _RepresentedProject):
-            if is_stopping():
-                raise Refused(WindowMustReconnect())
-            return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
 
     async def _route(self, scope, receive, send) -> None:
         if self._private(scope):
@@ -582,6 +579,8 @@ class DesktopTransport(_Transport):
         self.asked = 0
         """How many tickets were issued and other requests came, but for the Service's questions and its reads after an
         update."""
+        app.state.desktop = self
+        mount(app, operations)
 
     def spend_ticket(self, token: str) -> None:
         """Take back the ticket with which the Service opened a project for its read."""
@@ -600,26 +599,50 @@ class DesktopTransport(_Transport):
         return token
 
     def register_end_unused(
-        self, working: Callable[[], bool], used: Callable[[], list[dict]] = list,
+        self, working: Callable[[], bool], used: Callable[[], list[UsedProject]] = list,
     ) -> None:
-        """Serve ``end-unused`` on the control socket: end as unused, and refuse every later request, when no request is
-        in flight, no issued ticket is unexpired, the idle period has run out and ``working`` (asked only then, on a
-        thread) says no job needs this backend; otherwise answer the seconds to wait before asking again. Each answer
-        gives the ``projects`` ``used`` and when."""
+        """Answer ``endUnused``: end as unused, and refuse every later request, when no request is in flight, no issued
+        ticket is unexpired, the idle period has run out and ``working`` (asked only then, on a thread) says no job needs
+        this backend; otherwise answer the seconds to wait before asking again. Each answer gives the projects ``used``
+        and when."""
+        self._working = working
+        self._used = used
 
-        def idle_in() -> float:
-            now = time.monotonic()
-            unexchanged = max((ticket.expires - now for ticket in self.tickets.values()), default=0.0)
-            return max(self.use.idle_in() if self.asked or self.use.in_use else 0.0, unexchanged)
+    def _idle_in(self) -> float:
+        now = time.monotonic()
+        unexchanged = max((ticket.expires - now for ticket in tuple(self.tickets.values())), default=0.0)
+        return max(self.use.idle_in() if self.asked or self.use.in_use else 0.0, unexchanged)
 
-        @self.app.post(_END_UNUSED, include_in_schema=False)
-        async def end_unused() -> dict:
-            needed = idle_in() <= 0 and await run_in_threadpool(working)
-            projects = await run_in_threadpool(used)
-            if (wait := self.use.period if needed else idle_in()) > 0:
-                return {"ended": False, "idle_in": wait, "projects": projects}
-            self.ended = True
-            return {"ended": True, "projects": projects}
+    def end_unused(self) -> Unused:
+        """Called on a handler thread, which does the slow part: whether a job needs the backend, and the projects
+        used. The decision is made by one callback on the event loop, which reads whether anything uses the backend
+        and sets ``ended`` with no request starting between the two."""
+        needed = self._idle_in() <= 0 and self._working()
+        projects = self._used()
+        decided: Future[Unused] = Future()
+
+        def decide() -> None:
+            try:
+                wait = self.use.period if needed else self._idle_in()
+                self.ended = wait <= 0
+                decided.set_result(Unused(ended=self.ended, idle_in=max(wait, 0), projects=projects))
+            except BaseException as error:
+                decided.set_exception(error)
+
+        self._loop.call_soon_threadsafe(decide)
+        return decided.result()
+
+    def represented(self, request: RepresentedProject) -> RepresentedDeclaration:
+        """The declaration the title bar of the window ``request`` names represents."""
+        if self._stopping() or request.generation != self.endpoint.generation:
+            raise Refused(WindowMustReconnect())
+        try:
+            path = self.app.state.project_folders.locations.represented_declaration(
+                request.project_id, request.folder_inode,
+            )
+        except (OSError, ValueError, Refused):
+            return RepresentedDeclaration(declaration=None)
+        return RepresentedDeclaration(declaration=path)
 
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
@@ -627,15 +650,16 @@ class DesktopTransport(_Transport):
         source: HostSource | None = None,
     ) -> None:
         """Issue tickets for this backend's windows on the control socket, giving the ``source`` it loaded at start,
-        which its ready state reports."""
-        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
-            {"source": source} if source is not None else {}
-        )
+        which its ready state reports. ``is_stopping`` is also what ``representedDeclaration`` asks."""
+        self._stopping = is_stopping
 
-        def ready(destination: str | HomeWindow) -> dict:
+        def ready(destination: str | HomeWindow) -> TicketReady:
             if is_stopping():
                 raise Refused(ServiceStopping())
-            return {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
+            return TicketReady(
+                origin=self.endpoint.origin, generation=self.endpoint.generation,
+                ticket=self.issue_ticket(destination), source=source,
+            )
 
         def locations() -> ProjectLocations:
             return self.app.state.project_folders.locations
@@ -645,38 +669,31 @@ class DesktopTransport(_Transport):
                 raise Refused(ServiceStopping())
             target = await _locate(request, locations, lambda project_id: None)
             if isinstance(target, HomeWindow):
-                yield ready(target)
+                yield ready(target).model_dump(mode="json")
                 return
             location, declaration = target
-            path, identified = await _opened(location, declaration)
-            yield {"state": "opening", **identified}
+            path, opening = await _opened(location, declaration)
+            yield opening.model_dump(mode="json")
             yield {"state": "starting"}
             await run_in_threadpool(self.app.state.project_folders.open_native_selection, location, declaration=path.name)
             if rebind_arrangement is not None and location.path.parent == locations().root:
                 await run_in_threadpool(rebind_arrangement, location.project_id, location)
-            yield ready(location.project_id) | identified | {"declaration": str(path)}
+            connection = ready(location.project_id)
+            yield ProjectTicketReady(
+                **connection.model_dump(exclude={"state"}), project=opening.project, folder=opening.folder,
+                declaration=path,
+            ).model_dump(mode="json")
 
         @self.app.post(CONTROL_ROUTE + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:
             _checked(request, None)
             return _streamed(_refused_last(open_project(request)))
 
-        @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
-        async def represented_project(request: _RepresentedProject):
-            if is_stopping() or request.generation != self.endpoint.generation:
-                raise Refused(WindowMustReconnect())
-            try:
-                path = await run_in_threadpool(
-                    locations().represented_declaration, request.project_id, request.folder_inode,
-                )
-            except (OSError, ValueError, Refused):
-                return {"declaration": None}
-            return {"declaration": str(path)}
-
     async def __call__(self, scope, receive, send) -> None:
-        """Route the request; ``end-unused`` holds no use, and every other is refused once the backend has ended. The
+        """Route the request; ``endUnused`` holds no use, and every other is refused once the backend has ended. The
         Service's read after an update holds its own."""
         if scope["type"] != "lifespan" and scope["path"] == _END_UNUSED:
+            self._loop = asyncio.get_running_loop()
             await self._route(scope, receive, send)
             return
         if scope["type"] != "lifespan" and self.ended:

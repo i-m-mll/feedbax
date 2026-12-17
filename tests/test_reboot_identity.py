@@ -20,7 +20,7 @@ from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.device_number import FIRST_BOOT, Boot, boot
 from tests.support.inline_host import inline_host_at
-from tests.support.desktop_project_open import ticket_result, write_train
+from tests.support.desktop_project_open import refusal_code, ticket_result, write_train
 from tests.support.run_project_runtime import STUDIO, _fake_uv, _interpreter, uv_project
 
 _ARRANGEMENT = {
@@ -60,7 +60,7 @@ class _Studio:
         return issued
 
     def refusal(self, **request) -> str:
-        return ticket_result(self.control.post("/_desktop/ticket", json=request), state="refused")["fault"]
+        return refusal_code(self.control.post("/_desktop/ticket", json=request))
 
     def arrangement(self, project_id: str) -> dict | None:
         return self.browser.get(f"/api/desktop/preferences/windows/{project_id}").json()

@@ -30,7 +30,7 @@ PRESENTATION = {
     }},
     "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
     "groups": [
-        {"name": "Imported ensembles", "collapsed": True},
+        {"name": "Imported ensembles"},
         {"name": "Hold pilot", "groups": [{"name": "Test bank", "groups": [{"name": "Responses", "hidden": True}]}]},
     ],
 }

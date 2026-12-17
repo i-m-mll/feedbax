@@ -184,7 +184,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
 
         def set_edit(command):
             nonlocal revision
-            edit = expect(client.post(f"{path}/authoring/sets", json={"revision": revision, "command": command}))
+            edit = expect(client.post(f"{path}/op/prepareSetEdit", json={"revision": revision, "command": command}))
             assert not edit["problems"] and edit["files"], edit
             revision = expect(client.patch(path, json={"revision": revision, "files": edit["files"]}))["revision"]
 

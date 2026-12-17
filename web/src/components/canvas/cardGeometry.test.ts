@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { route, separate, spread, type Box, type Point } from './cardGeometry';
+import { kinkUnder, route, separate, spread, type Box, type Point } from './cardGeometry';
 
 const options = { clearance: 10, bend: 40 };
 const right = (box: Box): Point => ({ x: box.x + box.width, y: box.y + box.height / 2 });
@@ -12,6 +12,30 @@ function crosses(points: readonly Point[], box: Box) {
     const [x0, x1, y0, y1] = [Math.min(a.x, b.x), Math.max(a.x, b.x), Math.min(a.y, b.y), Math.max(a.y, b.y)];
     return x0 < box.x + box.width && x1 > box.x && y0 < box.y + box.height && y1 > box.y;
   });
+}
+
+/** The steps under `kinkUnder` between two runs heading the same way. */
+function kinks(points: readonly Point[]) {
+  return points.slice(1, -2).filter((b, index) => {
+    const [a, c, d] = [points[index], points[index + 2], points[index + 3]];
+    const vertical = b.x === c.x;
+    const [along, off] = vertical ? ['x', 'y'] as const : ['y', 'x'] as const;
+    return b[off] !== c[off] && Math.abs(b[off] - c[off]) < kinkUnder && (b[along] - a[along]) * (d[along] - c[along]) > 0;
+  }).length;
+}
+
+/** How many times two polylines cross each other. */
+function crossings(p: readonly Point[], q: readonly Point[]) {
+  let count = 0;
+  p.slice(1).forEach((b, i) => q.slice(1).forEach((d, j) => {
+    const [a, c] = [p[i], q[j]];
+    const r = { x: b.x - a.x, y: b.y - a.y }, s = { x: d.x - c.x, y: d.y - c.y };
+    const by = r.x * s.y - r.y * s.x;
+    if (by === 0) return;
+    const t = ((c.x - a.x) * s.y - (c.y - a.y) * s.x) / by, u = ((c.x - a.x) * r.y - (c.y - a.y) * r.x) / by;
+    if (t > 0 && t < 1 && u > 0 && u < 1) count += 1;
+  }));
+  return count;
 }
 
 describe('route', () => {
@@ -27,6 +51,25 @@ describe('route', () => {
     expect(crosses(points, wall)).toBe(false);
     expect(points[1].x).toBeGreaterThan(points[0].x);
     expect(points.at(-2)!.x).toBeLessThan(points.at(-1)!.x);
+  });
+
+  it('draws ports a few pixels out of level as one straight wire, not a wire with a kink', () => {
+    const a = { x: 0, y: 0, width: 100, height: 30 }, b = { x: 400, y: 6, width: 100, height: 30 };
+    expect(route([a, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)).toEqual([right(a), left(b)]);
+  });
+
+  it('keeps the step of ports too far out of level for a straight line', () => {
+    const a = { x: 0, y: 0, width: 100, height: 30 }, b = { x: 143, y: 11, width: 100, height: 30 };
+    const points = route([a, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)!;
+    expect(points).toHaveLength(4);
+  });
+
+  it('goes around a card standing on the line between nearly level ports and leaves no kink', () => {
+    const a = { x: 0, y: 0, width: 100, height: 30 }, wall = { x: 150, y: 0, width: 100, height: 40 };
+    const b = { x: 400, y: 6, width: 100, height: 30 };
+    const points = route([a, wall, b], { from: right(a), to: left(b), leaves: 1, enters: 1 }, options)!;
+    expect(crosses(points, wall)).toBe(false);
+    expect(kinks(points)).toBe(0);
   });
 
   it('loops a wire to a card on its left around both cards, leaving right and entering left', () => {
@@ -62,6 +105,24 @@ describe('spread', () => {
     expect(runY('outer') - runY('inner')).toBe(6);
     expect(shown.get('inner')![0]).toEqual(inner[0]);
     expect(shown.get('outer')!.at(-1)).toEqual(outer.at(-1));
+  });
+
+  it('puts the wire that turns inside the other on the side it turns to, so the two do not cross', () => {
+    // Both turn up at each end of their shared run, and the run of `b` lies below that of `a`: left there, b's turns would cross a.
+    const a = [{ x: -20, y: 50 }, { x: 0, y: 50 }, { x: 0, y: 100 }, { x: 200, y: 100 }, { x: 200, y: 50 }, { x: 220, y: 50 }];
+    const b = [{ x: 30, y: 20 }, { x: 50, y: 20 }, { x: 50, y: 102 }, { x: 150, y: 102 }, { x: 150, y: 20 }, { x: 170, y: 20 }];
+    const shown = spread(new Map([['a', { net: 'a', points: a }], ['b', { net: 'b', points: b }]]), [], 6);
+    expect(crossings(a, b)).toBeGreaterThan(0);
+    expect(crossings(shown.get('a')!, shown.get('b')!)).toBe(0);
+  });
+
+  it('straightens a step between two runs of a wire when no card stands within the gap, and keeps it when one does', () => {
+    const bump = [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 5 }, { x: 170, y: 5 }, { x: 170, y: 0 }, { x: 200, y: 0 }];
+    const free = spread(new Map([['w', { net: 'w', points: bump }]]), [], 6).get('w')!;
+    expect(kinks(free)).toBe(0);
+    const card = { x: 60, y: -40, width: 80, height: 37 };
+    const held = spread(new Map([['w', { net: 'w', points: bump }]]), [card], 6).get('w')!;
+    expect(held).toEqual(bump);
   });
 
   it('keeps branches of one signal together', () => {

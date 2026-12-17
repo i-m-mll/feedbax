@@ -203,14 +203,14 @@ def studio(tmp_path):
         yield folders, client
 
 
-def _post(folders, client, route: str, body: dict):
-    return client.post(f"{BASE}/authoring/{route}", json={"revision": folders.read(PROJECT).revision} | body)
+def _post(folders, client, operation: str, body: dict):
+    return client.post(f"{BASE}/op/{operation}", json={"revision": folders.read(PROJECT).revision} | body)
 
 
 def test_studio_offers_the_sets_that_fit_every_model(studio):
     """A Set is offered when it fits every Model the step's subjects read: `bank` fits both, `tuned` only one."""
     folders, client = studio
-    reply = _post(folders, client, "sets-offered", {"step": "baseline"})
+    reply = _post(folders, client, "readSetsOffered", {"step": "baseline"})
     assert reply.status_code == 200, reply.text
     assert "bank" in reply.json()["sets"] and "tuned" not in reply.json()["sets"]
 
@@ -218,14 +218,14 @@ def test_studio_offers_the_sets_that_fit_every_model(studio):
 def test_the_set_view_is_shown_once_per_model(studio):
     """The Set's view on a step of two Models is drawn on each, named; on a step of one, once and unnamed."""
     folders, client = studio
-    reply = _post(folders, client, "set-view", {"step": "baseline", "set": "tuned"})
+    reply = _post(folders, client, "readSetView", {"step": "baseline", "set": "tuned"})
     assert reply.status_code == 200, reply.text
     models = reply.json()["models"]
     assert sorted(model["label"] for model in models) == ["Based model", "Reach model"]
     assert {model["document"]: model["label"] for model in models} == {"based-model": "Based model", "reach-model": "Reach model"}
     problems = {model["label"]: model["entries"][0]["problems"] for model in models}
     assert problems["Based model"] == [] and problems["Reach model"]
-    single = _post(folders, client, "set-view", {"step": "train_based", "set": "tuned"}).json()["models"]
+    single = _post(folders, client, "readSetView", {"step": "train_based", "set": "tuned"}).json()["models"]
     assert [model["label"] for model in single] == [None] and single[0]["entries"][0]["problems"] == []
 
 
@@ -237,5 +237,5 @@ def test_save_set_and_inline_set_are_refused_on_a_step_of_different_models(studi
     axis = {"set": "bank"} if kind == "inline_set" else {"values": {"heavy": {"patches": {}}}}
     project["steps"]["baseline"]["sweep"]["axes"]["run"] = axis
     save_project(folders.root / PROJECT, Project.model_validate(project))
-    reply = _post(folders, client, "sets", {"command": {"kind": kind, "step": "baseline", "axis": "run"}})
+    reply = _post(folders, client, "prepareSetEdit", {"command": {"kind": kind, "step": "baseline", "axis": "run"}})
     assert reply.status_code == 422 and "read different Models" in reply.text, reply.text

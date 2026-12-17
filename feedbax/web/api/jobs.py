@@ -496,7 +496,9 @@ def quote_saved_run(
     remote = _remote_runs(request)
 
     def quote() -> StudioMachineQuote:
-        reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
+        reviewed = request.app.state.project_plan.read(
+            project_id, revision=body.revision, steps={(key.variant, key.step) for key in body.run_keys},
+        )
         return remote.quote(reviewed, body, _jobs(request))
 
     return _project_response(response, quote)

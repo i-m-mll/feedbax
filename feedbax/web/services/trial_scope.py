@@ -989,7 +989,8 @@ def model_document_store(folders, project_id: str, project: Project, body, befor
         return head.then(
             _document_stores(project, body.document, edits, None, lambda name: (), set(), regions=regions).files,
         )
-    plan = folders.read_plan(project_id, revision=body.revision).plan
+    variant = body.variant or folders.plan_progress(project_id, revision=body.revision).prepared.plan.variants[0]
+    plan = folders.read_variant_plan(project_id, revision=body.revision, variant=variant).plan
     return head + evaluation_document_write(
         project, plan, body.document, edits, {body.step, *body.chosen_steps}, "model", body.variant, regions=regions,
     )
@@ -1129,16 +1130,20 @@ def train_selection(
         variant = isinstance(scope, VariantRuns)
 
         def users(document: str) -> frozenset[str]:
-            plan = plans.read().plan
-            return plan.document_users(scope.variant if variant else plan.variants[0], document)
+            # Any step of the variant can read the document.
+            primary = scope.variant if variant else plans.read(steps=()).plan.variants[0]
+            plan = plans.read(steps={at for at in plans.steps() if at[0] == primary}).plan
+            return plan.document_users(primary, document)
 
-        settled = plans.read()
+        settled = plans.read(steps=())
         view = variant_view(settled.plan, project, scope.variant if variant else None)
         stored = scoped_file(
             project, step_id, scope, writes, chosen=tuple(chosen_steps), users=users, view=view,
             regions=plans.folders.regions,
         )
         if not defer_scope and (stored.files or stored.created):
+            # Until reach is a query of the plan, any run's request can be the one the edit changes.
+            settled = plans.read(steps=plans.steps())
             candidate = preview_plan(plans.folders, settled, preview_stored(project, stored))
             refuse_unreached(settled.plan, candidate, selected or reached_runs(
                 settled.plan, {scope.variant} if variant else settled.plan.variants, (), stored.reached,
@@ -1153,14 +1158,16 @@ def train_selection(
     if key.step != step_id:
         source, target = (member_name(project.steps, step) for step in (key.step, step_id))
         raise ProjectFolderInvalid(f"Run {key.row!r} belongs to {source}. Select a run of {target}.")
-    plan = plans.read((key,)).plan
+    # The runs an edit may change are those of the chosen steps and the steps based on them, in every variant.
+    shown_steps = plans.steps(reached_steps(project, chosen))
+    plan = plans.read((key,), steps=shown_steps).plan
     scope = selection_scope(project, plan, key, tuple(rows), axes)
     shown = tuple(RunKey(key.variant, step_id, row) for row in rows) or tuple(sorted(
         (row.key for row in plan.rows if row.key.variant == key.variant and row.key.step in chosen),
         key=lambda item: item.step != step_id,
     ))
     if set(shown) != {key}:
-        plan = plans.read(tuple(dict.fromkeys((key, *shown)))).plan
+        plan = plans.read(tuple(dict.fromkeys((key, *shown))), steps=shown_steps).plan
     definitions = plan.selected_definitions
     payloads = tuple(definitions[item].payload for item in shown if item in definitions)
     scoped = not isinstance(scope, StepRuns)
@@ -1259,12 +1266,14 @@ class RowModel:
 
 def row_model(folders, project_id: str, project: Project, body) -> RowModel:
     """The Model a Model edit for ``body.rows`` of ``body.step`` is applied to: the first row's copy of the document."""
-    plan = folders.read_plan(project_id, revision=body.revision).plan
-    key = RunKey(plan.variants[0], body.step, body.rows[0])
-    scope = selection_scope(project, plan, key, tuple(body.rows), body.axes or None)
-    selected = folders.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+    variant = folders.plan_progress(project_id, revision=body.revision).prepared.plan.variants[0]
+    key = RunKey(variant, body.step, body.rows[0])
+    selected = folders.read_plan(
+        project_id, revision=body.revision, source_runs=(key,), steps={(variant, body.step)},
+    ).plan
+    scope = selection_scope(project, selected, key, tuple(body.rows), body.axes or None)
     definition = selected.selected_definitions.get(key)
-    row = next((row for row in selected.rows if row.key == key), None)
+    row = selected.row(key)
     from feedbax.project_model_selection import selected_model
 
     content = selected_model(definition, body.document) if definition is not None else None

@@ -164,7 +164,7 @@ def test_a_group_written_as_one_name_is_refused_on_its_step_file():
 
 def test_a_group_name_is_listed_once_among_its_siblings_and_may_recur_under_another_parent():
     under_two = {"groups": [
-        {"name": "Hold pilot", "groups": [{"name": "Test bank", "collapsed": True}]},
+        {"name": "Hold pilot", "groups": [{"name": "Test bank", "hidden": True}]},
         {"name": "Conditioning", "groups": [{"name": "Test bank"}]},
     ]}
     assert PresentationDocument.model_validate(under_two).groups[1].groups[0].name == "Test bank"

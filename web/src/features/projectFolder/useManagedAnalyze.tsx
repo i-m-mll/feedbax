@@ -38,6 +38,7 @@ import {
   type AskKeptResults,
 } from './resultKeeping';
 import { authoredPointer } from './authoredEdits';
+import { inputNameLines, inputNameText } from './inputName';
 import { ManagedDocumentCanvas, type CanvasNode, type PortEnd, type Verdict } from './ManagedDocumentCanvas';
 import {
   choosePick, useNamedSelection, usePick, type ElementSelectionStore,
@@ -287,7 +288,8 @@ export function useManagedAnalyze({
         step: card.id, element, product, name: outputName(card.label, value.label, label),
       }))));
   /** A declared input is shown by what the step binds it to, as the Service names it. */
-  const inputName = (input: string) => (catalog && catalog.document === document ? catalog.input_names?.[input] : undefined) ?? '';
+  const inputSources = (input: string) => (catalog && catalog.document === document ? catalog.input_names?.[input] : undefined) ?? [];
+  const inputName = (input: string) => inputNameText(inputSources(input));
   const selectedInput = selected ? declarations[selected] : undefined;
   const authoringCatalog = useAuthoringCatalog().data;
   const inputRoles = authoringCatalog?.analyze_inputs;
@@ -563,7 +565,13 @@ export function useManagedAnalyze({
     ];
   }
   const items: CanvasNode[] = [
-    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: followedName(name) ?? inputName(name), glyph: <Database />, source: true })),
+    ...Object.keys(declarations).map((name): CanvasNode => {
+      const followed = followedName(name);
+      return {
+        id: name, selectionId: name, name: followed ?? inputName(name), lines: followed ? undefined : inputNameLines(inputSources(name)),
+        glyph: <Database />, source: true,
+      };
+    }),
     ...Object.keys(composites).map((name): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph: <Boxes />, problem: problemOf(name),
       ports: [

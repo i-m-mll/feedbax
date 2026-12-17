@@ -20,6 +20,7 @@ from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
     DatasetInputPort,
@@ -45,6 +46,7 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeEdit,
     StudioAnalyzeFigureValues,
     StudioAnalyzeGroup,
+    StudioInputSource,
     StudioAnalyzeRegroup,
     StudioAnalyzeSaveAsDocument,
     StudioAnalyzeUngroup,
@@ -156,34 +158,37 @@ _KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task", "definiti
 def _input_names(
     project: Project, step: str, analysis: AnalysisDocument | None, registry: OperationRegistry,
     regions: StoredRegionResolver,
-) -> dict[str, str]:
+) -> dict[str, list[StudioInputSource]]:
     """Each declared input's name: the steps, card outputs or document the step binds it to, or its kind."""
     if analysis is None:
         return {}
     inputs = project.steps[step].inputs
 
-    def read(reference) -> str | None:
+    def read(reference) -> StudioInputSource | None:
         if isinstance(reference, StepReference):
-            card = member_name(project.steps, reference.step)
+            card = project.steps.get(reference.step)
+            if card is None:
+                return None
             if reference.element is None or reference.product is None:
-                return card
-            base = project.steps[reference.step].base if reference.step in project.steps else None
-            source = _catalog_analysis(project, base.document, regions) if isinstance(base, DocumentReference) else None
+                return StudioInputSource(group=card.group, name=card.label)
+            source = _catalog_analysis(project, card.base.document, regions) if isinstance(card.base, DocumentReference) else None
             if source is None or (element := source.operations.get(reference.element)) is None:
                 return None
             try:
                 output = registry.resolve(element.operation).value.definition.outputs[reference.product]
             except KeyError:
                 return None
-            return " · ".join((card, element.label, output.label))
+            return StudioInputSource(group=card.group, name=card.label, output=[element.label, output.label])
         source = getattr(reference, "source", None)
-        return member_name(project.documents, source.document) if isinstance(source, DocumentReference) else None
+        if not isinstance(source, DocumentReference):
+            return None
+        return StudioInputSource(name=member_name(project.documents, source.document))
 
     names = {}
     for name, declaration in analysis.inputs.items():
         bound = inputs.get(name)
         read_names = [read(reference) for reference in (bound if isinstance(bound, list) else [bound] if bound else [])]
-        names[name] = ", ".join(read_names) if read_names and None not in read_names else _KIND_NAMES[declaration.kind]
+        names[name] = read_names if read_names and None not in read_names else [StudioInputSource(name=_KIND_NAMES[declaration.kind])]
     return names
 
 
@@ -756,9 +761,9 @@ def _state_models(
     project: Project, plan: ProjectPlan, row: PlannedAnalyzeRun, components: ComponentRegistry,
     regions: StoredRegionResolver,
 ) -> list[ModelDocument]:
-    members = {binding.producer for binding in row.inputs.get("states", ())}
+    members = dict.fromkeys(binding.producer for binding in row.inputs.get("states", ()))
     documents = dict.fromkeys(
-        name for run in plan.runs if run.key in members
+        name for member in members if member is not None and isinstance(run := plan.row(member), PlannedRun)
         if (name := run.document_ids.get(EVALUATION_MODEL) or run.document_ids.get("inputs.subject")) is not None
     )
     models = []
@@ -768,8 +773,14 @@ def _state_models(
             loaded = LoadedModelDocument.model_validate(document.payload)
             document = compose_document(project.documents.get, loaded.model.document, regions=regions)
         if not isinstance(document, ProjectDiagnostic) and document.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-            models.append(StoredModelDocument.model_validate(document.payload).lower(components))
+            models.append(read_payload(StoredModelDocument, document.payload).lower(components))
     return models
+
+
+def _step_diagnostics(plan: ProjectPlan, key: RunKey) -> tuple[ProjectDiagnostic, ...]:
+    """The Problems that belong to no step, then those of ``key``'s step; no other step's."""
+    part = plan.parts.get((key.variant, key.step))
+    return (*plan.project_diagnostics, *(part.diagnostics if part is not None else ()))
 
 
 def analyze_authoring(
@@ -804,9 +815,9 @@ def analyze_authoring(
             raise ValueError(f"The Analyze step is shared by all variants and is edited in {plan.variants[0]!r}, not {key.variant!r}")
         problems = []
         lists = ValueLists()
-        row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
+        row = analyze_row if isinstance(analyze_row := plan.row(key), PlannedAnalyzeRun) else None
         step_problems = [
-            problem for problem in plan.diagnostics
+            problem for problem in _step_diagnostics(plan, key)
             if problem.step == key.step and problem.variant in (None, key.variant) and problem.row in (None, key.row)
         ]
         if row is None and not step_problems:
@@ -856,7 +867,7 @@ def analyze_authoring(
             name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
         } if analysis is not None else {}
         problems.extend(
-            problem for problem in plan.diagnostics
+            problem for problem in _step_diagnostics(plan, key)
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
             and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",), ("figure",))
@@ -935,7 +946,7 @@ def analyze_values(service: ProjectPlanService, project_id: str, body: StudioAna
     """The choices of one coordinate of a planned port that lie in a range."""
     key = RunKey(body.key.variant, body.key.step, body.key.row)
     plan = service.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
-    row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
+    row = analyze_row if isinstance(analyze_row := plan.row(key), PlannedAnalyzeRun) else None
     port = bound_port(row, body.address.source) if row is not None else None
     if port is None or body.address.coordinate not in port.coordinates:
         raise ProjectFolderInvalid("The run's plan has no such coordinate.")

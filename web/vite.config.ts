@@ -14,6 +14,8 @@ import { studioWindow } from './studio-window';
 
 const isE2E = process.env.VITE_FEEDBAX_E2E === '1';
 const isDesktop = process.env.VITE_FEEDBAX_DESKTOP === '1';
+/** The desktop app, which installs carry, leaves out what only a development build offers, libavoid among it. */
+const buildConstants = { __STUDIO_DEVELOPMENT__: JSON.stringify(!isDesktop) };
 /**
  * A build or server for the owner's walkthrough, chosen by its launcher: each element says where it is written, and
  * pages load Mandible's notes toolbar. Every other build and server, the tests' included, has neither.
@@ -115,7 +117,7 @@ function appearanceBoot(): Plugin {
     transformIndexHtml() {
       const { outputFiles } = buildSync({
         entryPoints: [path.join(__dirname, appearanceBootEntry)],
-        bundle: true, write: false, minify: true, format: 'iife', target: 'es2020',
+        bundle: true, write: false, minify: true, format: 'iife', target: 'es2020', define: buildConstants,
       });
       return [{ tag: 'script', children: outputFiles[0].text, injectTo: 'head' }];
     },
@@ -124,8 +126,10 @@ function appearanceBoot(): Plugin {
 
 export default defineConfig({
   cacheDir: process.env.FEEDBAX_VITE_CACHE_DIR,
-  // The standalone folder controller can load before a shell imports it.
-  optimizeDeps: { include: ['immer'] },
+  // The standalone folder controller can load before a shell imports it. libavoid finds its wasm beside its own module,
+  // which pre-bundling would move.
+  optimizeDeps: { include: ['immer'], exclude: ['libavoid-js'] },
+  define: buildConstants,
   test: {
     // Transform Zod's ESM re-exports in Vitest instead of loading them through Bun's SSR interop.
     server: { deps: { inline: ['zod'] } },

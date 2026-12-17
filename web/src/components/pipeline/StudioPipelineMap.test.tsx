@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import ELK from 'elkjs/lib/elk-api.js';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -12,8 +13,10 @@ import {
 import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/planView';
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
+import { setAppearance } from '@/appearance/appearance';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
-import { mapGroups } from './mapGroups';
+import { mapFoldId, mapGroups, type MapFold } from './mapGroups';
+import everyGroupOpen from './fixtures/map-every-group-open.json';
 import {
   mapMarkSize, type PipelineCardPresentation,
 } from './pipelineMapLayout';
@@ -29,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const rate = {
@@ -70,7 +74,7 @@ const train: PlanStepView = {
 
 async function mapWithState(
   plan: PlanView,
-  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands'> = {},
+  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands' | 'groups'> = {},
 ) {
   const selectionChanged = vi.fn();
   const presentationChanged = vi.fn();
@@ -407,7 +411,7 @@ it('isolates a step with what it reads and what reads it, and not the other read
   const leave = bindStudioCommand('showAllSteps', () => {});
   const drawn = (reach: 'lineage' | 'upstream' | 'downstream') => {
     const { container, unmount } = render(<StudioPipelineMap plan={plan} state={emptyPipelineSelection}
-      onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach }, leave }} />);
+      onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach, unfolded: [] }, leave, unfold: () => leave }} />);
     const ids = [...container.querySelectorAll<HTMLElement>('[data-map-step]')].map((card) => card.dataset.mapStep).sort();
     unmount();
     return ids;
@@ -432,4 +436,101 @@ it('names a hidden step on the card of a visible step that reads it', () => {
   expect(container.querySelector('[data-map-step="fit"]')).toBeNull();
   const reader = container.querySelector<HTMLElement>('[data-map-step="score"]')!;
   expect(within(reader).getByLabelText(studioName('hiddenStep')).parentElement!.textContent).toBe('fit');
+});
+
+// Catches: a selection that lays the map out again, a change of the wire setting that lays it out more than once or
+// not at all, or a selected step's wires left inside the wire between groups.
+it('lays the map out once when the wire setting changes, never on a selection, and draws a selected step\'s own wires', async () => {
+  document.documentElement.dataset.home = 'none';
+  const layouts = vi.spyOn(ELK.prototype, 'layout');
+  const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
+  const step = (id: string, group: string, sources: string[]): PlanStepView => ({
+    ...train, id, label: id, kind: sources.length ? 'evaluate' : 'train', group: [group], sweeps: [], runs: [run(`${id}-1`)],
+    statusCounts: {}, inputs: sources.map((source) => ({ id: `from-${source}`, sourceStepId: source })),
+  });
+  const steps = [step('w-a', 'Sources', []), step('w-b', 'Sources', []), step('w-c', 'Readers', ['w-a', 'w-b']), step('w-d', 'Readers', ['w-a'])];
+  const groups = { groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn() };
+  const view = await mapWithState({ steps, edges: [] }, { groups });
+  const hits = () => [...view.container.querySelectorAll('path[data-map-wire-hit]')].length;
+  await waitFor(() => expect(view.container.querySelector('[data-map-edge-count="3"]')).not.toBeNull());
+  expect(hits()).toBe(0);
+
+  const before = layouts.mock.calls.length;
+  fireEvent.click(view.container.querySelector('[data-map-step="w-c"] button[data-canvas-focus]')!);
+  await waitFor(() => expect(hits()).toBe(2));
+  expect(view.container.querySelector('[data-map-edge-count="3"]')!.getAttribute('data-map-emphasis')).toBe('faint');
+  expect(layouts.mock.calls.length).toBe(before);
+
+  act(() => setAppearance(window, 'wires', 'each'));
+  await waitFor(() => expect(view.container.querySelector('[data-map-edge-count]')).toBeNull());
+  expect(hits()).toBe(3);
+  expect(layouts.mock.calls.length).toBe(before + 1);
+  window.__FEEDBAX_SETTINGS__ = {};
+  delete document.documentElement.dataset.home;
+});
+
+// Catches: a selection that draws the selected card at another size, which moves cards and lays the map out again.
+it.each(['compact', 'full'] as const)('moves no card and lays out nothing when a step is selected on a %s map', async (density) => {
+  const layouts = vi.spyOn(ELK.prototype, 'layout');
+  // Each card is as wide as it is drawn, and taller drawn full; a compact map's region is smaller than its cards.
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return parseFloat(this.style.width) || 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.mapDensity === 'full' ? 140 : 60;
+  });
+  if (density === 'compact') {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200);
+  }
+  const step = (id: string, group: string, sources: string[]): PlanStepView => ({
+    ...train, id, label: id, kind: sources.length ? 'evaluate' : 'train', group: [group], sweeps: [], runs: [],
+    statusCounts: {}, inputs: sources.map((source) => ({ id: `from-${source}`, sourceStepId: source })),
+  });
+  const steps = [step('w-a', 'Sources', []), step('w-b', 'Sources', []), step('w-c', 'Readers', ['w-a', 'w-b']), step('w-d', 'Readers', ['w-a'])];
+  const groups = { groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn() };
+  const view = await mapWithState({ steps, edges: [] }, { groups });
+  const card = (id: string) => view.container.querySelector<HTMLElement>(`[data-map-step="${id}"]`)!;
+  await waitFor(() => expect(card('w-c').dataset.mapDensity).toBe(density));
+  const places = () => Object.fromEntries([...view.container.querySelectorAll<HTMLElement>('[data-map-place]')]
+    .map((place) => [place.dataset.mapPlace, place.style.transform]));
+  const settle = () => act(() => new Promise((done) => setTimeout(done, 50)));
+  await settle();
+  const before = { places: places(), layouts: layouts.mock.calls.length };
+
+  fireEvent.click(card('w-c').querySelector('button[data-canvas-focus]')!);
+  await waitFor(() => expect(view.container.querySelectorAll('path[data-map-wire-hit]')).toHaveLength(2));
+  await settle();
+  expect(card('w-c').dataset.mapDensity).toBe(density);
+  expect(places()).toEqual(before.places);
+  expect(layouts.mock.calls.length).toBe(before.layouts);
+});
+
+// Catches: Isolate drawing a step's whole lineage, a neighbour folded away, or a fold for more than one group or side.
+it('isolates a captured step as the step, its neighbours, and one card for each group and side, which unfolds into its steps', async () => {
+  const steps: PlanStepView[] = everyGroupOpen.steps.map(({ id, group, inputs }) => ({
+    id, label: id, kind: 'analyze', sweeps: [], runs: [], statusCounts: {}, group,
+    inputs: inputs.map(({ id: input, source }) => ({ id: input ?? `${source}-${id}`, sourceStepId: source, sourceLabel: source })),
+  }));
+  const groups = { groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn() };
+  const leave = bindStudioCommand('showAllSteps', () => {});
+  function Isolated() {
+    const [unfolded, setUnfolded] = useState<string[]>([]);
+    return <StudioPipelineMap plan={{ steps, edges: [] }} state={emptyPipelineSelection} onSelectionChange={() => {}} groups={groups}
+      isolation={{ view: { stepId: 'gamma-axis', reach: 'lineage', unfolded }, leave,
+        unfold: (fold: MapFold) => bindStudioCommand('unfold', () => setUnfolded((shown) => [...shown, fold.id]), { instance: fold.id }) }} />;
+  }
+  const { container } = render(<Isolated />);
+  await waitFor(() => expect(container.querySelector('[data-map-place][style*="hidden"]')).toBeNull());
+  const drawn = () => [...container.querySelectorAll<HTMLElement>('[data-map-card]')].map((card) => card.dataset.mapStep!);
+  const folds = () => [...container.querySelectorAll<HTMLElement>('[data-map-fold]')].map((card) => card.dataset.mapStep!);
+  const networks = mapFoldId(['Hold pilot', 'Networks'], 'upstream');
+  expect(drawn().filter((id) => !folds().includes(id)).sort()).toEqual(
+    ['gamma-axis', 'reference-test-responses', 'test-responses', 'test-responses-modulated', 'test-responses-modulated-frozen']);
+  expect(folds().sort()).toEqual([networks, mapFoldId(['Hold pilot', 'References'], 'upstream'), mapFoldId(['Hold pilot', 'Test bank'], 'upstream')].sort());
+
+  fireEvent.click(container.querySelector(`[data-map-step='${networks}'] button`)!);
+  await waitFor(() => expect(folds()).not.toContain(networks));
+  await waitFor(() => expect(container.querySelector('[data-map-place][style*="hidden"]')).toBeNull());
+  expect(drawn().filter((id) => !folds().includes(id))).toHaveLength(5 + 8);
 });

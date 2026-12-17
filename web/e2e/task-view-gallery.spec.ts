@@ -8,7 +8,7 @@ test('draws the Task view mockup and the shelf for both fixtures without a conso
   const errors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.route('**/api/help', (route) => route.fulfill({ json: { catalogue: {} } }));
+  await page.route('**/api/op/readHelp', (route) => route.fulfill({ json: { catalogue: {} } }));
   await page.goto('/gallery.html#task');
 
   for (const name of ['Delayed reaches', 'Three reaches']) {

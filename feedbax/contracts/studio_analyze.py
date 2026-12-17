@@ -334,6 +334,17 @@ class SourceVerdict(StrictModel):
     refused: NonemptyText | None = Field(default=None, exclude_if=lambda reason: reason is None)
 
 
+class StudioInputSource(StrictModel):
+    """One thing a declared input is bound to, named outside its group's frame."""
+
+    group: list[NonemptyText] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The path of the step's group, outermost first."""
+    name: NonemptyText
+    """The step's or document's label."""
+    output: list[NonemptyText] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The card output read: its element's label, then the output's."""
+
+
 class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
@@ -345,8 +356,8 @@ class StudioAnalyzeAuthoring(StrictModel):
     sources: dict[ProjectName, dict[ProjectName, list[SourceVerdict]]]
     """Every input and output each role of a plannable element could read, with the reason for each that does not fit,
     by receiving element and role."""
-    input_names: dict[ProjectName, NonemptyText] = Field(default_factory=dict)
-    """Each declared input's name: what the step binds it to, or its kind while it is unbound."""
+    input_names: dict[ProjectName, list[StudioInputSource]] = Field(default_factory=dict)
+    """Each declared input's name: what the step binds it to, or one source named by its kind while it is unbound."""
     choices: dict[ProjectName, dict[SelectorSetting, StudioSettingChoices]] = Field(default_factory=dict)
     """Each operation element's choices for the settings its dataset inputs declare, from its planned input ports."""
     figure: StoredFigureDocument

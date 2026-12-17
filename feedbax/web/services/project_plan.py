@@ -2535,7 +2535,10 @@ class ProjectPlanService:
 
     def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
         """Read a result the saved Plan shows, without reading the Plan's other results."""
-        settled = self.folders.read_plan(project, revision=revision)
+        # A result is shown wherever a planned request equals its own or was given it, which can be any step.
+        settled = self.folders.read_plan(
+            project, revision=revision, steps=self.folders.step_addresses(project, revision=revision),
+        )
         view = ResultView(settled.store_path)
         ref = view.attempt_ref(job_id)
         if ref is None:
@@ -2790,7 +2793,7 @@ class ProjectPlanService:
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""
-        settled = self.folders.read_plan(project_id, revision=body.revision)
+        settled = self.folders.read_plan(project_id, revision=body.revision, steps={(body.variant, body.step)})
         plan = settled.plan
         step = plan.steps.get((body.variant, body.step))
         if step is None:
@@ -2841,7 +2844,7 @@ class ProjectPlanService:
         from feedbax.web.services.project_folder import preview_authored_files
         from feedbax.web.services.authored_scope import preview_plan
 
-        view = self.read(project_id, revision=body.revision)
+        view = self.read(project_id, revision=body.revision, steps={(body.variant, body.step)})
         before = view.settled.plan
         subset = before.subsets.get((body.variant, body.step, body.input))
         project = self.folders.read(project_id, revision=body.revision).project
@@ -2885,7 +2888,9 @@ class ProjectPlanService:
         file = file_value(address, authored, (*at, "where"), frozen.model_dump(mode="json", exclude_unset=True))
         if selection.checkpoint is None:
             file.patches.extend(file_value(address, authored, (*at, "checkpoint"), "last").patches)
-        after = preview_plan(self.folders, view.settled, preview_authored_files(project, [file]))
+        after = preview_plan(
+            self.folders, view.settled, preview_authored_files(project, [file]), steps={(body.variant, body.step)},
+        )
         selected = {
             run.key: run for run in after.runs
             if (run.key.variant, run.key.step) == (body.variant, body.step)
@@ -2922,8 +2927,8 @@ class ProjectPlanService:
     def _evaluation_result(
         self, project_id: str, body: StudioSavedEvaluationRead,
     ) -> tuple[SettledProjectPlan, EvaluationResult]:
-        settled = self.folders.read_plan(project_id, revision=body.revision)
         key = RunKey(body.key.variant, body.key.step, body.key.row)
+        settled = self.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)})
         run = settled.plan.row(key)
         if not isinstance(run, PlannedRun) or run.kind != "evaluate":
             raise job_missing(body.job_id)
@@ -2950,11 +2955,11 @@ class ProjectPlanService:
     def evaluation_objective(
         self, project_id: str, body: StudioSavedEvaluationRead,
     ) -> StudioEvaluationObjectiveSeries:
-        settled = self.folders.read_plan(project_id, revision=body.revision)
-        plan = settled.plan
         key = RunKey(body.key.variant, body.key.step, body.key.row)
-        run = next((run for run in plan.runs if run.key == key and run.kind == "evaluate"), None)
-        if run is None:
+        settled = self.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)})
+        plan = settled.plan
+        run = plan.row(key)
+        if not isinstance(run, PlannedRun) or run.kind != "evaluate":
             raise job_missing(body.job_id)
         try:
             result = self.jobs.read_evaluation_objective_attempt(
@@ -3043,7 +3048,10 @@ class ProjectPlanService:
             return series
         definition = settled.plan.selected_definitions.get(owner.key)
         if definition is None:
-            selected = self.folders.read_plan(settled.project_id, revision=settled.revision, source_runs=(owner.key,))
+            selected = self.folders.read_plan(
+                settled.project_id, revision=settled.revision, source_runs=(owner.key,),
+                steps={(owner.key.variant, owner.key.step)},
+            )
             definition = selected.plan.selected_definitions.get(owner.key)
         if definition is None:
             return series

@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { stepName } from '@/components/pipeline/mapGroups';
 import { shownError } from '@/api/shownErrors';
-import { prepareSetEdit, readSetsOffered } from '@/api/studioAuthoring';
+import { call } from '@/api/request';
+import { prepareSetEdit } from '@/api/studioAuthoring';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import type { BarControl } from '@/components/ui/CommandBar';
 import { MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '@/components/ui/Menu';
@@ -405,7 +406,8 @@ export function UseSetItems({ editor, step, choose, create }: {
   const { saved } = editor.getSnapshot();
   const offered = useQuery({
     queryKey: ['sets-offered', saved.project_id, saved.revision, step],
-    queryFn: ({ signal }) => readSetsOffered(saved.project_id, { revision: saved.revision, step }, signal),
+    queryFn: async ({ signal }) =>
+      (await call('readSetsOffered', { revision: saved.revision, step }, { project: saved.project_id, signal })).sets,
   });
   return <>
     {offered.data?.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>)}

@@ -212,7 +212,7 @@ class Refusal(StrictModel):
         schema = handler(core_schema)
         definition = handler.resolve_ref_schema(schema)
         if cls is Refusal:
-            codes = {code: _referenced(record, handler) for code, record in _DECLARED.items()}
+            codes = {code: _referenced(record, handler) for code, record in declared_refusals().items()}
             definition.clear()
             definition.update({
                 "oneOf": list(codes.values()),
@@ -430,8 +430,9 @@ def invalid_values(error: ValidationError, at: Place = _NOWHERE) -> tuple[Refusa
 
 
 def declared_refusals() -> Mapping[str, type[Refusal]]:
-    """Each declared code's record class."""
-    return _DECLARED
+    """Each declared code's record class, in the order of the codes, which does not depend on the order in which
+    the modules that declare them were imported."""
+    return dict(sorted(_DECLARED.items()))
 
 
 class MissingStep(Refusal, code="missing_step", text="{detail}"):

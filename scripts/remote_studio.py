@@ -585,11 +585,11 @@ def installed_release():
 
 def installed_studio(control: Path) -> Installation:
     """The installed app's release and its running service."""
-    from feedbax.desktop.control import call_control
+    from feedbax.desktop.control import call_operation
 
     def serving() -> str:
         try:
-            return call_control(control, "health")["runtime"]["source_commit"]
+            return call_operation(control, "health")["runtime"]["source_commit"]
         except OSError as error:
             raise StudioFailed(f"Studio's control socket did not answer: {error!r}") from error
 
