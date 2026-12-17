@@ -450,6 +450,17 @@ export type CanvasViewportSpec = {
   "zoom": number;
 };
 
+export type CaptureRefused = {
+  "code": "region_not_visible" | "picture_too_large" | "capture_failed";
+};
+
+export type CaptureRegion = {
+  "x": number;
+  "y": number;
+  "width": number;
+  "height": number;
+};
+
 export type Cell = {
   "id": string;
   "first_epoch": string;
@@ -11508,6 +11519,21 @@ export const CanvasViewportSpecSchema: z.ZodType<CanvasViewportSpec, z.ZodTypeDe
   }).strict()
 );
 
+export const CaptureRefusedSchema: z.ZodType<CaptureRefused, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "code": z.union([z.literal("region_not_visible"), z.literal("picture_too_large"), z.literal("capture_failed")]),
+  }).strict()
+);
+
+export const CaptureRegionSchema: z.ZodType<CaptureRegion, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    "x": z.number().finite(),
+    "y": z.number().finite(),
+    "width": z.number().finite(),
+    "height": z.number().finite(),
+  }).strict()
+);
+
 export const CellSchema: z.ZodType<Cell, z.ZodTypeDef, unknown> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -22072,6 +22098,8 @@ export interface ContractTypeMap {
   CanvasPositionSpec: CanvasPositionSpec;
   CanvasSizeSpec: CanvasSizeSpec;
   CanvasViewportSpec: CanvasViewportSpec;
+  CaptureRefused: CaptureRefused;
+  CaptureRegion: CaptureRegion;
   Cell: Cell;
   ChangeModelAttachment: ChangeModelAttachment;
   CheckoutRemoved: CheckoutRemoved;
@@ -23397,6 +23425,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   CanvasPositionSpec: CanvasPositionSpecSchema,
   CanvasSizeSpec: CanvasSizeSpecSchema,
   CanvasViewportSpec: CanvasViewportSpecSchema,
+  CaptureRefused: CaptureRefusedSchema,
+  CaptureRegion: CaptureRegionSchema,
   Cell: CellSchema,
   ChangeModelAttachment: ChangeModelAttachmentSchema,
   CheckoutRemoved: CheckoutRemovedSchema,
