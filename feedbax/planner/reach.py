@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from feedbax.contracts.document_kinds import document_kind_named
-from feedbax.contracts.project import Project, base_chain, step_lineage
+from feedbax.contracts.project import Project, base_chain, document_references, step_lineage, step_sets
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.project_storage import stored_keyed_collection
 from feedbax.contracts.project_sweep import SetAxis
@@ -46,21 +46,17 @@ def changed_members(before: Project, after: Project) -> Iterator[tuple[AuthoredK
     yield from (("step", name) for name in _changed(before.steps, after.steps))
 
 
-def _named(value: object, keys: Collection[str]) -> Iterator[str]:
-    """The members a stored value names by one of ``keys``."""
+def _step_names(value: object) -> Iterator[str]:
+    """The steps a stored step names as an input's source."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in keys and isinstance(item, str):
+            if key == "step" and isinstance(item, str):
                 yield item
             else:
-                yield from _named(item, keys)
+                yield from _step_names(item)
     elif isinstance(value, list):
         for item in value:
-            yield from _named(item, keys)
-
-
-_DOCUMENT_KEYS = ("document", "set")
-"""The keys by which a stored value names a document: a reference to one, and a Set used across runs or in trials."""
+            yield from _step_names(item)
 
 
 def _stored(project: Project, kind: AuthoredKind, name: str) -> dict | None:
@@ -89,9 +85,10 @@ def naming_steps(project: Project, members: Collection[tuple[AuthoredKind, str]]
         result = any(
             kind == "document" and member in documents
             or (value := _stored(project, "document" if kind == "document" else "step", member)) is not None and (
-                any(names("document", other) for other in _named(value, _DOCUMENT_KEYS))
-                or kind == "step" and any(names("read", other) for other in _named(value, ("step",)))
+                any(names("document", reference.document) for _, reference in document_references(value))
+                or kind == "step" and any(names("read", other) for other in _step_names(value))
             )
+            or kind != "document" and any(names("document", other) for other in step_sets(project.steps, member))
             for member in chain or (name,)
         )
         found[kind, name] = result
@@ -111,7 +108,7 @@ def reading_steps(project: Project, steps: Collection[str]) -> frozenset[str]:
         lineage = step_lineage(project.steps, name)
         for read in {*lineage[1:], *(
             other for member in lineage if (value := _stored(project, "step", member)) is not None
-            for other in _named(value, ("step",))
+            for other in _step_names(value)
         )}:
             readers.setdefault(read, set()).add(name)
     reached, pending = set(steps), list(steps)

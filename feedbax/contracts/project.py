@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from feedbax.contracts.artifact_custody import ContentTreeRef
@@ -18,7 +18,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_inputs import (
     DocumentReference as DocumentReference, InputBinding, NonemptyText, Pointer as Pointer, ProjectName,
 )
-from feedbax.contracts.project_sweep import PatchPath, Sweep, TrialSetField, merge_named
+from feedbax.contracts.project_sweep import PatchPath, SetAxis, Sweep, TrialSetField, merge_named
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
 from feedbax.contracts.train_guard import Guard
 
@@ -593,6 +593,32 @@ def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetF
     for member in reversed(step_lineage(steps, name)):
         fields = merge_named(fields, steps[member].set_fields)
     return fields
+
+
+def step_sets(steps: Mapping[str, Step], name: str) -> frozenset[str]:
+    """The Sets step ``name`` uses, through its bases: across runs, by an axis of a sweep, and in trials."""
+    lineage = step_lineage(steps, name)
+    return frozenset(
+        {field.axis.set for field in step_set_fields(steps, name).values()}
+        | {axis.set for member in lineage if (sweep := steps[member].sweep) is not None
+           for axis in sweep.axes.values() if isinstance(axis, SetAxis)}
+    )
+
+
+def document_references(value: Any, at: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], DocumentReference]]:
+    """Each reference to a document a stored value holds, with its path in the value."""
+    if isinstance(value, dict):
+        if isinstance(value.get("document"), str):
+            try:
+                yield at, DocumentReference.model_validate(value)
+                return
+            except ValidationError:
+                pass
+        for key, item in value.items():
+            yield from document_references(item, (*at, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from document_references(item, (*at, str(index)))
 
 
 def _chain_keep(steps: Mapping[str, Step], chain: Sequence[str]) -> bool | None:
