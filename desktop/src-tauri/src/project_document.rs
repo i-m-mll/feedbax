@@ -1,10 +1,9 @@
 use crate::{rename_recent, window_session::Folder};
+use feedbax_studio::contracts::{operation, RepresentedDeclaration, RepresentedProject};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWindow;
 use objc2_foundation::{NSString, NSURL};
 use reqwest::{blocking::Client, StatusCode};
-use serde::Deserialize;
-use serde_json::json;
 use std::{
     collections::BTreeMap,
     io,
@@ -19,8 +18,6 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 const SERVICE_SILENCE: Duration = Duration::from_millis(750);
 /// How long after an unanswered request it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
-const ROUTE: &str = "http://localhost/_desktop/represented-project";
-
 #[derive(Clone)]
 struct Target {
     project: String,
@@ -231,19 +228,26 @@ enum Answer {
 
 /// What the Service answers for `target`, or `None` when it, or the project's backend, did not answer.
 fn resolve(client: &Client, target: &Target) -> Option<Answer> {
-    #[derive(Deserialize)]
-    struct Reply {
-        declaration: Option<PathBuf>,
-    }
-    let reply = client.post(ROUTE)
-        .json(&json!({
-            "project_id": target.project, "folder_inode": target.folder.inode, "generation": target.generation,
-        }))
-        .send().ok()?;
+    let reply = client
+        .post(format!(
+            "http://localhost{}",
+            operation::REPRESENTED_PROJECT
+        ))
+        .json(&RepresentedProject {
+            project_id: target.project.clone(),
+            folder_inode: target.folder.inode,
+            generation: target.generation.clone(),
+        })
+        .send()
+        .ok()?;
     if reply.status() == StatusCode::CONFLICT {
         return Some(Answer::Reconnect);
     }
-    let reply = reply.error_for_status().ok()?.json::<Reply>().ok()?;
+    let reply = reply
+        .error_for_status()
+        .ok()?
+        .json::<RepresentedDeclaration>()
+        .ok()?;
     Some(Answer::Declaration(
         reply
             .declaration
@@ -372,9 +376,10 @@ mod tests {
                             continue;
                         }
                         Ok(Reply::Status(status)) => (status, "{}".to_owned()),
-                        Ok(Reply::Declaration(path)) => {
-                            ("200 OK", json!({"declaration": path}).to_string())
-                        }
+                        Ok(Reply::Declaration(path)) => (
+                            "200 OK",
+                            serde_json::json!({"declaration": path}).to_string(),
+                        ),
                     };
                     let _ = write!(
                         stream,

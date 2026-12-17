@@ -24,7 +24,7 @@ STAGED_BUNDLE = "Feedbax Studio"
 Services."""
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
 RECEIPT_SCHEMA = "feedbax.desktop.receipt.v2"
-SERVICE_PROTOCOL = 2
+SERVICE_PROTOCOL = 3
 """`feedbax.desktop.release.SERVICE_PROTOCOL`."""
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
 FIXTURE_PREFIX = f"{PRODUCTION_BUNDLE_ID}.fixture."

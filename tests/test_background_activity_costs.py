@@ -20,7 +20,9 @@ import pytest
 from feedbax.contracts.refusal import HostClientClosed, HostDisconnected, Refused
 from feedbax.contracts.jobs import JobStatus
 from feedbax.desktop import activity as background
-from feedbax.desktop.activity import BackgroundActivity, register_activity
+from feedbax.contracts.service import ServiceRuntimeInfo
+from feedbax.desktop.activity import BackgroundActivity, Presence, mount_activity
+from feedbax.desktop.service_operations import mount_service
 from feedbax.desktop.serve import working
 from feedbax.desktop.transport import ControlRouter
 from feedbax.feeds import Cursor
@@ -263,21 +265,28 @@ def test_no_service_request_waits_for_a_host_that_holds_its_reads(tmp_path, monk
         app = FastAPI()
         router = ControlRouter(app)
         router.register_ticket_route(lambda: False, backends=_Backends(), locations=None)  # type: ignore[arg-type]
-        register_activity(app, "fixture", client, activity)
+        mount_service(
+            app, stopping=lambda: False, backends=_Backends(), release=None,  # type: ignore[arg-type]
+            runtime=ServiceRuntimeInfo(python="python", python_version="3", source_commit=None),
+        )
+        mount_activity(app, Presence("fixture", client, activity))
 
         async def unix_socket(scope, receive, send):
             await router({**scope, "server": None}, receive, send)
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=unix_socket), base_url="http://localhost",
-            headers={"X-Feedbax-Release": "fixture"},
         ) as service:
-            prefix = "/_desktop/activity"
+            operation = "/_desktop/op/"
             # More than the threads of asyncio's executor, which has at most 32.
-            reads = await asyncio.gather(*(service.get(prefix) for _ in range(40)))
+            reads = await asyncio.gather(*(
+                service.post(operation + "readActivity", json={"release": "fixture", "after": None}) for _ in range(40)
+            ))
             await asyncio.to_thread(entered.wait, HANG_SECONDS)
-            window = await service.post(f"{prefix}/window", json={"pid": 1, "project": None, "ready": True})
-            represented = await service.post("/_desktop/represented-project", json={
+            window = await service.post(operation + "reportWindow", json={
+                "release": "fixture", "pid": 1, "project": None, "ready": True,
+            })
+            represented = await service.post(operation + "representedProject", json={
                 "project_id": "probe", "folder_inode": 1, "generation": "g",
             })
             assert {reply.status_code for reply in (*reads, window, represented)} == {200}

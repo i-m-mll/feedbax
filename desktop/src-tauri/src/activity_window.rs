@@ -1,7 +1,7 @@
 use crate::{focus, on_main, studio_menu, Windows, BUSY, PROJECT_PREFIX};
 use feedbax_studio::{
     activity_control::Control,
-    opening::{Ticket, CONNECT_PATH},
+    opening::{Connection, Ticket, CONNECT_PATH},
     service,
 };
 use objc2::MainThreadMarker;

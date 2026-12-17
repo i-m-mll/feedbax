@@ -12,9 +12,11 @@ from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI
 
+from feedbax.contracts.service import ServiceRuntimeInfo
 from feedbax.desktop.__main__ import _register_remote_runs
 from feedbax.desktop.backends import Window, ticket_body
 from feedbax.desktop.control import Endpoint, call_control, call_ticket, forward
+from feedbax.desktop.service_operations import mount_service
 from feedbax.desktop.transport import ControlRouter, DesktopTransport, ScriptedWindows
 from tests.support.uvicorn_thread import serving
 
@@ -65,6 +67,10 @@ def desktop_service(app, control: Path) -> Iterator[Endpoint]:
         backends = _OneBackend(backend)
         router = ControlRouter(FastAPI())
         router.register_ticket_route(lambda: False, backends=backends, locations=_Locations(app), windows=ScriptedWindows())
+        mount_service(
+            router.app, stopping=lambda: False, backends=backends, release=None,  # type: ignore[arg-type]
+            runtime=ServiceRuntimeInfo(python="python", python_version="3", source_commit=None),
+        )
         _register_remote_runs(router.app, backends)
         channel.bind(str(control))
         with serving(transport, [listener, private], lifespan="on"), serving(router, [channel]):

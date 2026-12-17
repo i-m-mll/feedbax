@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from feedbax.contracts.refusal import ProtocolDiffers, Refused
-from feedbax.desktop.control import call_control
+from feedbax.desktop.control import call_operation
 from feedbax.desktop.release import SERVICE_PROTOCOL, AddressedHome, AppPaths
 from feedbax.host import cache
 from feedbax.host.python import python_argv
@@ -68,7 +68,7 @@ def service_kind(paths: AppPaths) -> Kind[dict]:
 
     def answer(on_wait: Callable[[], None]) -> Answer[dict] | None:
         try:
-            health = call_control(control, "health", timeout=None, on_wait=on_wait)
+            health = call_operation(control, "health", timeout=None, on_wait=on_wait)
         except (FileNotFoundError, ConnectionRefusedError):
             return None
         return Answer(health, stopping=health.get("status") == "stopping")

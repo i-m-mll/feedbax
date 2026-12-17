@@ -25,10 +25,12 @@ from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.backends import HomeWindow, ProjectWindow
-from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, TICKET_CODES, Endpoint, ticket_state
+from feedbax.contracts.service import (
+    TICKET_CODES, OpenedProject, ProjectFolder, ProjectTicketReady, RepresentedProject, TicketOpening, TicketReady,
+)
+from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, Endpoint, ticket_state
 from feedbax.phases import Request, by_request, requested, waited
 from feedbax.process_state import Use
 from feedbax.process_usage import process_usage
@@ -232,12 +234,6 @@ def _line(state: dict) -> bytes:
     return (json.dumps(state, separators=(",", ":")) + "\n").encode()
 
 
-class _RepresentedProject(StrictModel):
-    project_id: ProjectName
-    folder_inode: int
-    generation: str
-
-
 _HEADERS = {HomeWindow.START: "x-feedbax-start", HomeWindow.ACTIVITY: "x-feedbax-activity"}
 """The header an exchange answers a home window's ticket with."""
 
@@ -292,13 +288,13 @@ async def _locate(
     raise AssertionError("a ticket request names one thing to open")
 
 
-async def _opened(location: ProjectFolderLocation, declaration: str | None) -> tuple[Path, dict]:
-    """The declaration of the project at ``location``, checked, and how a ticket's states identify the project."""
+async def _opened(location: ProjectFolderLocation, declaration: str | None) -> tuple[Path, TicketOpening]:
+    """The declaration of the project at ``location``, checked, and the state that identifies the project."""
     path = await run_in_threadpool(location.verify_declaration, expected=declaration)
-    return path, {
-        "project": {"id": location.project_id, "title": path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)},
-        "folder": {"path": str(location.path), "inode": location.inode},
-    }
+    return path, TicketOpening(
+        project=OpenedProject(id=location.project_id, title=path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)),
+        folder=ProjectFolder(path=location.path, inode=location.inode),
+    )
 
 
 async def _refused_last(states: AsyncIterator[dict]) -> AsyncGenerator[dict]:
@@ -540,8 +536,8 @@ class ControlRouter(_Transport):
                     yield state
                 return
             location, declaration = target
-            path, identified = await _opened(location, declaration)
-            yield {"state": "opening", **identified}
+            path, opening = await _opened(location, declaration)
+            yield opening.model_dump(mode="json")
             async for state in route(ProjectWindow(location, path.name), window):
                 yield state
 
@@ -552,12 +548,6 @@ class ControlRouter(_Transport):
                 window = _ScriptedWindow(request.client)
                 return _HeldTicket(windows, window, _repeated(_refused_last(open_project(request, window))))
             return _streamed(_refused_last(open_project(request, None)))
-
-        @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
-        async def represented_project(request: _RepresentedProject):
-            if is_stopping():
-                raise Refused(WindowMustReconnect())
-            return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
 
     async def _route(self, scope, receive, send) -> None:
         if self._private(scope):
@@ -628,14 +618,13 @@ class DesktopTransport(_Transport):
     ) -> None:
         """Issue tickets for this backend's windows on the control socket, giving the ``source`` it loaded at start,
         which its ready state reports."""
-        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
-            {"source": source} if source is not None else {}
-        )
-
-        def ready(destination: str | HomeWindow) -> dict:
+        def ready(destination: str | HomeWindow) -> TicketReady:
             if is_stopping():
                 raise Refused(ServiceStopping())
-            return {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
+            return TicketReady(
+                origin=self.endpoint.origin, generation=self.endpoint.generation,
+                ticket=self.issue_ticket(destination), source=source,
+            )
 
         def locations() -> ProjectLocations:
             return self.app.state.project_folders.locations
@@ -645,16 +634,20 @@ class DesktopTransport(_Transport):
                 raise Refused(ServiceStopping())
             target = await _locate(request, locations, lambda project_id: None)
             if isinstance(target, HomeWindow):
-                yield ready(target)
+                yield ready(target).model_dump(mode="json")
                 return
             location, declaration = target
-            path, identified = await _opened(location, declaration)
-            yield {"state": "opening", **identified}
+            path, opening = await _opened(location, declaration)
+            yield opening.model_dump(mode="json")
             yield {"state": "starting"}
             await run_in_threadpool(self.app.state.project_folders.open_native_selection, location, declaration=path.name)
             if rebind_arrangement is not None and location.path.parent == locations().root:
                 await run_in_threadpool(rebind_arrangement, location.project_id, location)
-            yield ready(location.project_id) | identified | {"declaration": str(path)}
+            connection = ready(location.project_id)
+            yield ProjectTicketReady(
+                **connection.model_dump(exclude={"state"}), project=opening.project, folder=opening.folder,
+                declaration=path,
+            ).model_dump(mode="json")
 
         @self.app.post(CONTROL_ROUTE + "/ticket")
         async def ticket(request: _TicketRequest) -> Response:
@@ -662,7 +655,7 @@ class DesktopTransport(_Transport):
             return _streamed(_refused_last(open_project(request)))
 
         @self.app.post(CONTROL_ROUTE + "/represented-project", include_in_schema=False)
-        async def represented_project(request: _RepresentedProject):
+        async def represented_project(request: RepresentedProject):
             if is_stopping() or request.generation != self.endpoint.generation:
                 raise Refused(WindowMustReconnect())
             try:

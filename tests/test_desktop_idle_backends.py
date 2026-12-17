@@ -19,7 +19,8 @@ import pytest
 from feedbax._private_json import write_private_json
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
-from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
+from feedbax.desktop.control import Endpoint, _LocalConnection, call_operation
+from feedbax.desktop.remote_control import FOLLOW_PATH
 from feedbax.desktop.connection import open_window
 from feedbax.desktop.last_use import LastUses, UsedProject
 from feedbax.desktop.preferences import plan_after_update
@@ -316,7 +317,7 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
         record = BackendRecord.read(next(stubbed.paths.control.glob("b*.json")))
         assert record.remote_runs == stubbed.paths.service_socket
 
-        call = Thread(target=service.remote_runs, args=("GET", "/_desktop/remote-runs/live-sessions", b""))
+        call = Thread(target=service.remote_runs, args=("POST", "/_desktop/op/readLiveSessions", b"{}"))
         call.start()
         assert forwarded.wait(HANG_SECONDS)
         assert stubbed.started[-1] == home
@@ -525,7 +526,7 @@ def _short_period_service(root: Path, period: float, log: Path, *, installed: bo
 
 def _health(paths: AppPaths) -> dict | None:
     try:
-        return call(paths, "health", timeout=HANG_SECONDS)
+        return call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)
     except OSError:
         return None
 
@@ -580,7 +581,7 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
                 wait_until(lambda: not any(process.is_running() for process in ended_processes))
                 # The ended backend's temporary folder goes with it; the open window's backend keeps its own.
                 wait_until(lambda: len(temporary & set((paths.cache / "tmp").glob("b*"))) == 1)
-                assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
+                assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"] == pid
                 command()
                 assert _backend_of(paths, pid, used) != ended
                 assert _backend_of(paths, pid, kept) == kept_backend
@@ -621,7 +622,7 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
             assert _home_backend(paths, pid) is None, "nothing has asked for the home backend"
             stream = _LocalConnection(paths.service_socket, timeout=HANG_SECONDS)
             try:
-                stream.request("GET", REMOTE_RUNS_ROUTE + "/states")
+                stream.request("GET", FOLLOW_PATH)
                 response = stream.getresponse()
                 assert response.status == 200 and json.loads(response.readline())["version"] >= 0
                 home = _home_backend(paths, pid)
@@ -633,7 +634,7 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
                 stream.close()
             wait_until(lambda: not any(process.is_running() for process in held))
             wait_until(lambda: not _home_records(paths))
-            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
+            assert call_operation(paths.service_socket, "health", timeout=HANG_SECONDS)["pid"] == pid
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)

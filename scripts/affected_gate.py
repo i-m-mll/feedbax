@@ -76,7 +76,11 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
     web = ROOT / "web"
     return [
         (["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], ROOT),
-        (["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"], ROOT),
+        (
+            ["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts",
+             "desktop/src-tauri/src/contracts.rs"],
+            ROOT,
+        ),
         (python, ROOT),
         (["bun", "run", "test"], web),
         (["bun", "run", "check"], web),
@@ -125,8 +129,8 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
                 "--no-sync",
                 "python",
                 "-c",
-                "from scripts.generate_studio_contracts import OUTPUT, generate; "
-                "import sys; sys.exit(0 if OUTPUT.read_text(encoding='utf-8') == generate() else 1)",
+                "from scripts.generate_studio_contracts import generated; import sys; "
+                "sys.exit(0 if all(path.read_text(encoding='utf-8') == text for path, text in generated().items()) else 1)",
             ],
             env=env,
         )

@@ -9,7 +9,10 @@ mod studio_menu;
 
 use feedbax_studio::{
     activity_control::OPEN_ACTIVITY,
-    opening::{follow, Fault, Opening, Phase, ProjectTicket, Step, Ticket, CONNECT_PATH, GRACE},
+    opening::{
+        follow, Connection, Fault, Opening, Phase, ProjectTicket, Step, Ticket, TicketFault,
+        CONNECT_PATH, GRACE,
+    },
     service::{self, Installed, Unready},
     window_session,
 };
@@ -342,7 +345,7 @@ fn focus(window: &WebviewWindow) -> tauri::Result<()> {
 
 fn refresh_project_session(
     window: &WebviewWindow,
-    ticket: &Ticket,
+    ticket: &impl Connection,
     project: &str,
     reconnect: bool,
 ) -> tauri::Result<()> {
@@ -362,15 +365,15 @@ fn refresh_project_session(
     window.eval(project_reconnect_script(ticket, project, reconnect))
 }
 
-fn connect_url(ticket: &Ticket) -> tauri::Result<Url> {
+fn connect_url(ticket: &impl Connection) -> tauri::Result<Url> {
     Ok(ticket.connect_url().parse().map_err(io::Error::other)?)
 }
 
-fn project_reconnect_script(ticket: &Ticket, project: &str, reconnect: bool) -> String {
-    let origin = json!(ticket.origin);
+fn project_reconnect_script(ticket: &impl Connection, project: &str, reconnect: bool) -> String {
+    let origin = json!(ticket.origin());
     let project = json!(project);
     let token = json!(ticket.token());
-    let generation = json!(ticket.generation);
+    let generation = json!(ticket.generation());
     format!(
         r#"
         if (location.origin === {origin} && location.pathname === '/'
@@ -396,11 +399,11 @@ fn project_script(
     ticket: &ProjectTicket,
 ) -> tauri::Result<String> {
     frame.serve(url)?;
-    let id = &ticket.opening.project.id;
+    let id = &ticket.project.id;
     let route = studio_menu::Route::Project(id.clone());
     let menu = studio_menu::attach(app, &project_label(id), url, route)?;
     let origin = json!(url.origin().ascii_serialization());
-    let generation = json!(ticket.connection.generation);
+    let generation = json!(ticket.generation);
     let host = frame.host_script();
     Ok(format!(
         "{menu}; if (location.origin === {origin}) window.__FEEDBAX_STUDIO_GENERATION__ = {generation}; {host}"
@@ -420,7 +423,7 @@ fn create_project(
     let frame = native_frame::StudioFrame::new();
     let (url, script) = match ticket {
         Some(ticket) => {
-            let url = connect_url(&ticket.connection)?;
+            let url = connect_url(ticket)?;
             let script = project_script(app, &frame, &url, ticket)?;
             (WebviewUrl::External(url), script)
         }
@@ -572,12 +575,12 @@ fn show_project(
     reconnect: bool,
     created: bool,
 ) -> tauri::Result<bool> {
-    let opening = &ticket.opening;
+    let opening = ticket.opening();
     let id = &opening.project.id;
     let label = project_label(id);
     match app.get_webview_window(&label) {
         None if created => return Ok(false),
-        None => create_project(app, opening, Phase::Opening, Some(ticket), storage_id)?,
+        None => create_project(app, &opening, Phase::Opening, Some(ticket), storage_id)?,
         Some(window) => {
             let windows = app.state::<Mutex<Windows>>();
             let waiting = {
@@ -588,11 +591,11 @@ fn show_project(
             };
             match waiting {
                 Some(frame) => {
-                    let url = connect_url(&ticket.connection)?;
+                    let url = connect_url(ticket)?;
                     let script = project_script(app, &frame, &url, ticket)?;
                     native_frame::enter(&window, url, script)?;
                 }
-                None => refresh_project_session(&window, &ticket.connection, id, reconnect)?,
+                None => refresh_project_session(&window, ticket, id, reconnect)?,
             }
             window.set_title(&opening.project.title)?;
             let mut state = windows.lock().unwrap();
@@ -608,7 +611,7 @@ fn show_project(
         &window,
         id,
         opening.folder.clone(),
-        ticket.connection.generation.clone(),
+        ticket.generation.clone(),
         ticket.declaration.clone(),
     ) {
         window.destroy()?;
@@ -913,8 +916,13 @@ fn show_step(
 ) -> tauri::Result<bool> {
     let storage_id = installed.paths.storage_id;
     let reconnect = matches!(entry, Entry::Reconnect(..));
-    if let Step::Create(opening, _) | Step::Open(ProjectTicket { opening, .. }) = &step {
-        if !entry.identifies(opening, &installed.paths.projects) {
+    let identified = match &step {
+        Step::Create(opening, _) => Some(opening.clone()),
+        Step::Open(ticket) => Some(ticket.opening()),
+        _ => None,
+    };
+    if let Some(opening) = identified {
+        if !entry.identifies(&opening, &installed.paths.projects) {
             return Err(io::Error::other(
                 "The saved project no longer identifies the same folder.",
             )
@@ -935,17 +943,17 @@ fn show_step(
         Step::Navigate(ticket) => {
             let open = show_project(app, &ticket, storage_id, reconnect, true)?;
             if open {
-                remember_recent(app, &entry, ticket.opening)?;
+                remember_recent(app, &entry, ticket.opening())?;
             }
             Ok(open)
         }
         Step::Open(ticket) => {
             show_project(app, &ticket, storage_id, reconnect, false)?;
-            come_forward(app, &entry, &project_label(&ticket.opening.project.id))?;
-            remember_recent(app, &entry, ticket.opening)?;
+            come_forward(app, &entry, &project_label(&ticket.project.id))?;
+            remember_recent(app, &entry, ticket.opening())?;
             Ok(true)
         }
-        Step::Refuse(Fault::Stopping) => {
+        Step::Refuse(fault) if fault.is(TicketFault::Stopping) => {
             wait_for_service(app, installed, entry, &Unready::Stopping)?;
             Ok(false)
         }

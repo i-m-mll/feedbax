@@ -18,7 +18,7 @@ from feedbax.contracts.studio_api import (
     SuccessPayload,
 )
 from feedbax.web.app import create_app
-from scripts.generate_studio_contracts import OUTPUT, generate
+from scripts.generate_studio_contracts import generated
 from tests.support.application_registry import installed_component_registry
 from tests.support.component_owners import register_owners
 
@@ -94,5 +94,6 @@ def test_studio_api_transport_models_declare_identity_and_reject_old_or_extra() 
 def test_generated_studio_contracts_are_current(tmp_path) -> None:
     # OpenAPI can annotate recursive root references through endpoint fields.
     create_app(projects_dir=tmp_path).openapi()
-    assert OUTPUT.read_text(encoding="utf-8") == generate()
+    for path, text in generated().items():
+        assert path.read_text(encoding="utf-8") == text, path
 

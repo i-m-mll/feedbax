@@ -19,12 +19,14 @@ import psutil
 import pytest
 
 from feedbax.backends import end_group
+from feedbax.contracts.service import ServiceRuntimeInfo
 from feedbax.contracts.refusal import HostDisconnected, HostSourceDiffers, HostUnanswered, ProtocolVersionDiffers, Refused
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
 from feedbax.desktop.control import _LocalConnection, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.service import service_at
+from feedbax.desktop.service_operations import mount_service
 from feedbax.desktop.transport import ControlRouter
 from feedbax.host import HostClient
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
@@ -136,6 +138,10 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
     transport = ControlRouter(app)
     transport.register_ticket_route(lambda: False, backends=supervisor, locations=app.state.project_folders.locations)
+    mount_service(
+        app, stopping=lambda: False, backends=supervisor, release=None,
+        runtime=ServiceRuntimeInfo(python="python", python_version="3", source_commit=None),
+    )
 
     async def unix(scope, receive, send):
         await transport({**scope, "server": ("/fixture/service.sock", None)}, receive, send)
@@ -168,7 +174,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
                 "state": "refused", "fault": "feedbax_differs", "feedbax": str(studio_feedbax),
             }
             assert started == [first.parent, other.parent]
-            represented = client.post("/_desktop/represented-project", json={
+            represented = client.post("/_desktop/op/representedProject", json={
                 "project_id": expected["first"].project_id, "folder_inode": expected["first"].inode,
                 "generation": aa["generation"],
             })

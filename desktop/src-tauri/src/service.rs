@@ -1,3 +1,5 @@
+pub use crate::contracts::ServicePaths as Paths;
+use crate::contracts::{operation, ServiceHealth, ServiceHealthStatus};
 use crate::opening::{Fault, State, Ticket};
 use block2::RcBlock;
 use objc2_foundation::{NSBundle, NSError, NSString};
@@ -24,7 +26,7 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SERVICE_PROTOCOL: u32 = 2;
+const SERVICE_PROTOCOL: u64 = 3;
 const CONTROL: &str = "http://localhost/_desktop";
 /// How long a ticket or stop stream may say nothing: a limit on the Service's silence, not on its work, which it shows
 /// by repeating its current state every 15 s. `feedbax.desktop.control.STREAM_SILENCE_SECONDS` is the same.
@@ -72,7 +74,7 @@ fn install_stop_handlers() -> std::io::Result<()> {
 #[derive(Deserialize)]
 struct Manifest {
     schema: String,
-    service_protocol: u32,
+    service_protocol: u64,
     bundle_id: String,
     resources: BTreeMap<String, String>,
 }
@@ -83,17 +85,6 @@ pub struct Release {
     agent: String,
     python: PathBuf,
     installer: PathBuf,
-}
-
-#[derive(Deserialize)]
-pub struct Paths {
-    pub logs: PathBuf,
-    pub control: PathBuf,
-    pub service_socket: PathBuf,
-    pub projects: PathBuf,
-    pub settings: PathBuf,
-    pub storage_id: [u8; 16],
-    pub release: String,
 }
 
 impl Release {
@@ -456,14 +447,6 @@ impl Release {
     }
 }
 
-#[derive(Deserialize)]
-struct HealthReply {
-    status: String,
-    release: String,
-    protocol: u32,
-    installed_path: PathBuf,
-}
-
 /// The Service as judged from its control socket and `owner.lock`.
 #[derive(Debug)]
 enum ServiceState {
@@ -530,7 +513,12 @@ impl Control {
     /// The Service's state from its answer to `health`, which is waited for once the Service has accepted the request,
     /// and, when nothing answers, from `owner.lock`.
     fn state(&self) -> Result<ServiceState> {
-        let Ok(response) = self.client.get(format!("{CONTROL}/health")).send() else {
+        let Ok(response) = self
+            .client
+            .post(format!("http://localhost{}", operation::HEALTH))
+            .json(&json!({}))
+            .send()
+        else {
             return Ok(if owner_held(&self.owner)? {
                 ServiceState::Starting
             } else {
@@ -538,14 +526,14 @@ impl Control {
             });
         };
         let reply: Value = response.error_for_status()?.json()?;
-        let health = HealthReply::deserialize(&reply)?;
+        let health = ServiceHealth::deserialize(&reply)?;
         Ok(
-            if health.release != self.release
+            if health.release.as_ref() != Some(&self.release)
                 || health.protocol != SERVICE_PROTOCOL
-                || health.installed_path != self.contents
+                || health.installed_path.as_ref() != Some(&self.contents)
             {
                 ServiceState::Mismatch(reply)
-            } else if health.status == "ready" {
+            } else if health.status == ServiceHealthStatus::Ready {
                 ServiceState::Ready(reply)
             } else {
                 ServiceState::Stopping(reply)
@@ -841,9 +829,7 @@ impl Connected<'_> {
         for state in self.states(request)? {
             match state? {
                 State::Ready(ticket) => return Ok(ticket),
-                State::Refused { fault, feedbax } => {
-                    return Err(Fault::refused(fault, feedbax).to_string().into())
-                }
+                State::Refused(refused) => return Err(Fault::Refused(refused).to_string().into()),
                 State::Opening(_) | State::Preparing | State::Starting => {}
             }
         }
@@ -1104,8 +1090,7 @@ pub fn fail(error: impl std::fmt::Display) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::opening::{follow, Fault, Phase, ProjectTicket, Step};
-    use std::path::PathBuf;
+    use crate::opening::{follow, Connection, Fault, Phase, ProjectTicket, Step, TicketFault};
     use std::{
         io::{BufRead, BufReader},
         os::unix::net::{UnixListener, UnixStream},
@@ -1260,7 +1245,7 @@ mod tests {
         let mut request = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         request.read_line(&mut line).unwrap();
-        let health = line.starts_with("GET /_desktop/health ");
+        let health = line.starts_with("POST /_desktop/op/health ");
         let stop = line.starts_with("POST /_desktop/stop ");
         assert!(
             health || stop || line.starts_with("POST /_desktop/ticket "),
@@ -1287,7 +1272,8 @@ mod tests {
             thread::sleep(delay);
             let reply = json!({
                 "status": shown.lock().unwrap().answer, "release": "release",
-                "protocol": SERVICE_PROTOCOL, "installed_path": contents,
+                "protocol": SERVICE_PROTOCOL, "installed_path": contents, "pid": 1,
+                "runtime": {"python": "python", "python_version": "3", "source_commit": null},
             });
             stream.write_all(reply.to_string().as_bytes()).unwrap();
             return;
@@ -1574,6 +1560,13 @@ mod tests {
         serde_json::from_str(READY).unwrap()
     }
 
+    fn refused(fault: TicketFault, members: Value) -> Fault {
+        Fault::Refused(crate::contracts::TicketRefused {
+            fault,
+            members: serde_json::from_value(members).unwrap(),
+        })
+    }
+
     #[test]
     fn a_slow_open_creates_one_window_before_its_backend_and_navigates_it() {
         let service = Service::start();
@@ -1594,7 +1587,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            ready().connection.connect_url(),
+            ready().connect_url(),
             "http://127.0.0.1:41000/_desktop/connect#token"
         );
     }
@@ -1614,7 +1607,7 @@ mod tests {
     #[test]
     fn a_refusal_reaches_the_window_of_the_open_it_ends() {
         let stale = r#"{"state":"refused","fault":"lock_stale"}"#;
-        let problem = Phase::Refused(Fault::LockStale);
+        let problem = Phase::Refused(refused(TicketFault::LockStale, json!({})));
 
         let service = Service::start();
         service.states.send(OPENING).unwrap();
@@ -1646,7 +1639,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             service.open(Duration::ZERO, |_| {}),
-            [Step::Refuse(Fault::NotFound)]
+            [Step::Refuse(refused(TicketFault::NotFound, json!({})))]
         );
 
         let service = Service::start();
@@ -1656,7 +1649,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             service.open(Duration::ZERO, |_| {}),
-            [Step::Refuse(Fault::HostDidNotStart)]
+            [Step::Refuse(refused(
+                TicketFault::HostDidNotStart,
+                json!({"log": "/home/host/host.log"})
+            ))]
         );
     }
 
@@ -1668,16 +1664,16 @@ mod tests {
             .states
             .send(r#"{"state":"refused","fault":"feedbax_differs","feedbax":"/Studio.app/Contents/Resources/feedbax-project"}"#)
             .unwrap();
-        let project = PathBuf::from("/Studio.app/Contents/Resources/feedbax-project");
+        let fault = refused(
+            TicketFault::FeedbaxDiffers,
+            json!({"feedbax": "/Studio.app/Contents/Resources/feedbax-project"}),
+        );
         let steps = service.open(Duration::from_secs(30), |_| {});
         assert_eq!(
             steps,
-            [Step::Create(
-                opening(),
-                Phase::Refused(Fault::FeedbaxUnlocked(project.clone()))
-            )]
+            [Step::Create(opening(), Phase::Refused(fault.clone()))]
         );
-        assert!(Phase::Refused(Fault::FeedbaxUnlocked(project))
+        assert!(Phase::Refused(fault)
             .to_string()
             .contains("/Studio.app/Contents/Resources/feedbax-project"));
     }

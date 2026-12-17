@@ -1,10 +1,13 @@
 //! Follows the Service's stream of states for one open and decides what its project window does.
 
-use crate::window_session::Folder;
+pub use crate::contracts::{
+    ProjectTicketReady as ProjectTicket, TicketFault, TicketOpening as Opening,
+    TicketReady as Ticket, TicketRefused,
+};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::{
     fmt,
-    path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -15,106 +18,99 @@ pub const CONNECT_PATH: &str = "/_desktop/connect";
 /// How long a project that is nearly ready may take before its window appears without it.
 pub const GRACE: Duration = Duration::from_millis(150);
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Project {
-    pub id: String,
-    pub title: String,
-}
+/// A ready ticket: the backend that serves a window, and the ticket its page exchanges.
+pub trait Connection {
+    fn origin(&self) -> &str;
+    fn generation(&self) -> &str;
+    fn token(&self) -> &str;
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Opening {
-    pub project: Project,
-    pub folder: Folder,
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-pub struct Ticket {
-    pub origin: String,
-    pub generation: String,
-    ticket: String,
-}
-
-impl Ticket {
     /// The page that exchanges the ticket. The ticket is in the fragment, so no request carries it.
-    pub fn connect_url(&self) -> String {
-        format!("{}{CONNECT_PATH}#{}", self.origin, self.ticket)
+    fn connect_url(&self) -> String {
+        format!("{}{CONNECT_PATH}#{}", self.origin(), self.token())
+    }
+}
+
+impl Connection for Ticket {
+    fn origin(&self) -> &str {
+        &self.origin
     }
 
-    pub fn token(&self) -> &str {
+    fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    fn token(&self) -> &str {
         &self.ticket
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
-pub struct ProjectTicket {
-    #[serde(flatten)]
-    pub connection: Ticket,
-    #[serde(flatten)]
-    pub opening: Opening,
-    pub declaration: PathBuf,
+impl Connection for ProjectTicket {
+    fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    fn token(&self) -> &str {
+        &self.ticket
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
+impl ProjectTicket {
+    /// The project the ticket opens.
+    pub fn opening(&self) -> Opening {
+        Opening {
+            project: self.project.clone(),
+            folder: self.folder.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    LockStale,
-    SyncFailed,
-    NoFeedbax,
-    FeedbaxDiffers,
-    HostDiffers,
-    NotFound,
-    ProjectInvalid,
-    BackendFailed,
-    BackendExited,
-    Stopping,
-    HostDidNotStart,
-    HostDisconnected,
-    HostUnanswered,
+    /// The Service refused the open.
+    Refused(TicketRefused),
     /// The stream ended before its last state. The Service never sends this one.
-    #[serde(skip)]
     Disconnected,
-    /// `FeedbaxDiffers` for a project whose environment must lock the Feedbax project at this path.
-    #[serde(skip)]
-    FeedbaxUnlocked(PathBuf),
 }
 
 impl Fault {
-    /// What a refusal states: its fault, naming the Feedbax project to lock when the Service gave one.
-    pub fn refused(fault: Fault, feedbax: Option<PathBuf>) -> Fault {
-        match (fault, feedbax) {
-            (Self::FeedbaxDiffers, Some(project)) => Self::FeedbaxUnlocked(project),
-            (fault, _) => fault,
-        }
+    pub fn is(&self, fault: TicketFault) -> bool {
+        matches!(self, Self::Refused(refused) if refused.fault == fault)
     }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        if let Self::FeedbaxUnlocked(project) = self {
-            return write!(
+        let Self::Refused(refused) = self else {
+            return formatter.write_str("The Studio service stopped responding");
+        };
+        // For `FeedbaxDiffers`, the Service names the Feedbax project the project's environment must lock.
+        match (
+            refused.fault,
+            refused.members.get("feedbax").and_then(Value::as_str),
+        ) {
+            (TicketFault::FeedbaxDiffers, Some(project)) => write!(
                 formatter,
-                "The project must lock Studio’s Feedbax project at {}",
-                project.display()
-            );
+                "The project must lock Studio’s Feedbax project at {project}"
+            ),
+            (fault, _) => formatter.write_str(&filled(fault.template(), &refused.members)),
         }
-        formatter.write_str(match self {
-            Self::LockStale => "The project’s package lock is out of date",
-            Self::SyncFailed => "The project’s packages could not be installed",
-            Self::NoFeedbax => "The project’s packages do not include Feedbax for Studio",
-            Self::FeedbaxDiffers => "The project and Studio use different versions of Feedbax",
-            Self::HostDiffers => "The running Host and Studio use different versions of Feedbax",
-            Self::NotFound => "The project folder was moved or deleted",
-            Self::ProjectInvalid => "Studio cannot read this project folder",
-            Self::BackendFailed => "The project could not start",
-            Self::BackendExited => "The project’s backend stopped",
-            Self::Stopping => "The Studio service is stopping",
-            Self::HostDidNotStart => "Studio’s run service did not start",
-            Self::HostDisconnected => "Studio’s run service did not answer",
-            Self::HostUnanswered => "Studio’s run service stopped answering",
-            Self::Disconnected => "The Studio service stopped responding",
-            Self::FeedbaxUnlocked(_) => unreachable!(),
-        })
     }
+}
+
+/// `template` with each `{member}` in it replaced by that member of the refusal.
+fn filled(template: &str, members: &Map<String, Value>) -> String {
+    members
+        .iter()
+        .fold(template.to_owned(), |text, (name, value)| {
+            let shown = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            text.replace(&format!("{{{name}}}"), &shown)
+        })
 }
 
 /// One line of the Service's reply to a ticket request.
@@ -125,12 +121,7 @@ pub enum State<T> {
     Preparing,
     Starting,
     Ready(T),
-    Refused {
-        fault: Fault,
-        /// For `FeedbaxDiffers`, the Feedbax project the project's environment must lock.
-        #[serde(default)]
-        feedbax: Option<PathBuf>,
-    },
+    Refused(TicketRefused),
 }
 
 /// What a project window shows until its project is ready.
@@ -184,7 +175,7 @@ pub fn follow<E: fmt::Display>(
         for state in states {
             match state {
                 Ok(state) => {
-                    let last = matches!(state, State::Ready(_) | State::Refused { .. });
+                    let last = matches!(state, State::Ready(_) | State::Refused(_));
                     if send.send(state).is_err() || last {
                         return;
                     }
@@ -219,9 +210,7 @@ pub fn follow<E: fmt::Display>(
             Err(RecvTimeoutError::Timeout) => None,
             Ok(State::Preparing) => Some(Phase::Preparing),
             Ok(State::Starting) => Some(Phase::Starting),
-            Ok(State::Refused { fault, feedbax }) => {
-                Some(Phase::Refused(Fault::refused(fault, feedbax)))
-            }
+            Ok(State::Refused(refused)) => Some(Phase::Refused(Fault::Refused(refused))),
             Err(RecvTimeoutError::Disconnected) => Some(Phase::Refused(Fault::Disconnected)),
         };
         let refused = matches!(phase, Some(Phase::Refused(_)));

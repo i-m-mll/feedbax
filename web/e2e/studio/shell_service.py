@@ -9,18 +9,19 @@ Studio's pages. It ends on SIGTERM.
 from __future__ import annotations
 
 import argparse
-import json
+import os
+import platform
 import signal
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from feedbax.desktop.control import forward
+from feedbax.contracts.service import ServiceHealth, ServiceRuntimeInfo
+from feedbax.desktop.control import OPERATION_ROUTE, forward
+from feedbax.desktop.release import SERVICE_PROTOCOL
 
-HEALTH = "/_desktop/health"
-PROTOCOL = 2
-"""`SERVICE_PROTOCOL` of ``desktop/src-tauri/src/service.rs``."""
+HEALTH = f"{OPERATION_ROUTE}/health"
 
 
 def _handler(release: str, contents: Path, control: Path) -> type[BaseHTTPRequestHandler]:
@@ -33,13 +34,17 @@ def _handler(release: str, contents: Path, control: Path) -> type[BaseHTTPReques
             self.wfile.write(body)
 
         def _answer(self) -> None:
-            if self.path == HEALTH:
-                self._reply(200, json.dumps({
-                    "status": "ready", "protocol": PROTOCOL, "release": release, "installed_path": str(contents),
-                }).encode(), "application/json")
-                return
             length = int(self.headers.get("Content-Length") or 0)
-            status, body = forward(control, self.command, self.path, self.rfile.read(length))
+            request = self.rfile.read(length)
+            if self.path == HEALTH:
+                self._reply(200, ServiceHealth(
+                    status="ready", protocol=SERVICE_PROTOCOL, release=release, installed_path=contents,
+                    pid=os.getpid(), runtime=ServiceRuntimeInfo(
+                        python="python", python_version=platform.python_version(), source_commit=None,
+                    ),
+                ).model_dump_json().encode(), "application/json")
+                return
+            status, body = forward(control, self.command, self.path, request)
             self._reply(status, body, "application/x-ndjson" if self.path.endswith("/ticket") else "application/json")
 
         do_GET = do_POST = _answer
