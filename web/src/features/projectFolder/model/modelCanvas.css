@@ -1,5 +1,7 @@
 .studio-model-surface { flex: 1; min-width: 0; min-height: 0; }
-.studio-model-surface[data-arranging] .react-flow__viewport { visibility: hidden; }
+/* React Flow sets each measured card visible inline, so the arranging graph hides every element under its viewport. */
+.studio-model-surface[data-arranging] .react-flow__viewport,
+.studio-model-surface[data-arranging] .react-flow__viewport * { visibility: hidden !important; }
 .studio-model-card { width: 180px; font-size: 12px; }
 .studio-model-card[data-boundary="true"] { border-style: dashed; }
 .studio-model-card[data-ghost="true"], .studio-model-attachments [data-ghost="true"] { border-style: dashed; color: var(--text-muted); }
