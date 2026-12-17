@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type Re
 import { SettingRow, SettingsPage, type SettingsSection } from '@/components/ui/SettingsPage';
 import { changeRunMemory, fetchExecutionTargets, fetchRunMemory } from '@/api/jobs';
 import { studioFormat, studioName, studioUnit, type StudioNameId } from '@/components/activity/studioVocabulary';
-import { StepCard } from '@/components/pipeline/StudioPipelineMap';
+import { StepCardView } from '@/components/pipeline/StudioPipelineMap';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { NumberField } from '@/components/ui/NumberField';
@@ -82,7 +82,7 @@ function Specimen() {
   useLayoutEffect(() => { group.current!.inert = true; }, []);
   return (
     <div ref={group} role="group" aria-label={studioName('specimen')} data-settings-specimen className="grid content-start gap-3">
-      <StepCard step={sampleStep} selection={null} presentation={{}} applySelection={none} chooseStep={none}
+      <StepCardView step={sampleStep} selection={null} presentation={{}} applySelection={none} chooseStep={none}
         compact={false} dimmed={false} />
       <div className="grid gap-1">
         <ValueField model={rawField({

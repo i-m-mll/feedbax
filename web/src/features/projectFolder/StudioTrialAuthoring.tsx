@@ -54,7 +54,7 @@ import { FamilyCount, FamilyOver, familyText, type FamilyIndex } from './FamilyO
 import { entryMarks, taskVariableName } from './task/setEntries';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import type { HelpId } from '@/help/studioHelp';
-import type { HeldRun } from './namedRun';
+import type { HeldRun } from '@/features/projectWindow/heldGestures';
 
 type Change = NonNullable<StudioTrialAuthoringRequest['change']>;
 type Relation = Extract<Change, { kind: 'relate' }>;

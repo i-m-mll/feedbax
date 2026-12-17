@@ -19,7 +19,7 @@ import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
-import { knownRun, pendingRun, type NamedRun } from '../namedRun';
+import { knownRun, pendingRun, whenKnown, type NamedRun } from '@/features/projectWindow/heldGestures';
 import { savedRunId } from '../planShares';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
@@ -73,7 +73,7 @@ import { timeText, useTimeUnit, type TimeUnit } from '@/components/timeline/time
 import { choosePick, clearSelection, selectElement, useModelSelection, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
-import { awaitedValue, commandQueue } from '../commandQueue';
+import { commandQueue } from '../commandQueue';
 import { changeRow, modelOutline, type OutlineChange, type OutlineGroup } from './modelOutline';
 import { modelMemberKey } from '../memberKeys';
 import { sweepValueRuns, type ConfirmRunRemoval } from '../runRemoval';
@@ -105,6 +105,8 @@ type Props = {
   fieldChosenSteps?: ReadonlySet<string>;
   /** Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses. */
   planCurrent: boolean;
+  /** The step whose Model the view shows; an edit waits for its compile in the saved revision. */
+  step?: string;
   fieldRows?: readonly string[];
   fieldAxes?: Record<string, string[]>;
   selectedSweepValues?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -300,7 +302,7 @@ export type ModelReadOnly =
   | { readonly kind: 'editedIn'; readonly step?: { readonly label: string; select(): void } }
   | { readonly kind: 'leavesOut'; readonly left: readonly string[]; restore(): void };
 
-export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate: evaluateRuns, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial, entry }: Props) {
+export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, step, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate: evaluateRuns, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial, entry }: Props) {
   /** The entry in scope when the request names it rather than the selected runs. */
   const entryRef = entry && !entry.runs ? entry.ref : undefined;
   const evaluate = entryRef ? undefined : evaluateRuns;
@@ -342,12 +344,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   /** The run the view was last of; while the saved revision's plan has yet to name a run, the fields drawn are of it. */
   const lastSubject = useRef(subjectRun);
   if (subjectRun) lastSubject.current = subjectRun;
-  const subjectId = subjectRun && JSON.stringify(subjectRun);
-  const [plan] = useState(() => awaitedValue<{ revision: string; chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>());
-  useEffect(() => {
-    plan.set(planCurrent && !runsPending
-      ? { revision: saved.revision, chosenSteps: fieldChosenSteps ?? new Set(), subject: subjectRun } : undefined);
-  }, [plan, planCurrent, runsPending, saved.revision, fieldChosenSteps, subjectId]);
+  /** What an edit reads of the saved revision's plan, as last rendered. */
+  const planned = useRef<{ chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>({ chosenSteps: new Set() });
+  planned.current = { chosenSteps: fieldChosenSteps ?? new Set(), subject: subjectRun };
+  /** What an edit reads of the plan once the view's step has compiled in the saved revision. */
+  const plan = () => whenKnown(step === undefined ? {} : { compiled: [step] }, () => planned.current);
   const [modelIssue, setIssue] = useState<{ document: string; address?: ModelAddress; reason: string }>();
   const issue = modelIssue?.document === model?.id ? modelIssue : undefined;
   const [libraryItem, setLibraryItem] = useState<LibraryEntry>();
@@ -557,7 +558,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!canEditField) return studioReason('unavailable', studioName('field'));
     const from = document.activeElement;
     return run(async () => {
-      const { chosenSteps, subject } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      const { chosenSteps, subject } = await plan();
       // An edit made on a run the saved revision has since stopped naming is not applied to another run.
       if (fieldBody.run && savedRunId(fieldBody.run) !== (subject && savedRunId(subject))) return undefined;
       const current = editor.getSnapshot().saved;
@@ -875,7 +876,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     const arrangement = unplaced && arranged && layoutEdits.has(operation.op)
       ? { op: 'place_cards' as const, placements: placements(arranged) } : undefined;
     return run(async () => {
-        const { subject, chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+        const { subject, chosenSteps } = await plan();
         const scope = subject && { step: subject.step, chosen_steps: [...chosenSteps], ...selectedRuns(subject) };
         const reviewed = editor.getSnapshot().saved;
         setIssue(undefined);
@@ -920,7 +921,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           let changed: ModelAddress;
           let shown = model.id;
           const { scope } = readBody;
-          const { chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+          const { chosenSteps } = await plan();
           const applied = await editModel(from, name, model.id, {
             operation: difference.op === 'set_field' ? difference : { op: 'set_attachment', difference },
           }, editor.getSnapshot().saved, {

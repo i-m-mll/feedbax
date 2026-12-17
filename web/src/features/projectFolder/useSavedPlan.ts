@@ -1,45 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { ApiRequestError, refusalMessage } from '@/api/request';
-import type {
-  Project, Refusal, StudioPlanStepAddress, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
-} from '@/generated/studioContracts';
+import type { Project, Refusal, StudioPlanStepAddress, StudioPlanStructure, StudioSavedTrainRuns } from '@/generated/studioContracts';
+import { ProjectState, type HeldPartPlan } from '@/project/projectState';
 import type { ProjectEditController } from './projectEditController';
 import { useLastSeen } from './lastSeen';
 import type { VariantNames } from './memberLabels';
-import {
-  checkedStep, compiledStep, failedCheck, joinedReply, PlanParts, withStepChecked, withStepCompiled,
-  type CompiledStep, type HeldPlan, type StepChecked,
-} from './planParts';
+import { joinedReply, type HeldPlan } from './planParts';
 import { planOf, sharesOf, type ShownShare } from './planShares';
-import { failedSteps, stepAddressId } from './planSteps';
-import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
+import { addressId, failedSteps, stepAddressId } from './planSteps';
+import type { DrawnPlan, PendingStep } from './projectWindowPlan';
 import { useRunDetails } from './runDetails';
-import { planWithKeptResults, planWithLastSeen, planWithUnchecked, withCheckedSteps, type LastResults, type ShownPlan } from './shownPlan';
+import { planWithKeptResults, planWithLastSeen, planWithUnchecked, withCheckedSteps, type ShownPlan } from './shownPlan';
 import type { StepCheck } from './runReadiness';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
 const structureKey = (project: string, revision: string) => ['saved-plan-structure', project, revision] as const;
-/** How many revisions' compiled steps are kept for a structure reply still to arrive: the shown one and the next. */
-const keptRevisions = 2;
 const noSteps: readonly StudioPlanStepAddress[] = [];
 const nonePending: ReadonlyMap<string, PendingStep> = new Map();
-
-/** Adds `item` to what `log` keeps of `revision`, by step, and drops the revisions before the last `keptRevisions`. */
-function logStep<T>(log: Map<string, Map<string, T>>, revision: string, id: string, item: T) {
-  const steps = log.get(revision) ?? new Map<string, T>();
-  log.delete(revision);
-  log.set(revision, steps.set(id, item));
-  while (log.size > keptRevisions) log.delete(log.keys().next().value!);
-}
-
-/** Notes that an event of `revision` could not be read, and forgets the revisions before the last `keptRevisions`. */
-function noteUnread(revisions: Set<string>, revision: string) {
-  revisions.delete(revision);
-  revisions.add(revision);
-  while (revisions.size > keptRevisions) revisions.delete(revisions.values().next().value!);
-}
 
 /** Whether every step of `runs` is checked: none is pending, and no step's latest check failed. */
 const checkedWhole = (runs: Pick<StudioSavedTrainRuns, 'pending' | 'failed'>) => !runs.pending?.length && !runs.failed?.length;
@@ -81,52 +60,55 @@ function withCheckProblems(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPl
   return planOf(plan.revision, { header: loose.length ? { ...header, problems: [...header.problems, ...loose] } : header, steps: on });
 }
 
-/** Whether `plan` holds `id`, a step's `stepAddressId`, compiled. */
-const holds = (plan: ShownPlan | undefined, id: string) =>
-  !!plan && !!sharesOf(plan).steps.get(id)?.map.steps.length;
-
 /** Whether `names` has every variant and step `structure` draws; another version may have expanded the project otherwise. */
 function namesAll(names: VariantNames, { window_map: { variants, steps } }: StudioPlanStructure) {
   return variants.every(({ id }) => names[id]) && steps.every(({ variant, step_id: step }) => names[variant]?.steps[step] !== undefined);
 }
 
+const earlierPlans = new WeakMap<HeldPartPlan<StudioSavedTrainRuns>, ShownPlan | undefined>();
+
+/** The plan each step whose check failed had before it, from what `checked` holds. */
+function earlierChecks(checked: HeldPartPlan<StudioSavedTrainRuns>): ShownPlan | undefined {
+  if (!earlierPlans.has(checked)) {
+    const { held, earlier } = checked;
+    earlierPlans.set(checked, earlier.size ? joinedReply({ reply: held.reply, parts: earlier } satisfies HeldPlan<StudioSavedTrainRuns>) : undefined);
+  }
+  return earlierPlans.get(checked);
+}
+
 /**
- * The plan of a project window, read as two replies: the structure, then the full reply with every result.
+ * The plan of a project window, held by the project's store (`state`) and read as two replies: the structure, then the
+ * full reply with every result. Neither reply is kept but in the store; each read writes its steps there.
  *
  * Each step's share of a reply is a numbered part. A request names the latest part held of each step, and a reply or an
- * event states only the runs that differ from a part held, which `PlanParts` completes; the others keep their objects.
- * An event that completes a part this window does not hold, because it missed the one before, has the reply read again.
+ * event states only the runs that differ from a part held, which the store completes; the others keep their objects.
+ * An event that completes a part the store does not hold, because it missed the one before, has the reply read again.
  *
- * The structure reply holds the steps compiled when it was read and names the others `pending`. Each of those arrives
- * as a `plan_step` event and is merged into the same reply, so a step's runs appear when it compiles. Until then the
- * drawing draws the step from another revision's drawing: the one it was drawn from while pending before, else the
- * drawing before, else the record below, each with the project and names it was compiled from; a step none holds is
- * drawn from its files by the caller.
+ * The structure reply holds the steps compiled when it was read and names the others pending. Each of those arrives
+ * as a `plan_step` event. Until then the drawing draws the step as the store holds it, from an earlier revision (marked
+ * `earlier`) or from what a window on this computer last drew (marked `first`); a step none holds is drawn from its
+ * files by the caller. Every step is drawn with the shown revision's names.
  *
  * The full reply likewise holds each step checked when it was read, lists those whose latest check failed, and names
- * the others `pending`. Each step's checked share arrives as a `plan_step_checked` event, and a failed check as a
- * `plan_check_failed` event naming its steps, each numbered by its check; the reply keeps, per step, what has the
- * highest number seen, whether from a reply or an event. Until a step is checked its runs are drawn as below, from the
- * structure. A step whose check failed keeps the statuses the window drew, as last seen; a refusal that names a place is a
- * Problem on that place, one that names none is stated once as a failed read of the results, and a defect is a Problem on
- * the step. A new event connection may reach another backend process, whose numbers start again: the reply is read
- * again and the events held so far are dropped.
+ * the others pending. Each step's checked share arrives as a `plan_step_checked` event, and a failed check as a
+ * `plan_check_failed` event naming its steps, each numbered by its check; the store keeps, per step, what has the
+ * highest number. Until a step is checked its runs are drawn from the structure, each with the results its step's last
+ * check gave it while it makes the same requests. A step whose check failed keeps the statuses the window drew, as last
+ * seen; a refusal that names a place is a Problem on that place, one that names none is stated once as a failed read of
+ * the results, and a defect is a Problem on the step. A new event connection may reach another backend process, whose
+ * numbers start again: every entry is pending until both replies are read again.
  *
- * What is shown reads `shown`, with `project`, the project it was compiled from, and `names`, the labels that
- * revision's variants give its members. While a newer revision is planned all three stay as they were, and they switch
- * together when its structure or its full reply arrives, whichever is first. With only the structure, a run has the
- * results of the last full reply while its requests are the same, and otherwise none.
+ * What is shown reads `shown`, with `project` and `names`, the saved revision's. Until the window's first full reply,
+ * the map and the runs also draw what a window on this computer last showed: `drawn` holds `shown`, or while there is
+ * none, the structure recorded for the same revision. While the full reply is awaited, each of its unread runs that
+ * makes the requests recorded for it has its recorded status as `seen`. Nothing but those drawings reads `drawn`.
  *
- * Until the window's first full reply, the map and the runs also draw what a window on this computer last showed:
- * `drawn` holds `shown`, or while there is none, the structure recorded for the same revision. While the full reply is
- * awaited, each of its unread runs that makes the requests recorded for it has its recorded status as `seen`. Nothing
- * but those drawings reads `drawn`.
- *
- * What a gesture does waits for the shown revision's structure: `whenCurrent` runs it once that is drawn, and once the
- * step it acts on has compiled. `read()`
- * gives the full reply of the latest saved revision once every step of it has been checked.
+ * `stepCompiled` says whether a step has compiled in the shown revision, for which a gesture on it waits.
+ * `read()` gives the full reply of the latest saved revision once every step of it has been checked.
  */
 export interface SavedPlan {
+  /** The store that holds the plan, which the window provides to the components that read it. */
+  readonly state: ProjectState;
   readonly shown: ShownPlan | undefined;
   readonly drawn: DrawnPlan;
   readonly project: Project;
@@ -153,14 +135,8 @@ export interface SavedPlan {
   /** Why the shown revision's results could not be read, when its structure could. */
   readonly resultsError: Error | null;
   read(): Promise<StudioSavedTrainRuns>;
-  /**
-   * Runs `gesture` now if the shown plan is current and `step`, when given, has compiled in it, else after the render
-   * that draws them, in the order made. A gesture runs then against the state of that render, so it reads it through
-   * refs, not its closure.
-   */
-  whenCurrent(gesture: () => void, step?: string): void;
-  /** Runs `change` now unless gestures wait for the plan, else after them, so they act on what they were made on. */
-  inTurn(change: () => void): void;
+  /** Whether the shown plan is current and `step` has compiled in it. */
+  stepCompiled(step: string): boolean;
   /**
    * Asks for pending `step` of the shown revision before the compile session's other steps, and draws it when it
    * arrives, as its event would. A step whose request fails is left to the session's own order and its event.
@@ -173,128 +149,92 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   const { saved } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const queries = useQueryClient();
   const { project_id: projectId, revision, project, variant_names: names } = saved;
-  const held = useMemo(() => ({
-    project: projectId, structure: new PlanParts<StudioPlanStructure>(), runs: new PlanParts<StudioSavedTrainRuns>(),
-  }), [projectId]);
+  const stepRead = useRef<(address: StudioPlanStepAddress) => void>(undefined);
+  const [state] = useState(() => new ProjectState(
+    () => editor.getSnapshot().saved.revision, (address) => stepRead.current?.(address),
+  ));
   /**
-   * Each kept revision's latest check of each step that arrived as an event, a share or a failure, by `stepAddressId`.
-   * A reply read after some of them keeps those from a later check than its own.
+   * The revisions of which an event completed a part the store does not hold, whose next read starts no check; and
+   * those whose structure was on its way when the event connection opened, which is read again if it names steps pending.
    */
-  const checks = useRef(new Map<string, Map<string, StepChecked>>());
-  /** The revisions of which an event, since their last request, completes a part not held: the next reply holds its step. */
-  const unread = useRef({ steps: new Set<string>(), checks: new Set<string>() });
-  const readChecked = useCallback(async (revision: string, signal: AbortSignal) => {
-    const read = queries.getQueryData(planKey(held.project, revision)) !== undefined;
-    for (let again = false; ; again = true) {
-      // A reply read for a check whose event could not be read starts no other check.
-      const start = !unread.current.checks.delete(revision) || !read && !again;
-      const parts = held.runs.latest();
-      const reply = held.runs.read(await fetchSavedTrainRuns(held.project, revision, { held: parts.keys(), start }, signal), parts);
-      if (!unread.current.checks.has(revision)) return [...checks.current.get(revision)?.values() ?? []].reduce(withStepChecked, reply);
-    }
-  }, [queries, held]);
+  const unread = useRef({ steps: new Set<string>(), checks: new Set<string>(), opened: new Set<string>() });
   const query = useQuery({
     queryKey: planKey(projectId, revision),
-    queryFn: ({ signal }) => readChecked(revision, signal),
-    placeholderData: keepPreviousData,
-    structuralSharing: false,
+    queryFn: async ({ signal }) => {
+      for (let first = true; ; first = false) {
+        const start = !unread.current.checks.delete(revision) && first;
+        const held = state.heldParts('checked');
+        const reply = await fetchSavedTrainRuns(projectId, revision, { held: held.keys(), start }, signal);
+        signal.throwIfAborted();
+        state.readReply('checked', reply, held);
+        if (!unread.current.checks.has(revision)) return revision;
+      }
+    },
     gcTime: 0,
   });
-  /** How many times the event connection has opened. */
-  const connections = useRef(0);
-  /** Each kept revision's compiled steps, as they arrived; a reply read after some of them is merged with them. */
-  const compiled = useRef(new Map<string, Map<string, CompiledStep>>());
   const structure = useQuery({
     queryKey: structureKey(projectId, revision),
     queryFn: async ({ signal }) => {
-      for (let first = true; ; first = false) {
-        const since = connections.current;
+      for (;;) {
         unread.current.steps.delete(revision);
-        const parts = held.structure.latest();
-        const reply = held.structure.read(await fetchPlanStructure(projectId, revision, parts.keys(), signal), parts);
-        const read = [...compiled.current.get(revision)?.values() ?? []].reduce(withStepCompiled, reply);
-        // A reply built before the event connection opened can name steps whose events were sent before it did.
-        const missed = unread.current.steps.has(revision) || first && connections.current !== since;
-        if (!missed || !read.reply.pending?.length) return read;
+        unread.current.opened.delete(revision);
+        const held = state.heldParts('compiled');
+        const reply = await fetchPlanStructure(projectId, revision, held.keys(), signal);
+        signal.throwIfAborted();
+        state.readReply('compiled', reply, held);
+        const missed = unread.current.steps.has(revision) || unread.current.opened.delete(revision) && !!reply.pending?.length;
+        if (!missed) return revision;
       }
     },
-    structuralSharing: false,
     staleTime: Infinity,
     gcTime: 0,
   });
-  /** Keeps `event`, a step's share of its revision's structure, and merges it into the structure held of that revision. */
-  const stepCompiled = useCallback((event: StudioPlanStepCompiled) => {
-    const { revision: of } = event.structure;
-    const key = structureKey(projectId, of);
-    const id = stepAddressId(event.step.variant, event.step.step_id);
-    const step = compiledStep(held.structure, event);
-    if (!step) {
-      noteUnread(unread.current.steps, of);
-      void queries.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
-      return;
-    }
-    logStep(compiled.current, of, id, step);
-    queries.setQueryData<HeldPlan<StudioPlanStructure>>(key, (read) => read && withStepCompiled(read, step));
-  }, [queries, projectId, held]);
-  const demand = useCallback((variant: string, step: string, signal: AbortSignal) => {
-    void fetchPlanStep(projectId, revision, variant, step, signal).then(stepCompiled, () => undefined);
-  }, [projectId, revision, stepCompiled]);
-  useEffect(() => {
-    /** Logs `check`, and merges it into the reply held of its revision. */
-    const checked = (check: StepChecked) => {
-      const id = stepAddressId(check.step.variant, check.step.step_id);
-      if ((checks.current.get(check.revision)?.get(id)?.check ?? 0) < check.check) logStep(checks.current, check.revision, id, check);
-      queries.setQueryData<HeldPlan<StudioSavedTrainRuns>>(planKey(projectId, check.revision), (read) => read && withStepChecked(read, check));
-    };
-    return editor.subscribePlanSteps({
-    step: stepCompiled,
-    checked: (event) => {
-      const check = checkedStep(held.runs, event);
-      if (check) checked(check);
-      else {
-        noteUnread(unread.current.checks, event.revision);
-        void queries.refetchQueries({ queryKey: planKey(projectId, event.revision), exact: true }, { cancelRefetch: false });
-      }
+  const readStep = useCallback((variant: string, step: string, signal: AbortSignal) => {
+    void fetchPlanStep(projectId, revision, variant, step, signal).then((compiled) => {
+      if (!state.stepCompiled(compiled)) void queries.refetchQueries({ queryKey: structureKey(projectId, revision), exact: true });
+    }, () => undefined);
+  }, [projectId, revision, state, queries]);
+  stepRead.current = ({ variant, step_id }) => readStep(variant, step_id, new AbortController().signal);
+  useEffect(() => editor.subscribePlanSteps({
+    step: (event) => {
+      if (state.stepCompiled(event)) return;
+      unread.current.steps.add(event.structure.revision);
+      void queries.refetchQueries({ queryKey: structureKey(projectId, event.structure.revision), exact: true }, { cancelRefetch: false });
     },
-    failed: (event) => failedCheck(event).forEach(checked),
+    checked: (event) => {
+      if (state.stepChecked(event)) return;
+      unread.current.checks.add(event.revision);
+      void queries.refetchQueries({ queryKey: planKey(projectId, event.revision), exact: true }, { cancelRefetch: false });
+    },
+    failed: (event) => state.checkFailed(event),
     connected: () => {
-      connections.current += 1;
+      state.connected();
       const { revision: shown } = editor.getSnapshot().saved;
-      const key = structureKey(projectId, shown);
-      if (queries.getQueryData<HeldPlan<StudioPlanStructure>>(key)?.reply.pending?.length) void queries.refetchQueries({ queryKey: key, exact: true });
-      // The check numbers belong to the backend process the connection reached; its checks' events start now.
-      checks.current.clear();
-      unread.current.checks.clear();
+      // A structure on its way may name steps whose events were sent before the connection opened: it is read again.
+      if (queries.isFetching({ queryKey: structureKey(projectId, shown), exact: true })) unread.current.opened.add(shown);
+      else void queries.refetchQueries({ queryKey: structureKey(projectId, shown), exact: true });
       void queries.refetchQueries({ queryKey: planKey(projectId, shown), exact: true });
     },
-    });
-  }, [editor, queries, projectId, held, stepCompiled]);
-  const full = query.error || !query.data ? undefined : joinedReply(query.data);
-  const planned = structure.data && joinedReply(structure.data);
-  /** The latest structure held of each kept revision, and the latest reply of another revision with its structure: a run keeps its results while its requests are the same. */
-  const structures = useRef<{ readonly latest?: StudioPlanStructure; readonly before?: StudioPlanStructure }>({});
-  if (planned && planned !== structures.current.latest) {
-    const { latest, before } = structures.current;
-    structures.current = { latest: planned, before: latest?.revision === planned.revision ? before : latest };
-  }
-  const last = useRef<LastResults>(undefined);
-  if (full && full.revision !== revision && last.current?.runs !== full) {
-    const { latest, before } = structures.current;
-    last.current = { runs: full, structure: [latest, before].find((held) => held?.revision === full.revision) };
-  }
+  }), [editor, queries, projectId, state]);
+  useSyncExternalStore(state.subscribeEvery, state.version);
+  const compiledHeld = state.plan('compiled');
+  const checkedHeld = state.plan('checked');
+  const planned = compiledHeld && joinedReply(compiledHeld.held);
+  const full = checkedHeld && joinedReply(checkedHeld.held);
+  const current = compiledHeld?.held.reply.revision === revision;
   const checked = full?.revision === revision ? full : undefined;
   const complete = !!checked && checkedWhole(checked);
   const stepCheck = useCallback((variant: string, step: string): StepCheck => {
     const id = stepAddressId(variant, step);
     if (!checked) return 'pending';
     if (failedSteps(checked).has(id)) return 'failed';
-    return checked.pending?.some((address) => stepAddressId(address.variant, address.step_id) === id) ? 'pending' : 'checked';
+    return checked.pending?.some((address) => addressId(address) === id) ? 'pending' : 'checked';
   }, [checked]);
-  const pending = complete ? noSteps : planned?.pending ?? noSteps;
+  const pending = current ? planned!.pending ?? noSteps : noSteps;
   const results = useMemo(() => {
     if (complete) return full;
     if (!planned) return undefined;
-    const kept = planWithKeptResults(planned, full && last.current);
+    const kept = planWithKeptResults(planned, full && { runs: full });
     return checked ? withCheckProblems(withCheckedSteps(kept, checked), checked) : kept;
   }, [complete, full, checked, planned]);
   const { detailed: now, show: showDetails } = useRunDetails(projectId, results);
@@ -304,94 +244,58 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     const refusals = JSON.parse(unplacedKey) as Refusal[];
     return refusals.length ? new ApiRequestError('http', '/api/events', refusalMessage(refusals), { refusals }) : null;
   }, [unplacedKey]);
-  const latest = useRef<{ shown: ShownPlan; project: Project; names: VariantNames }>(undefined);
-  if (now) latest.current = { shown: now, project, names };
-  const error = now || structure.isPending ? null : query.error;
-  const earlier = now || error ? undefined : latest.current;
-  const pair = useMemo(() => earlier ?? { project, names, shown: now }, [earlier, project, names, now]);
-  const recorded = useLastSeen(projectId, planned?.pending?.length ? undefined : planned, complete ? full : undefined);
+  const shownNow = current ? now : undefined;
+  const error = shownNow || structure.isPending ? null : query.error;
+  const recorded = useLastSeen(projectId, current && !pending.length ? planned : undefined, complete ? full : undefined);
   /** Whether the window has drawn a reply with every step checked, after which it draws no last-seen status. */
   const opened = useRef(false);
   if (full && checkedWhole(full)) opened.current = true;
   const lastSeen = opened.current ? undefined : recorded;
-  const { shown } = pair;
+  const seen = lastSeen?.structure;
+  const record = seen && !error && seen.revision === revision && namesAll(names, seen) ? seen : undefined;
+  useEffect(() => { if (record) state.seed(record); }, [record, state]);
   const awaited = !query.error;
-  const before = useRef<DrawnPlan>(undefined);
+  const earlier = checkedHeld && earlierChecks(checkedHeld);
+  const revisions = compiledHeld?.revisions;
   const drawing = useMemo((): DrawnPlan => {
-    const seen = lastSeen?.structure;
-    const record = seen && !error && seen.revision === revision && namesAll(names, seen) ? seen : undefined;
-    const earlier = before.current;
     const marked = (plan: ShownPlan | undefined) => plan && lastSeen && awaited ? planWithLastSeen(plan, lastSeen) : plan;
-    if (!now) {
-      if (!shown) return { plan: marked(record), project, names, pending: nonePending };
-      return earlier?.pending.size && earlier.plan?.revision === shown.revision
-        ? earlier : { plan: marked(shown), project: pair.project, names: pair.names, pending: nonePending };
-    }
+    if (!now) return { plan: marked(record), project, names, pending: nonePending };
     const failed = failedSteps(checked);
-    const plan = failed.size && earlier?.plan?.revision === revision
-      ? planWithUnchecked(now, (step) => failed.has(step), earlier.plan, Date.now())
-      : now;
+    const plan = failed.size ? planWithUnchecked(now, (step) => failed.has(step), earlier, Date.now()) : now;
     if (!pending.length) return { plan: marked(plan), project, names, pending: nonePending };
-    let recorded: PlanSource | undefined;
-    const sourceOf = (id: string): PlanSource | undefined => {
-      const kept = earlier?.pending.get(id)?.source;
-      if (kept) return kept;
-      if (earlier && holds(earlier.plan, id)) return earlier;
-      if (holds(record, id)) return recorded ??= { plan: marked(record), project, names };
-      return undefined;
-    };
-    const step = (id: string): PendingStep => {
-      const source = sourceOf(id);
-      return { mark: source && source.plan?.revision !== revision ? 'earlier' : 'first', ...source && { source } };
-    };
     return {
       plan: marked(plan), project, names,
-      pending: new Map(pending.map(({ variant, step_id }) => stepAddressId(variant, step_id)).map((id) => [id, step(id)])),
+      pending: new Map(pending.map((address) => {
+        const held = revisions?.get(addressId(address));
+        return [addressId(address), { mark: held !== undefined && held !== revision ? 'earlier' : 'first' }];
+      })),
     };
-  }, [now, shown, pair, project, pending, lastSeen, error, revision, names, awaited, checked]);
-  before.current = drawing;
-  const readCurrent = useCallback(async () => {
-    const { project_id: project, revision } = editor.getSnapshot().saved;
-    const key = planKey(project, revision);
-    const read = await queries.fetchQuery({
-      queryKey: key, queryFn: ({ signal }) => readChecked(revision, signal), staleTime: Infinity, structuralSharing: false,
+  }, [now, record, project, pending, lastSeen, revision, names, awaited, checked, earlier, revisions]);
+  const readCurrent = useCallback(() => new Promise<StudioSavedTrainRuns>((resolve) => {
+    const whole = () => {
+      const held = state.plan('checked');
+      return held?.held.reply.revision === editor.getSnapshot().saved.revision && checkedWhole(held.held.reply)
+        ? joinedReply(held.held) : undefined;
+    };
+    const runs = whole();
+    if (runs) return resolve(runs);
+    const stop = state.subscribeEvery(() => {
+      const runs = whole();
+      if (!runs) return;
+      stop();
+      resolve(runs);
     });
-    const whole = (held: HeldPlan<StudioSavedTrainRuns> | undefined) => held && checkedWhole(held.reply) ? joinedReply(held) : undefined;
-    return whole(read) ?? new Promise<StudioSavedTrainRuns>((resolve) => {
-      const stop = queries.getQueryCache().subscribe(() => {
-        const runs = whole(queries.getQueryData<HeldPlan<StudioSavedTrainRuns>>(key));
-        if (runs) {
-          stop();
-          resolve(runs);
-        }
-      });
-    });
-  }, [editor, queries, readChecked]);
-  const current = !!now;
-  const gestures = useRef<{ gesture: () => void; step?: string }[]>([]);
+  }), [editor, state]);
   const pendingIds = useMemo(() => new Set(pending.map(({ step_id }) => step_id)), [pending]);
-  const ready = useRef<(step?: string) => boolean>(undefined);
-  ready.current = (step) => current && (step === undefined || !pendingIds.has(step));
-  const whenCurrent = useCallback((gesture: () => void, step?: string) => {
-    if (ready.current!(step) && !gestures.current.length) gesture();
-    else gestures.current.push({ gesture, step });
-  }, []);
-  const inTurn = useCallback((change: () => void) => {
-    if (gestures.current.length) gestures.current.push({ gesture: change });
-    else change();
-  }, []);
-  useEffect(() => {
-    const waiting = gestures.current.findIndex(({ step }) => !ready.current!(step));
-    const due = gestures.current.splice(0, waiting < 0 ? gestures.current.length : waiting);
-    due.forEach(({ gesture }) => gesture());
-  });
+  const stepCompiled = useCallback((step: string) => current && !pendingIds.has(step), [current, pendingIds]);
   const { refetch: refetchFull } = query;
   const { refetch: refetchStructure, isError: unplanned } = structure;
   const refetch = useCallback(
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing, showDetails, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
-    waiting: !current && !error,
+    state, project, names, shown: now, drawn: drawing, showDetails, current, whole: current && !pending.length, complete,
+    stepCheck, opened: opened.current, error, resultsError: shownNow ? query.error ?? hostFailure : null, read: readCurrent,
+    stepCompiled, demand: readStep, refetch, waiting: !current && !error,
   };
 }

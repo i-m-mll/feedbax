@@ -14,7 +14,7 @@ import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/pl
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { setAppearance } from '@/appearance/appearance';
-import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
+import { StepCardView, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
 import { mapFoldId, mapGroups, type MapFold } from './mapGroups';
 import everyGroupOpen from './fixtures/map-every-group-open.json';
 import {
@@ -82,7 +82,7 @@ async function mapWithState(
     const [state, setState] = useState(emptyPipelineSelection);
     const [presentation, setPresentation] = useState<Record<string, PipelineCardPresentation>>({});
     return (
-      <StudioPipelineMap
+      <StudioPipelineMap variant="base"
         {...props}
         plan={plan}
         state={state}
@@ -274,7 +274,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
 
   const onSelectionChange = vi.fn();
   const state: PipelineSelectionState = { selection: { kind: 'steps', stepIds: [evalStep.id] }, focus: null };
-  render(<StudioPipelineMap mode="line" plan={plan} state={state} onSelectionChange={onSelectionChange} />);
+  render(<StudioPipelineMap variant="base" mode="line" plan={plan} state={state} onSelectionChange={onSelectionChange} />);
   const buttons = screen.getAllByRole('button');
   expect(buttons).toEqual([
     screen.getByRole('button', { name: 'Select reach Train' }),
@@ -323,7 +323,7 @@ it.each([
   const step: PlanStepView = { ...train, runs, statusCounts: undefined };
   const { container } = render(<>
     <StudioPipelineMapDrawer plan={{ steps: [step], edges: [] }} state={emptyPipelineSelection} onSelectionChange={vi.fn()} />
-    <StepCard step={step} selection={null} presentation={{}} applySelection={vi.fn()} chooseStep={vi.fn()} compact dimmed={false} />
+    <StepCardView step={step} selection={null} presentation={{}} applySelection={vi.fn()} chooseStep={vi.fn()} compact dimmed={false} />
   </>);
   const seen = [...container.querySelectorAll<HTMLElement>('[data-status-seen]')];
   expect(seen.map((mark) => mark.dataset.statusSeen)).toEqual(drawn);
@@ -410,7 +410,7 @@ it('isolates a step with what it reads and what reads it, and not the other read
     step('report', 'report', 'evaluate'), step('probe', 'evaluate', 'train'), step('train-2', 'train')] };
   const leave = bindStudioCommand('showAllSteps', () => {});
   const drawn = (reach: 'lineage' | 'upstream' | 'downstream') => {
-    const { container, unmount } = render(<StudioPipelineMap plan={plan} state={emptyPipelineSelection}
+    const { container, unmount } = render(<StudioPipelineMap variant="base" plan={plan} state={emptyPipelineSelection}
       onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach, unfolded: [] }, leave, unfold: () => leave }} />);
     const ids = [...container.querySelectorAll<HTMLElement>('[data-map-step]')].map((card) => card.dataset.mapStep).sort();
     unmount();
@@ -431,7 +431,7 @@ it('names a hidden step on the card of a visible step that reads it', () => {
   const groups = {
     groups: mapGroups(steps, [{ name: 'Imported', hidden: true }]), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn(),
   };
-  const { container } = render(<StudioPipelineMap plan={{ steps, edges: [] }} state={emptyPipelineSelection}
+  const { container } = render(<StudioPipelineMap variant="base" plan={{ steps, edges: [] }} state={emptyPipelineSelection}
     onSelectionChange={() => {}} groups={groups} />);
   expect(container.querySelector('[data-map-step="fit"]')).toBeNull();
   const reader = container.querySelector<HTMLElement>('[data-map-step="score"]')!;
@@ -516,7 +516,7 @@ it('isolates a captured step as the step, its neighbours, and one card for each 
   const leave = bindStudioCommand('showAllSteps', () => {});
   function Isolated() {
     const [unfolded, setUnfolded] = useState<string[]>([]);
-    return <StudioPipelineMap plan={{ steps, edges: [] }} state={emptyPipelineSelection} onSelectionChange={() => {}} groups={groups}
+    return <StudioPipelineMap variant="base" plan={{ steps, edges: [] }} state={emptyPipelineSelection} onSelectionChange={() => {}} groups={groups}
       isolation={{ view: { stepId: 'gamma-axis', reach: 'lineage', unfolded }, leave,
         unfold: (fold: MapFold) => bindStudioCommand('unfold', () => setUnfolded((shown) => [...shown, fold.id]), { instance: fold.id }) }} />;
   }

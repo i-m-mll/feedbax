@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ContentObjectRef } from "@/generated/studioContracts";
 import type { PlanStepView, PlanView } from "@/features/pipeline/planView";
 import { emptyPipelineSelection, selectStep, type PipelineSelection, type PipelineSelectionState } from "@/features/pipeline/selection";
 import { bindStudioCommand } from "@/features/projectWindow/studioCommands";
+import { WindowSelection } from "@/features/pipeline/selectedRuns";
 import { studioBytes, studioDateTime, studioDuration, studioRunPhase } from "@/components/activity/studioVocabulary";
 import { StudioRunControls, StudioRuns, StudioStepInspector } from "./StudioRuns";
 import { studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
@@ -36,6 +37,11 @@ const plan: PlanView = {
 };
 const result = { kind: "result", missing: [] } as const;
 
+/** The step inspector in a window whose selection is its state's. */
+function Inspector(props: ComponentProps<typeof StudioStepInspector>) {
+  return <WindowSelection selection={props.state.selection}><StudioStepInspector {...props} /></WindowSelection>;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -48,13 +54,13 @@ function showRuns(step: PlanStepView, run?: (selection: PipelineSelection | null
     const [state, setState] = useState<PipelineSelectionState>(() => selectStep(emptyPipelineSelection, step.id));
     const [pivot, setPivot] = useState(false);
     const selection = { step, state, onSelectionChange: setState };
-    return <>
+    return <WindowSelection selection={state.selection}>
       <StudioRunControls commands={run ? [bindStudioCommand("run", () => run(state.selection))] : undefined}
         pivotCommand={step.sweeps.length > 1 ? bindStudioCommand("pivot", () => setPivot(!pivot)) : undefined}
         pivotActive={pivot} />
       <StudioRuns plan={plan} region={result} pivotActive={pivot} {...selection} />
       <StudioStepInspector plan={plan} {...selection} onChooseStep={(stepId) => setState(selectStep(state, stepId))} />
-    </>;
+    </WindowSelection>;
   }
   return render(<TestRuns />);
 }
@@ -142,7 +148,7 @@ it("lists a current result's version notice without putting the run out of date"
       environment: [{ distribution: "jax", before: "0.7.0", after: "0.7.1" }],
     } }],
   };
-  render(<StudioStepInspector plan={plan} step={{ ...train, runs: [run] }} onChooseStep={() => {}}
+  render(<Inspector plan={plan} step={{ ...train, runs: [run] }} onChooseStep={() => {}}
     state={{ ...selectStep(emptyPipelineSelection, "train"), selection: { kind: "rows", stepId: "train", runIds: [run.id] } }} />);
   const reasons = within(screen.getByRole("list", { name: studioName('reason') }));
   expect(reasons.getAllByRole("listitem").map(({ textContent }) => textContent))
@@ -159,7 +165,7 @@ it("titles the inspector by step and kind, then by the chosen run's values, and 
   const rows = (runIds: string[]) => ({ ...selectStep(emptyPipelineSelection, "train"), selection: { kind: "rows" as const, stepId: "train", runIds } });
   const step = { ...train, runs: train.runs.map((run) => run.id === "b" ? { ...run, problems: [problem] } : run) };
   const inspect = (shown: PlanStepView, state: PipelineSelectionState) =>
-    <StudioStepInspector plan={plan} step={shown} state={state} onReveal={reveal} onChooseStep={() => {}} />;
+    <Inspector plan={plan} step={shown} state={state} onReveal={reveal} onChooseStep={() => {}} />;
   const { rerender } = render(inspect(step, selectStep(emptyPipelineSelection, "train")));
   const inspector = within(document.body);
   expect(inspector.getByRole("heading").textContent).toBe("Train arm");
@@ -182,12 +188,12 @@ it("titles the inspector by step and kind, then by the chosen run's values, and 
 // Catches Made From rows repeating, for a selected step, what its input fields already show.
 it("lists what a step's runs are made from only when runs are chosen; what uses them in both cases", () => {
   const inspect = (state: PipelineSelectionState) =>
-    <StudioStepInspector plan={plan} step={evaluate} state={state} onChooseStep={() => {}} />;
+    <Inspector plan={plan} step={evaluate} state={state} onChooseStep={() => {}} />;
   const { rerender } = render(inspect(selectStep(emptyPipelineSelection, "eval")));
   expect(screen.queryByRole("button", { name: /^Select Made From/ })).toBeNull();
   rerender(inspect({ ...selectStep(emptyPipelineSelection, "eval"), selection: { kind: "rows", stepId: "eval", runIds: ["a"] } }));
   expect(screen.getByRole("button", { name: "Select Made From Train arm 1 of 3" })).toBeDefined();
-  render(<StudioStepInspector plan={plan} step={train} state={selectStep(emptyPipelineSelection, "train")} onChooseStep={() => {}} />);
+  render(<Inspector plan={plan} step={train} state={selectStep(emptyPipelineSelection, "train")} onChooseStep={() => {}} />);
   expect(screen.getByRole("button", { name: "Select Used By Test reach 1 of 1" })).toBeDefined();
 });
 

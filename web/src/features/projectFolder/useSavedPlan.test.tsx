@@ -10,8 +10,9 @@ import type {
 } from '@/generated/studioContracts';
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
-import { drawnPlanView, drawnStepPlan, type DrawnPlan } from './projectWindowPlan';
-import { checkedStep, joinedReply, PlanParts, withStepChecked } from './planParts';
+import { drawnPlanView, type DrawnPlan } from './projectWindowPlan';
+import { joinedReply } from './planParts';
+import { ProjectState } from '@/project/projectState';
 import { withParts } from '@/test/planReplies';
 import { useSavedPlan } from './useSavedPlan';
 
@@ -246,7 +247,7 @@ async function openTwoSteps() {
     }),
     /** Each step the window draws, with the request of each of its runs. */
     steps: () => Object.fromEntries(drawnPlanView(result.current.drawn, null).steps.map(({ id, runs }) =>
-      [id, runs.map(({ id: run }) => drawnStepPlan(result.current.drawn, 'base', id)?.window_map?.requests
+      [id, runs.map(({ id: run }) => result.current.drawn.plan?.window_map?.requests
         ?.find(({ key }) => JSON.stringify([key.variant, key.step, key.row]) === run)?.request_id)])),
   };
 }
@@ -281,17 +282,15 @@ it('merges a step compiled before its reply arrived', async () => {
   expect(plans.current.whole).toBe(true);
 });
 
-// Catches: a gesture on a pending step acting before it has runs, or holding up one on a compiled step.
-it('runs a gesture on a pending step once it compiles, and one on a compiled step at once', async () => {
+// Catches: a gesture on a pending step acting before it has runs, or one on a compiled step waiting for the others.
+it('says a step has compiled once it has in the shown revision, and not before', async () => {
   const { plans, structure, compile } = await openTwoSteps();
+  expect(plans.current.stepCompiled('first')).toBe(false);
   act(() => structure.resolve(partial(hex(1))));
   await waitFor(() => expect(plans.current.current).toBe(true));
-  const made: string[] = [];
-  act(() => plans.current.whenCurrent(() => made.push('first'), 'first'));
-  act(() => plans.current.whenCurrent(() => made.push('second'), 'second'));
-  expect(made).toEqual(['first']);
+  expect([plans.current.stepCompiled('first'), plans.current.stepCompiled('second')]).toEqual([true, false]);
   compile('request-second');
-  await waitFor(() => expect(made).toEqual(['first', 'second']));
+  await waitFor(() => expect(plans.current.stepCompiled('second')).toBe(true));
 });
 
 // Catches: every card of an edited project falling back to its files until its step compiles again.
@@ -334,7 +333,7 @@ function reading(revision: string, run: string, second: boolean): StudioPlanStru
 const viewStep = (drawn: DrawnPlan, id: string) => drawnPlanView(drawn, null).steps.find((step) => step.id === id);
 
 // Catches: a window that fails to draw when a pending step's earlier Problem names a run the new revision renamed.
-it('draws a pending step from the revision it was compiled in, with that revision\'s runs', async () => {
+it('draws a pending step with the runs of the revision it was compiled in, and no run the shown revision lacks', async () => {
   const { plans, structure, edit } = await openTwoSteps();
   act(() => structure.resolve(reading(hex(1), 'before', true)));
   await waitFor(() => expect(plans.current.whole).toBe(true));
@@ -346,12 +345,11 @@ it('draws a pending step from the revision it was compiled in, with that revisio
   expect(viewStep(drawn, 'first')?.runs.map(({ label }) => label)).toEqual(['after']);
   expect(marks(drawn)).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
   const [run] = viewStep(drawn, 'second')!.runs;
-  expect(run.label).toBe('second-r');
-  expect(run.blockedBy?.label).toContain('before');
+  expect([run.label, run.blockedBy]).toEqual(['second-r', undefined]);
 });
 
 // Catches: a window that fails to draw when a pending step reads a step the new revision removed.
-it('draws a pending step that reads a removed step with the earlier revision\'s names', async () => {
+it('draws a pending step that reads a removed step without that input', async () => {
   const { plans, structure, edit } = await openTwoSteps();
   act(() => structure.resolve(reading(hex(1), 'before', true)));
   await waitFor(() => expect(plans.current.whole).toBe(true));
@@ -364,7 +362,7 @@ it('draws a pending step that reads a removed step with the earlier revision\'s 
   });
   await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
   const second = viewStep(plans.current.drawn, 'second');
-  expect(second?.inputs.map(({ sourceLabel }) => sourceLabel)).toEqual(['First']);
+  expect(second?.inputs).toEqual([]);
   expect(second?.runs.map(({ label }) => label)).toEqual(['second-r']);
 });
 
@@ -384,7 +382,7 @@ it('keeps drawing a step pending through two edits from the revision it was comp
   expect(viewStep(drawn, 'first')?.runs.map(({ label }) => label)).toEqual(['later']);
   expect(marks(drawn)).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
   const [run] = viewStep(drawn, 'second')!.runs;
-  expect([run.label, run.blockedBy?.label]).toEqual(['second-r', expect.stringContaining('before')]);
+  expect([run.label, run.blockedBy]).toEqual(['second-r', undefined]);
 });
 
 // Catches: a step left pending for good because its event was sent before the event connection opened, while the
@@ -432,12 +430,14 @@ function checkedReply(checked: Readonly<Record<string, [number, Status]>>): Stud
   };
 }
 
-/** The reply `first` with each of `events` merged, as the window merges them. */
+/** The reply `first` with each of `events` merged, as the window's store merges them. */
 function mergedChecks(first: StudioSavedTrainRuns, ...events: readonly { step: string; check: number; runs: StudioSavedTrainRuns }[]) {
-  const parts = new PlanParts<StudioSavedTrainRuns>();
-  return joinedReply(events.reduce((held, { step, check, runs }) => withStepChecked(held, checkedStep(parts, {
-    project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: withParts(runs),
-  })!), parts.read(withParts(first), new Map()))).window_map!;
+  const state = new ProjectState(() => hex(1));
+  state.readReply('checked', withParts(first), new Map());
+  for (const { step, check, runs } of events) {
+    state.stepChecked({ project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: withParts(runs) });
+  }
+  return joinedReply(state.plan('checked')!.held).window_map!;
 }
 
 // Catches: a plan whose lists follow the order its steps' checks arrived in rather than the pipeline's.
@@ -447,6 +447,18 @@ it('holds each step of a checked reply in pipeline order whichever step is check
     mergedChecks(checkedReply({ second: [1, 'succeeded'] }), ...events).requests!.map(({ request_id }) => request_id);
   expect(merged(event('first', 2))).toEqual(['request-first', 'request-second']);
   expect(merged(event('first', 2), event('second', 3))).toEqual(['request-first', 'request-second']);
+});
+
+// Catches: a step checked again with the same runs still listed at its older check, so a wait for the newer one never ends.
+it('lists a step at its latest check when that check finds the same runs', () => {
+  const state = new ProjectState(() => hex(1));
+  const reply = withParts(checkedReply({ first: [1, 'succeeded'], second: [1, 'succeeded'] }));
+  state.readReply('checked', reply, new Map());
+  expect(state.plan('checked')!.held.reply.step_checks!.map(({ check }) => check)).toEqual([1, 1]);
+  const runs = withParts(checkedOf(hex(1), 'first', 'succeeded'));
+  state.stepChecked({ project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: 'first' }, check: 2,
+    runs: { ...runs, parts: reply.parts!.filter(({ step_id }) => step_id === 'first') } });
+  expect(state.plan('checked')!.held.reply.step_checks!.map(({ check }) => check)).toEqual([2, 1]);
 });
 
 it('states an unavailable package once, though the share of each step that needs it carries its Problem', () => {

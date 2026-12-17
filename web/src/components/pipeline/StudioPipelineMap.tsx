@@ -3,14 +3,17 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronRight, ChevronsDownUp
 import { replaceEqualDeep } from '@tanstack/react-query';
 import { ReactFlowProvider, ViewportPortal, useReactFlow, useStore } from '@xyflow/react';
 import {
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -94,6 +97,7 @@ import { mapInputRowId, mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
 import { StudioName } from '@/help/StudioName';
 import { isolatePlan, isolationFolds, type MapIsolation } from './mapIsolation';
+import { useStepMounted } from '@/project/projectState';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
 
@@ -126,6 +130,8 @@ function chooseMapStep(apply: ApplyMapSelection, toggle?: ChooseStep): ChooseSte
 
 export interface StudioPipelineMapProps {
   plan: PlanView;
+  /** The variant the plan is of: each card reads its step of it. */
+  variant: string;
   /** The runs a rule field being written chooses, boxed on their step's card; while they are picked, a press there toggles them. */
   choosing?: RuleChoice | null;
   state: PipelineSelectionState;
@@ -248,6 +254,21 @@ export interface CardMenu {
 }
 
 const emptyPresentation: PipelineCardPresentation = {};
+
+/**
+ * What the map's layout reads of its plan and its groups: their steps, wires and groups' state. A plan that differs in
+ * no more than its statuses and runs has the same key, and is laid out as it was.
+ */
+function mapGraphKey(plan: PlanView, groups: readonly MapGroup[]) {
+  const group = ({ path, collapsed, hidden, steps, groups }: MapGroup): unknown =>
+    [path, collapsed, hidden, steps.map(({ id }) => id), groups.map(group)];
+  return JSON.stringify([
+    plan.steps.map(({ id, label, kind, group, adding, inputs }) => [id, label, kind, group, adding,
+      inputs.map((input) => [input.id, input.sourceStepId, input.definition, mapInputRowId(input)])]),
+    plan.edges.map(({ from, to }) => [from.stepId, to.stepId]),
+    groups.map(group),
+  ]);
+}
 const noGroups: readonly MapGroup[] = [];
 const noFolds: readonly MapFold[] = [];
 
@@ -357,7 +378,101 @@ function CardMenuControl({ command, menu }: { command: CardMenuCommand; menu?: C
 /** A press on a card that lands on none of its own controls is a press on its head. */
 const cardControl = 'button, a, input, select, textarea, [role="button"], [role="menuitem"], [role="menu"], [role="dialog"]';
 
-export const StepCard = memo(function StepCard({
+/** What a card draws: its step's view, and the commands and refusals the window states of its step. */
+export interface CardModel extends CardCommands {
+  readonly step: PlanStepView;
+}
+
+/** What a card derives its commands from: the window's builders, and the selection. */
+interface CardSource {
+  readonly selection: PipelineSelection | null;
+  readonly newStepCommand?: StudioPipelineMapProps['newStepCommand'];
+  readonly cardMenuCommands?: StudioPipelineMapProps['cardMenuCommands'];
+  readonly axisRefusal?: StudioPipelineMapProps['axisRefusal'];
+}
+
+/** A card's model: its view with the commands it derives, the one it held while nothing in it differs. */
+function cardModel(step: PlanStepView, { selection, newStepCommand, cardMenuCommands, axisRefusal }: CardSource, held: CardModel | undefined): CardModel {
+  const created = newStepCommand?.({ stepId: step.id, selection: stepRunSelection(selection, step.id) }, stepName(step));
+  const newStep = created && keptCommand(held?.newStep, created);
+  const menu = cardMenuCommands?.(step.id, stepName(step))?.map((command, at) => keptCommand(held?.menuCommands?.[at], command));
+  const menuCommands = menu && menu.length === held?.menuCommands?.length && menu.every((command, at) => command === held.menuCommands![at])
+    ? held.menuCommands : menu;
+  const refusals = axisRefusal && Object.fromEntries(step.sweeps.flatMap(({ id }) => {
+    const reason = axisRefusal(step.id, id);
+    return reason === undefined ? [] : [[id, reason] as const];
+  }));
+  const axisRefusals = replaceEqualDeep(held?.axisRefusals, refusals);
+  return held && held.step === step && held.newStep === newStep && held.menuCommands === menuCommands && held.axisRefusals === axisRefusals
+    ? held : { step, newStep, menuCommands, axisRefusals };
+}
+
+/**
+ * The models of a map's cards, by step. The map stages them as it draws, from its plan and the window's builders, and
+ * tells a card once its model differs: a card draws again when what it shows changes, not when its map does.
+ */
+class MapCards {
+  private readonly models = new Map<string, CardModel>();
+  private readonly changed = new Set<string>();
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  stage(steps: readonly PlanStepView[], source: CardSource) {
+    const shown = new Set<string>();
+    for (const step of steps) {
+      shown.add(step.id);
+      const held = this.models.get(step.id);
+      const model = cardModel(step, source, held);
+      if (model === held) continue;
+      this.models.set(step.id, model);
+      this.changed.add(step.id);
+    }
+    for (const id of this.models.keys()) if (!shown.has(id)) this.models.delete(id);
+  }
+
+  /** Tells each card whose model the last stage changed. */
+  flush() {
+    const changed = [...this.changed];
+    this.changed.clear();
+    for (const id of changed) for (const listener of [...this.listeners.get(id) ?? []]) listener();
+  }
+
+  card = (id: string) => this.models.get(id);
+
+  subscribe(id: string, listener: () => void) {
+    let held = this.listeners.get(id);
+    if (!held) this.listeners.set(id, held = new Set());
+    held.add(listener);
+    return () => {
+      held.delete(listener);
+      if (!held.size) this.listeners.delete(id);
+    };
+  }
+}
+
+const MapCardsContext = createContext<MapCards | null>(null);
+
+/** The model of the card of step `id`. */
+function useMapCard(id: string): CardModel {
+  const cards = useContext(MapCardsContext);
+  if (!cards) throw new Error('A step card is drawn outside its map.');
+  const subscribe = useCallback((listener: () => void) => cards.subscribe(id, listener), [cards, id]);
+  const model = useSyncExternalStore(subscribe, () => cards.card(id));
+  if (!model) throw new Error(`The map draws no step ${id}.`);
+  return model;
+}
+
+type StepCardProps = Omit<Parameters<typeof StepCardView>[0], 'step' | keyof CardCommands>;
+
+/** The card of step `stepId` of `variant`: it reads its model by its address, and is drawn again only when that or its own props change. */
+export const StepCard = memo(function StepCard({ variant, stepId, ...props }: StepCardProps & { variant: string; stepId: string }) {
+  const address = { variant, step_id: stepId };
+  useStepMounted(address);
+  const { step, ...commands } = useMapCard(stepId);
+  return <StepCardView step={step} {...commands} {...props} />;
+});
+
+/** A step's card, drawn from its view. */
+export function StepCardView({
   step,
   selection,
   presentation,
@@ -557,7 +672,7 @@ export const StepCard = memo(function StepCard({
       </>}
     </Card>
   );
-});
+}
 
 /** How wide a wire is to a pointer, wider than it is drawn. */
 const wireHitWidth = 12;
@@ -1242,6 +1357,7 @@ interface CardCommands {
 
 export function StudioPipelineMap({
   plan,
+  variant,
   state,
   onSelectionChange: selectionChanged,
   onChooseStep: stepChosen,
@@ -1288,28 +1404,9 @@ export function StudioPipelineMap({
   const cardRename = useMemo((): MapStepRename | undefined => setEditing && commitName && nameFocused && {
     editing: null, setEditing, commit: commitName, focus: null, focused: nameFocused,
   }, [setEditing, commitName, nameFocused]);
-  const heldCommands = useRef(new Map<string, CardCommands>());
-  useEffect(() => {
-    const shown = new Set(plan.steps.map(({ id }) => id));
-    for (const id of heldCommands.current.keys()) if (!shown.has(id)) heldCommands.current.delete(id);
-  }, [plan.steps]);
-  const cardCommands = (step: PlanStepView): CardCommands => {
-    const held = heldCommands.current.get(step.id);
-    const newStep = newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, stepName(step));
-    const menu = cardMenuCommands?.(step.id, stepName(step))?.map((command, at) => keptCommand(held?.menuCommands?.[at], command));
-    const refusals = axisRefusal && Object.fromEntries(step.sweeps.flatMap(({ id }) => {
-      const reason = axisRefusal(step.id, id);
-      return reason === undefined ? [] : [[id, reason] as const];
-    }));
-    const commands = {
-      newStep: newStep && keptCommand(held?.newStep, newStep),
-      menuCommands: menu && menu.length === held?.menuCommands?.length && menu.every((command, at) => command === held.menuCommands![at])
-        ? held.menuCommands : menu,
-      axisRefusals: replaceEqualDeep(held?.axisRefusals, refusals),
-    };
-    heldCommands.current.set(step.id, commands);
-    return commands;
-  };
+  const [cards] = useState(() => new MapCards());
+  cards.stage(plan.steps, { selection: state.selection, newStepCommand, cardMenuCommands, axisRefusal });
+  useLayoutEffect(() => cards.flush());
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);
   const wirePick = useMemo<ReferencePick | null>(() => wiringFrom && connect ? {
     accepts: (target) => target.kind === 'step' && connect.accepts(wiringFrom, target.step),
@@ -1336,9 +1433,13 @@ export function StudioPipelineMap({
     if (selection || focus || wire) onSelectionChange(emptyPipelineSelection);
   }, [onSelectionChange]);
   const selectWire = useCallback((wire: MapWire) => onSelectionChange({ selection: null, focus: null, wire }), [onSelectionChange]);
-  const fullLayout = useMemo(() => layoutPipelineMap(plan), [plan]);
-  const isolatedPlan = useMemo(() => isolation && mode === 'map' ? isolatePlan(plan, isolation.view, fullLayout) : null,
-    [isolation, mode, plan, fullLayout]);
+  // The layout, and the steps it holds, are kept by the map's graph and its groups' state: a change of status or of
+  // selection lays out nothing. A card reads its step from `cards`, never from the layout.
+  const graph = mapGraphKey(plan, groups?.groups ?? noGroups);
+  const fullLayout = useMemo(() => layoutPipelineMap(plan), [graph]);
+  const isolationKey = isolation && mode === 'map' ? JSON.stringify(isolation.view) : null;
+  const isolatedPlan = useMemo(() => isolation && isolationKey !== null ? isolatePlan(plan, isolation.view, fullLayout) : null,
+    [isolationKey, fullLayout]);
   const layout = useMemo(() => isolatedPlan ? layoutPipelineMap(isolatedPlan) : fullLayout, [isolatedPlan, fullLayout]);
   const isolated = isolatedPlan && isolation ? isolation.view : null;
   const scene = isolated ? JSON.stringify([isolated.stepId, isolated.reach]) : '';
@@ -1347,7 +1448,9 @@ export function StudioPipelineMap({
     const opened = (each: readonly MapGroup[]): MapGroup[] => each.map((group) =>
       ({ ...group, collapsed: false, hidden: false, groups: opened(group.groups) }));
     return isolated ? opened(groups?.groups ?? noGroups) : groups?.groups ?? noGroups;
-  }, [groups, isolated]);
+  }, [graph, isolated]);
+  /** Each group as the plan now draws it, by its card's id: its steps' statuses. */
+  const currentGroups = new Map(everyGroup(groups?.groups ?? noGroups).map((group) => [mapGroupId(group.path), group]));
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
   const selectedSteps = state.selection?.kind === 'steps' ? state.selection.stepIds
@@ -1439,12 +1542,12 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} ownSteps={ownSteps} leave={leaveIsolation}
+          <ReactFlowProvider><MapCardsContext.Provider value={cards}><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} ownSteps={ownSteps} leave={leaveIsolation}
             groups={drawnGroups} folds={folds} frameCommands={isolated ? undefined : groups?.commands}
             foldCard={(fold, within, compact) => <FoldCard fold={fold} within={within} compact={compact} unfold={isolation!.unfold(fold)} />}
             goTo={(stepId) => chooseStep(stepId, false)}
             groupCard={(group, compact) => <CollapsedGroupCard group={group} compact={compact}
-              status={<StatusCounts step={groupStep(group)} />}
+              status={<StatusCounts step={groupStep(currentGroups.get(mapGroupId(group.path)) ?? group)} />}
               selected={group.allSteps.every(({ id }) => selectedSteps.includes(id))}
               select={(extend) => applySelection((current) => ({
                 selection: { kind: 'steps', stepIds: [...new Set([...extend && current.selection?.kind === 'steps' ? current.selection.stepIds : [],
@@ -1457,7 +1560,7 @@ export function StudioPipelineMap({
             selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (
               <StepCard
-                step={step}
+                variant={variant} stepId={step.id}
                 selection={stepSelection(state.selection, step.id)}
                 presentation={presentation?.[step.id] ?? emptyPresentation}
                 applySelection={applySelection}
@@ -1472,7 +1575,6 @@ export function StudioPipelineMap({
                 boxed={choosing?.step === step.id ? choosing.runs : undefined}
                 pickRuns={choosing?.step === step.id ? choosing.toggle : undefined}
                 onPresentationChange={onPresentationChange}
-                {...cardCommands(step)}
                 cardMenu={cardMenu?.stepId === step.id ? cardMenu : undefined}
                 onProblems={problemSteps?.has(step.id) ? onProblems : undefined}
                 runMenu={runMenu}
@@ -1484,7 +1586,7 @@ export function StudioPipelineMap({
                 enterStep={onEnterStep}
                 hiddenSteps={hiddenSteps}
               />
-            )} /></ReactFlowProvider>
+            )} /></MapCardsContext.Provider></ReactFlowProvider>
         </>
       )}
     </section>

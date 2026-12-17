@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { StudioPlanStepPart, StudioPlanStructure } from '@/generated/studioContracts';
-import { compiledStep, joinedReply, PlanParts, withStepCompiled } from './planParts';
+import { joinedReply, PlanParts } from './planParts';
 
 const revision = '1'.padStart(64, '0');
 const read = { variant: 'base', step: 'train', row: 'r' };
@@ -28,11 +28,12 @@ function share(stated: Partial<StudioPlanStepPart> & { part: number }, rows: Rea
 function after(first: StudioPlanStructure, ...events: StudioPlanStructure[]) {
   const parts = new PlanParts<StudioPlanStructure>();
   parts.read(first, new Map());
-  const held = events.map((structure) => {
-    const step = compiledStep(parts, { project_id: 'reach', step: { variant: 'base', step_id: 'eval' }, structure });
-    return step && withStepCompiled(parts.read(share({ part: 1 }, {}, { pending: true }), new Map()), step);
+  return events.map((structure) => {
+    const taken = parts.take(structure);
+    if (!taken) return undefined;
+    const { reply } = new PlanParts<StudioPlanStructure>().read(share({ part: 1 }, {}, { pending: true }), new Map());
+    return joinedReply({ reply, parts: new Map([[JSON.stringify(['base', 'eval']), taken.part]]) }).window_map;
   });
-  return held.map((structure) => structure && joinedReply(structure).window_map);
 }
 
 const whole = (rows: Readonly<Record<string, string>>, label = 'Eval') =>
