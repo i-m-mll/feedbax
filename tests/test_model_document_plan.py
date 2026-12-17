@@ -1039,7 +1039,7 @@ def test_managed_rate_field_keeps_one_authored_geomspace_rule(tmp_path):
             "label": rate["label"], "path": field_path[1:].replace("/", "."),
             "range": {"start": 1e-4, "stop": 1e-2, "count": 5, "scale": "log"},
         }
-        fields = client.post(endpoint, json={"revision": reopened["revision"]}).json()["fields"]
+        fields = client.post(endpoint, json={"step": "train", "revision": reopened["revision"]}).json()["fields"]
         rate, = [field for field in fields if field["id"] == field_path]
         assert rate["text"] == "geomspace(0.0001, 0.01, 5)"
         assert rate["sweep"]["rule"]["scale"] == "log"

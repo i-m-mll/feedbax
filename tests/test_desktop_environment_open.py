@@ -560,15 +560,17 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
             project_id = response.headers["X-Feedbax-Project"]
         project = f"{origin}/api/projects/{project_id}"
 
-        def get(path):
-            with client.open(path, timeout=HANG_SECONDS) as response:
+        def read_project(path):
+            asked = Request(f"{path}/op/readProject", method="POST", data=b"{}",
+                            headers={"Origin": origin, "Content-Type": "application/json"})
+            with client.open(asked, timeout=HANG_SECONDS) as response:
                 return json.load(response)
 
         def api(path):
             return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
 
         def window():
-            revision = get(project)["revision"]
+            revision = read_project(project)["revision"]
             return revision, checked_train_runs(api, project_id, revision)["window_map"]
 
         revision, plan = window()

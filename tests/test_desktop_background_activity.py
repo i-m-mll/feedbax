@@ -85,7 +85,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
 
     def launch(client: TestClient, project: str) -> str:
         url = f"/api/projects/{project}"
-        opened = client.post(f"{url}/op/readProjectOpened", json={})
+        opened = client.post(f"{url}/op/readProjectOpened", headers=origin, json={})
         assert opened.status_code == 200, opened.text
         result = client.post(f"{url}/train-runs", headers=origin, json={
             "token": project, "revision": opened.json()["snapshot"]["revision"],
