@@ -6492,7 +6492,7 @@ def _edit_preparation(root: Path, steps: int, saves: int, monkeypatch) -> dict[s
     looked_up = "feedbax.contracts.project_resolution:_Documents.payload"
     counts = {}
     with TestClient(create_app(projects_dir=root / "projects", automatic_run="off")) as client:
-        revision = client.get(URL).json()["revision"]
+        revision = client.post(URL + "/op/readProject", json={}).json()["revision"]
         for edit in range(saves):
             revision = _edited(client, revision, "report-1", edit)
         whole_train_runs(client, NAME, revision)
@@ -6502,13 +6502,13 @@ def _edit_preparation(root: Path, steps: int, saves: int, monkeypatch) -> dict[s
             for step in ("train-0", "evaluate-0")
         )
         bodies = {
-            "train field": ("authoring/train/train-0/fields", {
-                "run": train, "field": "/seed", "edit": {"kind": "text", "text": "7"},
+            "train field": ("op/readTrainFields", {
+                "step": "train-0", "run": train, "field": "/seed", "edit": {"kind": "text", "text": "7"},
             }),
             "set entry rename": ("op/prepareSetEdit", {"command": {
                 "kind": "rename_set_entry", "step": "train-0", "set": "rates-solo", "entry": "r1", "label": "Renamed",
             }}),
-            "checkpoint rule": ("authoring/checkpoint-rule", {"run": evaluate, "edit": {
+            "checkpoint rule": ("op/prepareCheckpointRuleEdit", {"run": evaluate, "edit": {
                 "kind": "set", "scope": {"kind": "rows", "rows": [evaluate["row"]]}, "rule": "last",
             }}),
         }

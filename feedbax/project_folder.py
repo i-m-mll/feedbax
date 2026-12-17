@@ -429,7 +429,8 @@ def preview_authored_files(project: Project, files: Sequence[StudioProjectFilePa
         sweep = sweep.model_copy(update={"rows": sweep.rows | rows})
     all_steps = project.steps | steps
     all_steps |= restated_keep(all_steps, steps)
-    return project.model_copy(update={"documents": project.documents | documents, "steps": all_steps, "sweep": sweep})
+    changed = {"documents": project.documents | documents, "steps": all_steps}
+    return project.model_copy(update=changed if sweep is project.sweep else changed | {"sweep": sweep})
 
 
 def _member_payload(project: Project, address: AuthoredFileAddress) -> dict:
